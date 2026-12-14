@@ -137,14 +137,16 @@ discards it; the demos are in ~/nero-teleop/episodes/<session>/ on the lab PC (c
 ## The cameras (step 2)
 
 As the YAM's `YAM_HEADSET=web` with `YAM_STEREO=depth` (docs/yam_teleop.md, "A 3D scene"): the headset's browser shows
-the D415's colour picture as a surface shaped by its depth, life size, your head where the camera is (0.82 m above
-the desk, 0.2 m behind the arm bases, in the middle, looking at the work area 29.5 deg down), and the two wrist
+the D415's colour picture as a surface shaped by its depth, life size, your head where the camera is (since 2026-12-14 a D455 that
+replaced the D415: 1.11 m above the desk, looking 53 deg down at the work area with the wall behind it; the D415
+was 0.82 m above the desk, 0.2 m behind the arm bases, 29.5 deg down), and the two wrist
 cameras above. The programs are the YAM's, run in the NERO environment on the lab PC:
 
 - `lab_usb_cams.py`: the wrist units (Waveshare AR0144 stereo, both eyes side by side in one 2560x720 MJPG picture;
   the camera view keeps the left eye) as `left_wrist` (RoboCore's wrist_l) and `right_wrist` (wrist_r);
 - `lab_rgbd.py`: the D415's colour and depth (it works with any RealSense; the D415 has no accelerometer, so
-  `--describe` prints its lens only);
+  `--describe` prints its lens only; the D455's could not be opened on the lab PC, and its tilt in
+  web/depth_camera_nero.json was fitted to the desk and the wall in its depth picture: both gave 53 deg);
 - `lab_cam_relay.py`: the camera view the headset page and this PC's page read.
 
 The D415's lens and tilt are `scripts/web/depth_camera_nero.json` (`YAM_DEPTH_CAMERA` names it): the tilt from
