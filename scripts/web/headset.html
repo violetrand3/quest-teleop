@@ -336,8 +336,12 @@ function layout(cfg) {
   viewBright = (cfg.options || {}).bright || {};
   if ((cfg.options || {}).memory && new URLSearchParams(location.search).get("memory") !== "0") noMemory = false;
   const scene = cfg.depth ? cfg.depth.views.filter((k) => cfg.views.includes(k)) : [];
-  if (scene.length) {   // the 3D scene around you; the other pictures in a row above eye height, out of its way
-    depthCam = cfg.depth; sceneTurn = turnFor(depthCam); line = 0.28;
+  // The 3D scene around you; the other pictures in a row above eye height, out of its way. The same small row when
+  // the scene's view was left out of the headset's views (NERO_HEADSET_VIEWS: an operator at the arms, who looks at
+  // them through the headset's passthrough): then nothing is drawn where the arms are.
+  if (scene.length || (cfg.depth && (cfg.depth.views || []).length)) {
+    line = 0.28;
+    if (scene.length) { depthCam = cfg.depth; sceneTurn = turnFor(depthCam); }
     for (const k of scene) panels.push({ key: k, tex: newTexture(), depth: true, cam: (cfg.depth.cams || {})[k] || cfg.depth,
       second: !!(cfg.depth.cams || {})[k], toMain: (cfg.depth.cams || {})[k] ? new Float32Array(cfg.depth.cams[k].to_main) : IDENT, w: 0, aspect: 9 / 16, x: 0, y: 0, top: false, pending: null, frames: 0, lastMs: 0, texW: 2, texH: 1 });
     cfg.views.filter((k) => !scene.includes(k)).forEach((k, i, all) => panels.push({ key: k, tex: newTexture(), w: 0.5, aspect: 9 / 16,

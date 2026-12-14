@@ -165,6 +165,10 @@ esac
 # The same views for the headset's own page (YAM_HEADSET=web): their names, and which are large.
 export YAM_WEB_VIEWS=$(echo "$YAM_VIEWS" | tr ',' '\n' | sed 's/=.*//' | paste -sd,)
 export YAM_WEB_BIG=$(echo "$YAM_VIEW_ARGS" | sed -n 's/.*--big \([a-z0-9_,]*\).*/\1/p')
+# NERO_HEADSET_VIEWS (e.g. left_wrist,right_wrist): only these views in the headset, for an operator who stands at the
+# arms and looks at them through the headset's passthrough: no 3D scene, the wrist pictures small above eye height.
+# The camera programs, the PC's page and the demos' recordings stay as they are (the ext camera is still recorded).
+[ "${YAM_ROBOT:-yam}" = nero ] && [ -n "${NERO_HEADSET_VIEWS:-}" ] && export YAM_WEB_VIEWS=$NERO_HEADSET_VIEWS
 lab_files() {   # the programs that run on the lab host: what this launcher starts there, and what those import or start
   # shellcheck disable=SC2086
   (cd "$P" && python3 - $LAB_STARTS <<'PY'
