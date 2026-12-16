@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import functools
 import math
+import os
 import threading
 from pathlib import Path
 from typing import Mapping, Sequence
@@ -38,6 +39,11 @@ IK_SETTLED = 5e-6  # rad: an IK iteration that moves every joint less than this 
 POSTURE_COST = 0.02  # the posture task's weight per joint (the tool's pose: 1)
 SELF_OVERLAP = -0.001
 TIPS = {"tool/left_pad", "tool/right_pad", "tool/left_finger", "tool/right_finger"}
+# 2026-12-17: the fingertips may go this far below the desk in the model before "pressing into the table" (m). At 0 a
+# tube lying flat in the printer's exit tray could not be reached: there, at the edge of the right arm's reach, the wrist
+# cannot point the gripper straight down, the lower fingertip met the desk with the gripper's middle still ~1.5 cm up.
+# The real desk (or the tray's floor) still stops the fingers; NERO_TIP_SINK=0 restores the old rule.
+TIP_SINK = float(os.environ.get("NERO_TIP_SINK", "0.008"))
 FIXED = {"bench_0": "table", "ext/cam": "ext camera"}  # the desk is "the table", as yam_control names it (its desk rules look for that word)
 
 
@@ -263,7 +269,7 @@ class SimNeroPair:
                 if part_b == "base":
                     return ""
                 if part_b in TIPS:
-                    return f"{arm_b} fingertip pressing into the table" if dist < 0 else ""
+                    return f"{arm_b} fingertip pressing into the table" if dist < -TIP_SINK else ""
                 return f"{arm_b} {part_b} and the table" if dist < lim.clearance else ""
             return f"{arm_b} {part_b} and the {part_a}" if dist < lim.clearance else ""
         if arm_a != arm_b:
