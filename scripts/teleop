@@ -54,7 +54,12 @@ case "$NERO" in 1)
   # The NERO lab's cameras: the two wrist units (AR0144 stereo USB cameras, both eyes side by side, 2560x720 MJPG; the
   # camera view keeps the left eye) and the D415 behind the arms (colour and depth: the 3D scene in the headset, as
   # YAM_STEREO=depth). Their programs run in the NERO environment there (OpenCV, pyrealsense2; ffmpeg).
-  YAM_USB_CAMS=${NERO_USB_CAMS:-left_wrist=/dev/v4l/by-path/pci-0000:09:00.0-usb-0:9:1.0-video-index0,2560x720,30,mjpeg,2560 right_wrist=/dev/v4l/by-path/pci-0000:09:00.0-usb-0:8:1.0-video-index0,2560x720,30,mjpeg,2560}
+  # The two wrist units are identical (26e0:ccb1, no serial number), so only the lab PC's USB port tells them apart. The
+  # lab PC names them by port with a udev rule (/etc/udev/rules.d/82-nero-wrist-cams.rules there: left = port 1,
+  # right = port 8), so a camera moved to another port changes one line on the lab PC, never this file; a camera in
+  # the wrong port has no name and its view reports it missing. 2026-12-17: the left unit went to port 1 after its
+  # mount repair while this said port 9, and the left wrist picture was gone.
+  YAM_USB_CAMS=${NERO_USB_CAMS:-left_wrist=/dev/v4l/by-id/nero-left-wrist-video-index0,2560x720,30,mjpeg,2560 right_wrist=/dev/v4l/by-id/nero-right-wrist-video-index0,2560x720,30,mjpeg,2560}
   # The wrist units' settings at every start (the order matters: manual exposure before its time). Their automatic
   # exposure always sits at its shortest, 0.3 ms, and steers with gain alone, so under the lab's flickering lights
   # (100 Hz) every picture is brighter or darker than the last. A fixed 10 ms, one whole flicker cycle, is steady:
