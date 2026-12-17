@@ -43,11 +43,13 @@ listening() {   # is something on this PC listening on 127.0.0.1:$1?  (ss on Lin
   if command -v ss > /dev/null; then ss -ltn | grep -q "127.0.0.1:$1 "; else lsof -nP -iTCP:"$1" -sTCP:LISTEN 2> /dev/null | grep -q "127.0.0.1:$1 "; fi; }
 for p in $LINK_PORT $VIEW_PORT $([ "$WEB" = 1 ] && echo $WEB_PORT); do listening $p && { msg "Port $p on this PC is in use (another session?). Ending."; exit 2; }; done
 
+BATT="$R/yam_battery_$N.txt"   # what the battery watch puts in front of the headset's status strip (empty: nothing)
 finish() {   # $1 = notstarted: the lab program exited at start-up, so there is nothing to lower
   # Exactly once, and only in this script's main process (the traps below make sure of it): a second stop signal
   # while the arms are held (lowering could not finish) would let them go (they drop).
   [ -e "$R/yam_finishing_$N" ] && return
   : > "$R/yam_finishing_$N"
+  T=$(cat "$R/yam_power.pid" 2>/dev/null); ps -o args= -p "$T" 2>/dev/null | grep -q headset_power.py && kill "$T"; rm -f "$R/yam_power.pid" "$BATT"
   if [ "${1:-}" = notstarted ]; then
     T=$(cat "$R/yam_tx.pid" 2>/dev/null); kill -INT "$T" 2>/dev/null
     T=$(cat "$R/yam_tunnel.pid" 2>/dev/null); ps -o args= -p "$T" 2>/dev/null | grep -q -- "-L 127.0.0.1:$LINK_PORT:" && kill "$T"
@@ -55,6 +57,7 @@ finish() {   # $1 = notstarted: the lab program exited at start-up, so there is 
       && msg "WARNING: the $ROBOT program is still running on $H; look at the arms" || msg "The $ROBOT program is not running; nothing was commanded."
     T=$(cat "$R/yam_tail.pid" 2>/dev/null); kill "$T" 2>/dev/null; adb -s "$S" shell am force-stop org.questxarm.reader > /dev/null 2>&1
     [ "$WEB" = 1 ] && adb -s "$S" reverse --remove tcp:$WEB_PORT > /dev/null 2>&1
+    python3 "$P/scripts/headset_power.py" release --serial "$S"
     return
   fi
   msg "Lowering both arms to rest and ending ..."
@@ -79,6 +82,7 @@ finish() {   # $1 = notstarted: the lab program exited at start-up, so there is 
   T=$(cat "$R/yam_tail.pid" 2>/dev/null); kill "$T" 2>/dev/null
   adb -s "$S" shell am force-stop org.questxarm.reader > /dev/null 2>&1
   [ "$WEB" = 1 ] && adb -s "$S" reverse --remove tcp:$WEB_PORT > /dev/null 2>&1
+  python3 "$P/scripts/headset_power.py" release --serial "$S"   # controller_wait.py or the app's start kept it awake (prox_close)
   if [ "$REC" = 1 ]; then
     msg "$(grep -m1 '^demos:' "$D/yam_end_$N.txt" 2>/dev/null || ssh "${SSHO[@]}" "$H" "grep -m1 '^demos:' ~/$L/yam_$N.console.txt")"
     if [ "${MAKE_VIDEOS:-1}" = 1 ]; then
@@ -183,6 +187,9 @@ msg "READY ($KIND). Cameras: http://127.0.0.1:${RELAY_LOCAL_PORT:-18091}/   3D v
 msg "Each hand: hold the side grip (middle finger) to move its arm, release to stop; while the grip is held, the index trigger closes its gripper (as on the xArm)."
 msg "Left controller -> left arm, right controller -> right arm (switch the left controller on too). Ctrl-C ends; Enter acknowledges a latched problem."
 [ "$REC" = 1 ] && msg "Demos: right thumb A starts one and, pressed again, saves it; B discards the one in progress."
+# Says here (and in front of the headset's strip) when its battery is low, and when it has stopped sending
+: > "$BATT"; python3 -u "$P/scripts/headset_power.py" watch --serial "$S" --src-log "$D/yam_src_$N.jsonl" --strip "$BATT" $([ -n "$CONF" ] && echo --real) &
+echo $! > "$R/yam_power.pid"
 prev=""; seen_ep=0; stopped=0; TTY=0; { : < /dev/tty; } 2> /dev/null && TTY=1   # Enter is read only when there is a terminal
 IN_LOOP=1
 while true; do
@@ -203,7 +210,7 @@ while true; do
     [ "$k" -gt "$seen_ep" ] && { printf '%s\n' "$eps" | tail -n $((k - seen_ep)) | while IFS= read -r e; do msg "DEMO: $e"; done; seen_ep=$k; }
   fi
   [ -n "$now" ] && [ "$now" != "$prev" ] && { msg "  $line"; prev=$now; }
-  [ "$WEB" = 1 ] && [ -n "$line" ] && printf '%s\n' "$line" > "$STATUS.new" && mv "$STATUS.new" "$STATUS"   # shown in the headset
+  [ "$WEB" = 1 ] && [ -n "$line" ] && printf '%s%s\n' "$(cat "$BATT" 2>/dev/null)" "$line" > "$STATUS.new" && mv "$STATUS.new" "$STATUS"   # shown in the headset
   # A latched stop: the hands' state says "fault" until Enter. Said once, plainly (the status line is long; on
   # 2026-11-19 the operator did not see "Enter clears it" at its end and kept pressing the grip).
   if printf '%s' "$now" | grep -q ' fault'; then

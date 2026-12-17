@@ -117,6 +117,11 @@ discards it; the demos are in ~/nero-teleop/episodes/<session>/ on the lab PC (c
   (`WRIST_BOX` in scripts/nero_setup.py, the helper's numbers) and slides along it: lower the hand to go on. An arm that
   is out already may only come back in, also on its way to ready at a session's end. The helper's box is unchanged.
   Routes (the thumbstick, nero-go) do not have this rule; the helper still watches them.
+- The headset's battery (2026-12-18; every session, the YAM's too): before the questions the launcher says how full it is.
+  During a session the terminal and the headset's strip say when it is at 30, 15 and 5%. If the headset sends nothing
+  for 20 s (empty, cable out, page left) the terminal says so, with a beep, and again every minute, and that the arms
+  are still on. Nothing is stopped by it. At the end the headset is told that it may go to sleep by itself again: a session can keep it awake
+  (`prox_close`), and it then stayed awake on the table. `scripts/headset_power.py`.
 - The ready pose (2026-12-10): the gripper 0.30 m over the desk, 0.38 m in front of each arm, leaning 22 deg forward
   (`READY` in scripts/nero_setup.py; joints 0.9, 9.1, -1.3, 80.2, -8.3, -21.2, 66.6 deg). Before, it was RoboCore's
   `ready`, 0.16 m over the desk: at a session's start an arm came down into a thing standing there. Straight down the

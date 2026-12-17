@@ -530,6 +530,10 @@ except (OSError, HelperError) as e:
 print("\n".join(bad) if bad else "OK")
 PY
 }
+headset_battery() {   # one line, with advice when it is low; never stops anything (callers have checked that there is exactly one headset)
+  python3 "$P/scripts/headset_power.py" level --serial "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"{print $1}')"
+}
+
 ask_yes() {   # yes / y goes on, no / n stops; anything else is asked again (3 tries)
   local i
   for i in 1 2 3; do
@@ -549,6 +553,7 @@ session() {   # $1 = record | try, $2 = minutes
   fi
   [ "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"' | wc -l)" = 1 ] || die "need exactly one headset connected by USB with debugging allowed (adb devices)"
   adb shell pm list packages org.questxarm.reader | grep -q . || die "the headset does not have the teleop app (org.questxarm.reader); see docs/getting_started.md"
+  headset_battery
   lab_check
   rig_status; show_status "$mode" || die "not starting; see BLOCKED above"
   RELOAD=0; ensure_cameras $([ "$tel" -gt 0 ] && echo $((tel + 600)) || echo 21600)
@@ -661,6 +666,7 @@ case "${1:-}" in
     LAB_STARTS=$YAM_STARTS; lab_check; yam_free
     ps -eo args | grep -q '[b]ash .*teleop_live_session' && die "an xArm session is running on this PC; end it first"
     [ "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"' | wc -l)" = 1 ] || die "need exactly one headset on USB (adb devices)"
+    headset_battery
     rig_status; RELOAD=0; ensure_usb_cams; ensure_rgbd; ensure_cameras 21600 "$YAM_VIEWS" "$YAM_VIEW_ARGS"; echo "Camera view: $URL$([ "$RELOAD" = 1 ] && echo '   (restarted: reload the page)')"
     n=sim_$(date +%Y%m%d-%H%M%S); echo "$n" > "$R/current_yam_session"
     exec "$BASH" "$P/scripts/ops/yam_session.sh" "$n";;
@@ -668,6 +674,7 @@ case "${1:-}" in
     LAB_STARTS=$YAM_STARTS; lab_check; yam_free
     ps -eo args | grep -q '[b]ash .*teleop_live_session\|[b]ash .*yam_session' && die "another session is running on this PC; end it first"
     [ "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"' | wc -l)" = 1 ] || die "need exactly one headset on USB (adb devices)"
+    headset_battery
     lab "test -s /home/dev/yam/yam_hardware.json" || die "the YAM bring-up is not recorded on the lab host (/home/dev/yam/yam_hardware.json: gripper limits and rest poses); see docs/yam_teleop.md"
     lab "pgrep -f '[y]am_live.py|[l]ive_teleop.py' > /dev/null" && die "a teleop program is already running on the lab host"
     echo
@@ -735,6 +742,7 @@ SETUP
     case "${YAM_SPEED:-7.5}" in 5|7.5|10|15) ;; *) die "NERO_SPEED=${YAM_SPEED}: the real NERO arms run at 5, 7.5, 10 or 15 cm/s (10 and 15 with the helper started faster: docs/nero_teleop.md)";; esac
     ps -eo args | grep -q '[b]ash .*teleop_live_session\|[b]ash .*yam_session' && die "another session is running on this PC; end it first"
     [ "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"' | wc -l)" = 1 ] || die "need exactly one headset on USB (adb devices)"
+    headset_battery
     lab "test -x $YAM_PYTHON" || die "no NERO environment on $LAB_HOST ($YAM_PYTHON): scripts/teleop nero-setup first"
     lab "test -f $YAM_CELL/scene.xml" || die "RoboCore's compiled cell of the lab is not where NERO_CELL says ($YAM_CELL) on $LAB_HOST"
     # read-only: the helper runs, both arms report and are free of faults (an arm that is off is switched on after the
@@ -852,6 +860,7 @@ PY
     lab "test -f $YAM_CELL/scene.xml" || die "RoboCore's compiled cell of the lab is not where NERO_CELL says ($YAM_CELL) on $LAB_HOST"
     ps -eo args | grep -q '[b]ash .*teleop_live_session\|[b]ash .*yam_session' && die "another session is running on this PC; end it first"
     [ "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"' | wc -l)" = 1 ] || die "need exactly one headset on USB (adb devices)"
+    headset_battery
     if [ "${NERO_CAMERAS:-1}" = 1 ]; then
       rig_status; RELOAD=0; ensure_usb_cams; ensure_rgbd; ensure_cameras 21600 "$YAM_VIEWS" "$YAM_VIEW_ARGS"; echo "Camera view: $URL$([ "$RELOAD" = 1 ] && echo '   (restarted: reload the page)')"
     fi
