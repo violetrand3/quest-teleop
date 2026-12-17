@@ -53,6 +53,7 @@ class Limits:
     reach_tol: float = 0.005  # m: the IK answer this far from the target = out of reach (reported, followed partly)
     reach_tol_rot: float = math.radians(3)
     clearance: float = 0.01  # m kept between the two arms, and between an arm and the table
+    gripper_gap: float | None = None  # m kept between one arm's gripper (every tool/ part) and the other's; None: tip_gap / clearance (NERO_GRIPPER_GAP: a handover)
     tip_gap: float = 0.01  # m kept between one arm's fingertips and the other's, at every speed level: two hands on one
     # object (the arms otherwise keep `clearance`, 2-3 cm at the faster levels; 5% of the time at level 30, 2026-11-19)
     grip_speed: float = 2.0  # gripper opening (0..1) per second

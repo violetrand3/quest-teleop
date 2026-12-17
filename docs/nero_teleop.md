@@ -117,6 +117,12 @@ discards it; the demos are in ~/nero-teleop/episodes/<session>/ on the lab PC (c
   (`WRIST_BOX` in scripts/nero_setup.py, the helper's numbers) and slides along it: lower the hand to go on. An arm that
   is out already may only come back in, also on its way to ready at a session's end. The helper's box is unchanged.
   Routes (the thumbstick, nero-go) do not have this rule; the helper still watches them.
+- Handing a tube from one gripper to the other (2026-12-18): `NERO_GRIPPER_GAP=0.002` in config/teleop_session.conf lets
+  the two grippers come 2 mm apart (unset: the fingertips 1 cm, the rest of the grippers the speed level's clearance,
+  1.2 cm at 10 cm/s); the rest of the arms keep the clearance. In the middle of the desk neither arm reaches with the
+  gripper pointing down (too far from its base): hand over with both grippers level, each pointing at the other arm. In
+  simulation the grippers then come 8-14 mm apart, so the old rule held them in about a third of the standing-tube
+  handovers. The model's fingertips are about 1 cm shorter than the real ones: go slowly when they are close.
 - The headset's battery (2026-12-18; every session, the YAM's too): before the questions the launcher says how full it is.
   During a session the terminal and the headset's strip say when it is at 30, 15 and 5%. If the headset sends nothing
   for 20 s (empty, cable out, page left) the terminal says so, with a beep, and again every minute, and that the arms

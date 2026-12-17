@@ -11,7 +11,7 @@ Kinematics: mink's damped least-squares IK toward the tool target (the gripper's
 last command, inside the joint ranges less joint_margin. The NERO has 7 joints, one more than a pose needs: a light
 posture task (toward the ready pose) settles the spare one, so the elbow does not wander.
 Clearance: one MuJoCo model of the whole cell (its collision shapes, RoboCore's); a pair of parts is a problem when
-  - the two arms come closer than lim.clearance (fingertips: lim.tip_gap),
+  - the two arms come closer than lim.clearance (fingertips: lim.tip_gap; the two grippers: lim.gripper_gap when set),
   - an arm part comes closer to the desk ("the table", as on the YAM) than lim.clearance (fingertips: touching is
     allowed, pressing in is not; the base stands on it),
   - an arm part comes closer to the ext camera than lim.clearance,
@@ -291,6 +291,8 @@ class SimNeroPair:
             return f"{arm_b} {part_b} and the {part_a}" if dist < lim.clearance else ""
         if arm_a != arm_b:
             gap = lim.tip_gap if part_a in TIPS and part_b in TIPS else lim.clearance
+            if lim.gripper_gap is not None and part_a.startswith("tool/") and part_b.startswith("tool/"):
+                gap = lim.gripper_gap  # the two grippers on one object (NERO_GRIPPER_GAP); the rest of the arms keep the clearance
             return f"{arm_a} {part_a} and {arm_b} {part_b}" if dist < gap else ""
         if part_a.startswith("tool/") and part_b.startswith("tool/"):
             return ""

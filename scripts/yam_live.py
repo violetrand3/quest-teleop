@@ -112,6 +112,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--routes-dir", type=Path, help="saved routes (arm_routes.py): read from and recorded into this folder; "
                     "each hand's thumbstick works its own arm's routes")
     ap.add_argument("--spots", default="", help="with --routes-dir: the spots' names, comma-separated (NERO_SPOTS)")
+    ap.add_argument("--gripper-gap", type=float, help="NERO: m kept between the two grippers (every part of them), for handing a "
+                    "thing from one gripper to the other (NERO_GRIPPER_GAP); the rest of the arms keep the speed level's clearance")
     ap.add_argument("--no-thumbsticks", action="store_true", help="with --routes-dir: the thumbsticks do nothing (no choosing, going or recording); "
                     "an arm at a spot still goes home along its route at the end")
     ap.add_argument("--route-speed", type=float, default=0.35, help="rad/s: the fastest joint during a route move (never more than the speed level's)")
@@ -168,8 +170,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: the operator confirmed {what} {m.group(1).rstrip('.')}, but this program was started with {have:g}; nothing was opened", file=sys.stderr)
             return 2
     lim = limits_for(speed)
+    if a.gripper_gap is not None:
+        if not nero or not 0.0 <= a.gripper_gap <= 0.02:
+            print("error: --gripper-gap is for the NERO, 0 to 0.02 m; nothing was opened", file=sys.stderr)
+            return 2
+        lim = dataclasses.replace(lim, gripper_gap=a.gripper_gap)
     print(f"speed level {speed:g} cm/s: tool {lim.tool_speed:.3f} m/s, {math.degrees(lim.tool_rot_speed):.0f} deg/s, "
-          f"joints {lim.joint_speed:g} rad/s, arms kept {lim.clearance * 100:.0f} cm apart; hand scale {a.scale:g}", flush=True)
+          f"joints {lim.joint_speed:g} rad/s, arms kept {lim.clearance * 100:.0f} cm apart"
+          + (f" (the two grippers {lim.gripper_gap * 1000:.0f} mm)" if lim.gripper_gap is not None else "") + f"; hand scale {a.scale:g}", flush=True)
     if real and nero:
         from nero_real import HelperError, RealNeroPair
 

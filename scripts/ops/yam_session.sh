@@ -23,6 +23,13 @@ if [ -n "$CONF" ]; then KIND="real arms"; ARMS="--arms real --moves-real-arms"; 
 # NERO_THUMBSTICKS=off (settings): the thumbsticks do nothing, here and in the headset's page (scripts/teleop: YAM_WEB_STICKS)
 case "${NERO_THUMBSTICKS:-on}" in on|off) ;; *) echo "NERO_THUMBSTICKS must be on or off (config/teleop_session.conf)"; exit 2;; esac
 [ "${YAM_ROBOT:-yam}" = nero ] && [ "${NERO_THUMBSTICKS:-on}" = off ] && ARMS="$ARMS --no-thumbsticks"
+# NERO_GRIPPER_GAP=<m> (settings, 0 to 0.02): the two grippers may come this close (a tube handed from one to the other);
+# the rest of the arms keep the speed level's clearance. Unset: the fingertips 1 cm, the other parts the clearance
+if [ "${YAM_ROBOT:-yam}" = nero ] && [ -n "${NERO_GRIPPER_GAP:-}" ]; then
+  python3 -c 'import sys; v = float(sys.argv[1]); sys.exit(0 if 0 <= v <= 0.02 else 1)' "$NERO_GRIPPER_GAP" 2> /dev/null \
+    || { echo "NERO_GRIPPER_GAP must be metres from 0 to 0.02 (config/teleop_session.conf)"; exit 2; }
+  ARMS="$ARMS --gripper-gap $NERO_GRIPPER_GAP"
+fi
 LAB_PY=${YAM_PYTHON:-/home/dev/yam/i2rt/.venv/bin/python}   # I2RT's environment on the lab host
 LINK_PORT=18766; VIEW_PORT=18767                               # this PC; the lab program listens on 28766 / 28767
 . "$P/scripts/ops/local_mode.sh"; local_ports                  # at the lab host itself: no SSH, no tunnels, the programs' own ports
