@@ -354,5 +354,46 @@ class DeskTests(unittest.TestCase):
         self.assertEqual(r.c.q["left"][:6], HOME["left"])
 
 
+class SticksOff(unittest.TestCase):
+    """NERO_THUMBSTICKS=off: whatever a stick does, nothing happens; the way home at the session's end stays."""
+
+    def run_sticks(self, sticks):
+        from types import SimpleNamespace as NS
+
+        pair = FakePair(start={n: HOME[n] + [1.0] for n in HOME})
+        c = BimanualControl(pair, ARMS, LIM)
+        end = [0.4] + HOME["left"][1:]
+        with tempfile.TemporaryDirectory() as d:
+            tool = [{"xyz_m": p[:3], "quat_xyzw": list(UP)} for p in (HOME["left"], end)]
+            ar.save_route(Path(d), ar.Route("rackA", "left", [HOME["left"], end], tool, [1.0, 1.0], {}))
+            desk = ar.RouteDesk(c, Path(d), ["rackA", "rackB"], HOME, log=lambda m: None, sticks=sticks)
+            self.assertIn("rackA", desk.routes["left"])
+            seen, status, now = set(), set(), 0
+            # a click; the stick flicked both ways; held down 2 s; clicked again
+            for x, down, steps in ((0, False, 5), (0, True, 10), (0, False, 100), (1, False, 5), (0, False, 5), (-1, False, 5), (0, False, 5),
+                                   (0, True, 100), (0, False, 5), (0, True, 10), (0, False, 100)):  # fmt: skip
+                for _ in range(steps):
+                    now += 20_000_000
+                    s = NS(available=True, stick_x=float(x), stick_click=down, grip=0.0)
+                    desk.tick({n: NS(sample=s) for n in c.arms}, now)
+                    desk.after_step(c.tick({}), now)
+                    seen |= {desk.moving[n] for n in c.arms} | {"rec" for n in c.arms if desk.rec[n]} | {f"sel{desk.sel[n]}" for n in c.arms}
+                    status.add(desk.status(now))
+            moved = max(abs(a - b) for n in c.arms for a, b in zip(c.q[n], HOME[n] + [1.0]))
+            return desk, c, end, seen, status, moved, len(desk.events)
+
+    def test_the_same_sticks_do_something_when_on(self):
+        _, _, _, seen, _, _, events = self.run_sticks(True)
+        self.assertIn("to rackA", seen)
+        self.assertGreater(events, 0)
+
+    def test_off_nothing_happens(self):
+        desk, c, end, seen, status, moved, events = self.run_sticks(False)
+        self.assertEqual((seen, status, moved, events), ({"", "sel0"}, {""}, 0.0, 0))
+        c.q["left"][:6] = end  # the session ends with the arm at the spot: it still goes home along its route
+        self.assertEqual(desk.return_home(0), ["left"])
+        self.assertIn("BACK FROM RACKA", desk.status(0))
+
+
 if __name__ == "__main__":
     unittest.main()

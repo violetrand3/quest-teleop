@@ -262,7 +262,8 @@ class RouteDesk:
 
     def __init__(self, control: Any, folder: Path | None, spots: Sequence[str], home: dict[str, Sequence[float]],
                  speed: float = ROUTE_SPEED, tool_speed: float = ROUTE_TOOL_SPEED, log: Callable[[str], None] = print,
-                 meta: dict | None = None):
+                 meta: dict | None = None, sticks: bool = True):
+        self.sticks = sticks  # False: the thumbsticks do nothing (NERO_THUMBSTICKS=off); the way home at the end stays
         self.c, self.folder, self.home, self.log = control, Path(folder) if folder else None, home, log
         self.speed, self.tool_speed, self.meta = min(speed, control.lim.joint_speed), tool_speed, meta or {}
         self.spots_cfg = [s for s in spots if NAME_RE.match(s)]
@@ -421,7 +422,7 @@ class RouteDesk:
             v = views.get(n)
             s = None if v is None else v.sample
             ok = s is not None and s.available
-            ev, flick = self.stick[n].step(getattr(s, "stick_x", None) if ok else None,
+            ev, flick = (None, 0) if not self.sticks else self.stick[n].step(getattr(s, "stick_x", None) if ok else None,
                                            getattr(s, "stick_click", None) if ok else None, now)
             self.grip[n] = s.grip if ok else None
             if self.moving[n] and self.grip[n] is not None:
@@ -479,6 +480,8 @@ class RouteDesk:
                 s = f"{n} arm: {self.moving[n].upper()}{pct} (click/grip: stop)"
             elif self.rec[n] is not None:
                 s = f"{n} arm: RECORDING {self.rec[n]['spot']} [{(now - self.rec[n]['t0']) / 1e9:.0f} s] (hold stick: save)"
+            elif not self.sticks:  # nothing to choose or to click: nothing to show
+                continue
             else:
                 spot = self.chosen(n)
                 at = None if self.at_home(n) else self.where(n)

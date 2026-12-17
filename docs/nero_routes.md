@@ -27,6 +27,11 @@ what a click would do, e.g. `left arm: >rackA (click: go)` or `left arm: at rack
 
 Start a move with the side grip released. The gripper is never moved by a route: what the arm holds stays held.
 
+**Switching the sticks off** (2026-12-18): `NERO_THUMBSTICKS=off` in config/teleop_session.conf. The thumbsticks then do
+nothing at all in a NERO session: no choosing, going or recording, and the headset's page does not move its pictures by
+them. A stick clicked by accident with the arm at ready otherwise starts a move. The saved routes stay, `nero-go` works,
+and at a session's end an arm at a spot still goes home along its route. `on`, or no such line: as described here.
+
 ### Recording a route
 
 1. The arm is at `ready`. After the session starts, both arms are there.

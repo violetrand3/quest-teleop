@@ -174,6 +174,9 @@ export YAM_WEB_BIG=$(echo "$YAM_VIEW_ARGS" | sed -n 's/.*--big \([a-z0-9_,]*\).*
 # arms and looks at them through the headset's passthrough: no 3D scene, the wrist pictures small above eye height.
 # The camera programs, the PC's page and the demos' recordings stay as they are (the ext camera is still recorded).
 [ "${YAM_ROBOT:-yam}" = nero ] && [ -n "${NERO_HEADSET_VIEWS:-}" ] && export YAM_WEB_VIEWS=$NERO_HEADSET_VIEWS
+# NERO_THUMBSTICKS=off: the thumbsticks do nothing in a NERO session: no saved routes by stick (yam_session.sh), and the
+# headset's page does not move its pictures by them either.
+[ "${YAM_ROBOT:-yam}" = nero ] && [ "${NERO_THUMBSTICKS:-on}" = off ] && export YAM_WEB_STICKS=off
 lab_files() {   # the programs that run on the lab host: what this launcher starts there, and what those import or start
   # shellcheck disable=SC2086
   (cd "$P" && python3 - $LAB_STARTS <<'PY'

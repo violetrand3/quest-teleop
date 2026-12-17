@@ -122,6 +122,8 @@ class WebAcquisition:
                 pass
         if bright:
             self.options["bright"] = bright
+        if os.environ.get("YAM_WEB_STICKS") == "off":  # NERO_THUMBSTICKS=off (settings): the page ignores the thumbsticks
+            self.options["sticks"] = False
         self.gen = 0
         self._lock = threading.Lock()
         self._client: Any = None  # the handler of the connected page

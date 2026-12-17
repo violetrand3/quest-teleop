@@ -331,9 +331,11 @@ const textCanvas = document.createElement("canvas"); textCanvas.width = 1536; te
 // pushes the whole scene away from you (0 = things far from the camera sit on the panel, nearer things in front of it).
 let depth = 0.03;
 try { const d = Number(localStorage.getItem("stereo_depth")); if (isFinite(d) && d >= 0 && d <= 0.15 && localStorage.getItem("stereo_depth") !== null) depth = d; } catch (e) {}
+let noSticks = false;   // the settings' NERO_THUMBSTICKS=off: the thumbsticks do nothing on this page
 let viewBright = {};   // {view: lift} from the settings (YAM_VIEW_BRIGHT), e.g. {right_wrist: 1.6}
 function layout(cfg) {
   viewBright = (cfg.options || {}).bright || {};
+  noSticks = (cfg.options || {}).sticks === false;
   if ((cfg.options || {}).memory && new URLSearchParams(location.search).get("memory") !== "0") noMemory = false;
   const scene = cfg.depth ? cfg.depth.views.filter((k) => cfg.views.includes(k)) : [];
   // The 3D scene around you; the other pictures in a row above eye height, out of its way. The same small row when
@@ -536,12 +538,12 @@ function onXRFrame(t, frame) {
   for (const src of session.inputSources) {
     if (src.hand || !src.gripSpace || !src.gamepad || (src.handedness !== "left" && src.handedness !== "right")) continue;
     f[src.handedness] = { pose: poseOf(frame.getPose(src.gripSpace, refSpace)), gamepad: src.gamepad };
-    stick = stick || !!(src.gamepad.buttons[3] && src.gamepad.buttons[3].pressed);
+    stick = stick || (!noSticks && !!(src.gamepad.buttons[3] && src.gamepad.buttons[3].pressed));
     if (buzz[src.handedness]) {
       const b = buzz[src.handedness], act = src.gamepad.hapticActuators && src.gamepad.hapticActuators[0]; buzz[src.handedness] = null;
       try { if (act && act.pulse) act.pulse(b[0], b[1]); } catch (e) {}
     }
-    const ax = src.gamepad.axes[2] || 0;   // the right thumbstick sideways: the 3D picture nearer or further
+    const ax = noSticks ? 0 : src.gamepad.axes[2] || 0;   // the right thumbstick sideways: the 3D picture nearer or further
     if (src.handedness === "right" && Math.abs(ax) > 0.5 && depthCam) {   // the 3D scene smaller and nearer, or life size
       sceneScale = Math.min(1.5, Math.max(0.2, sceneScale * (1 + ax * 0.008)));
       try { localStorage.setItem("scene_scale", sceneScale.toFixed(3)); } catch (e) {}

@@ -112,6 +112,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--routes-dir", type=Path, help="saved routes (arm_routes.py): read from and recorded into this folder; "
                     "each hand's thumbstick works its own arm's routes")
     ap.add_argument("--spots", default="", help="with --routes-dir: the spots' names, comma-separated (NERO_SPOTS)")
+    ap.add_argument("--no-thumbsticks", action="store_true", help="with --routes-dir: the thumbsticks do nothing (no choosing, going or recording); "
+                    "an arm at a spot still goes home along its route at the end")
     ap.add_argument("--route-speed", type=float, default=0.35, help="rad/s: the fastest joint during a route move (never more than the speed level's)")
     ap.add_argument("--route-tool-speed", type=float, default=0.10, help="m/s: the tool's top speed during a route move")
     ap.add_argument("--go", metavar="ARM:WHERE", help="no headset: ARM (left/right) goes along its saved route to the spot WHERE "
@@ -229,10 +231,12 @@ def main(argv: list[str] | None = None) -> int:
 
         desk = RouteDesk(control, a.routes_dir, [x.strip() for x in a.spots.split(",") if x.strip()], rest, a.route_speed,
                          a.route_tool_speed, log=lambda m: print(m, flush=True),
-                         meta={"robot": a.robot, "cell": a.cell.name if a.cell else None, "speed_level": speed})  # fmt: skip
+                         meta={"robot": a.robot, "cell": a.cell.name if a.cell else None, "speed_level": speed},
+                         sticks=not a.no_thumbsticks)  # fmt: skip
         print(f"saved routes ({a.routes_dir}): " + "; ".join(f"{n} arm: {', '.join(sorted(desk.routes[n])) or 'none'}" for n in desk.routes)
-              + f". Spots: {', '.join(desk.spots_cfg) or 'none named (NERO_SPOTS)'}. Thumbstick: flick to choose, click to go / come back / stop,"
-              f" hold to record", flush=True)  # fmt: skip
+              + f". Spots: {', '.join(desk.spots_cfg) or 'none named (NERO_SPOTS)'}. "
+              + ("Thumbsticks: OFF, they do nothing" if a.no_thumbsticks else
+                 "Thumbstick: flick to choose, click to go / come back / stop, hold to record"), flush=True)  # fmt: skip
     server = DiagnosticServer(ChannelReceiverState(channel), a.port, a.link_log.open("x") if a.link_log else None,
                               decode_fn=pt.decode, proto_version=pt.PROTOCOL_VERSION, log_fields=log_fields)  # fmt: skip
     view = None
@@ -464,7 +468,8 @@ def main(argv: list[str] | None = None) -> int:
                 hands = " | ".join(f"{h}: {x.clutch} {x.arm} grip={x.gripper}" + (f" [{'; '.join(x.notes)[:220]}]" if x.notes else "") for h, x in r.items())
                 ep = "" if episodes is None else f" | ep={episodes.status()}"
                 # the routes before the hands: the headset shows the first 600 characters of this line
-                rt = "" if desk is None else f"routes: {desk.status(time.monotonic_ns())} | "
+                st = "" if desk is None else desk.status(time.monotonic_ns())
+                rt = f"routes: {st} | " if st else ""
                 print(f"{t:7.1f}s {banner} | input={'CONNECTED' if last['connected'] else 'DISCONNECTED'} | {rt}{hands}{ep}", flush=True)
         if phase[0] in ("ending", "returning"):
             if ret_t0 is None:
