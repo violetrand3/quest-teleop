@@ -161,6 +161,8 @@ def bring_up(sock, ready: Sequence[float], names: Sequence[str] = ("left", "righ
                 return f"the {n} arm does not report (no CAN feedback): look at its power and cable"
             if a.get("fault"):
                 return f"the {n} arm has a fault ({a['fault']}): look at it, then tele.sh clear {n}"
+            if a.get("parking"):  # 2026-12-17: the helper then switched the raised arm off as if it had finished folding
+                return f"the {n} arm is still folding into rest: wait until its motors are off (or tele.sh park {n}), then start again"
         switched_on = False
         for n in names:
             if arms[n].get("phase") != "running":

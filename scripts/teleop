@@ -509,6 +509,9 @@ try:
             bad.append(f"the {n} arm has a fault ({a['fault']}): look at it, then tele.sh clear {n}")
         elif a.get("phase") not in ("running", "ready"):
             bad.append(f"the {n} arm does not report (phase {a.get('phase')}): look at its power and CAN cable")
+        elif a.get("parking"):  # 2026-12-17: raised while its last park was unfinished, the helper switched it off at ready and it fell
+            bad.append(f"the {n} arm is still folding into rest from the last session: wait until tele.sh status says its motors are off "
+                       f"(if it does not finish: tele.sh park {n}, with someone at the arm), then start again")
         elif len(sys.argv) > 3 and a.get("phase") == "running":
             from arm_routes import AT_HOME, NEAR_JOINTS, load_routes
             from nero_setup import READY

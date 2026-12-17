@@ -92,6 +92,17 @@ class BringUp(unittest.TestCase):
         self.assertLess(max(abs(a - b) for a, b in zip(h.q["left"], READY)), nero_real.AT_READY)
         self.assertTrue(any("behind its goal" in m for m in said))
 
+    def test_an_arm_still_folding_into_rest_is_not_raised(self):
+        """2026-12-17: the left arm's park had not finished; the next start raised it and the helper switched it off there."""
+        h = StandInHelper({"left": self.START, "right": self.START})
+        h.phase["left"] = "running"
+        st, asked = h._st, []
+        h._st = lambda n: {**st(n), "parking": n == "left"}
+        ask = h.ask
+        h.ask = lambda r: (asked.append(r["op"]), ask(r))[1]
+        self.assertIn("still folding", nero_real.bring_up(h, READY, log=lambda m: None, settle_s=0.0))
+        self.assertFalse({"on", "goto", "engage"} & set(asked))
+
     def test_an_arm_that_never_follows_is_held_and_said_so(self):
         h = StandInHelper({"left": self.START, "right": list(READY)}, deaf_s=1e9)
         why = nero_real.bring_up(h, READY, log=lambda m: None, settle_s=0.0)
