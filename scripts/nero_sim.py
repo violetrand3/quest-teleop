@@ -111,6 +111,8 @@ class SimNeroPair:
             self.dadr[n] = [int(m.jnt_dofadr[j]) for j in ids]
             self.fadr[n] = [int(m.jnt_qposadr[j]) for j in fids]
             self.site[n] = f"{n}/tool/tcp"
+        self.last_link = {n: int(m.jnt_bodyid[jid(f"{n}/joint{N_ARM}")]) for n in self.names}
+        self.base_body = {n: int(m.body_parentid[m.jnt_bodyid[jid(f"{n}/joint1")]]) for n in self.names}
         any_arm = self.names[0]
         self.ranges = [tuple(float(v) for v in m.jnt_range[jid(f"{any_arm}/joint{i + 1}")]) for i in range(N_ARM)]
         self.slide = tuple(float(v) for v in m.jnt_range[jid(f"{any_arm}/tool/left_finger")])
@@ -158,6 +160,21 @@ class SimNeroPair:
         c = self.cfg[name]
         c.update(self._full(name, q7))
         return T_to_pose(c.get_transform_frame_to_world(self.site[name], "site").as_matrix())
+
+    @_one_at_a_time
+    def wrist_push(self, name: str, q7: Sequence[float], margin: float = 0.0) -> tuple[float, tuple]:
+        """-> (how far (m) the last link is out of its box made `margin` smaller, the move (world frame, m) that would
+        bring it back in). The distance is the helper's: the largest over the axes. (0, zeros) inside, or without a box."""
+        box = self.arms[name].wrist_box
+        if box is None:
+            return 0.0, (0.0, 0.0, 0.0)
+        c = self.cfg[name]
+        c.update(self._full(name, q7))
+        d, base = c.data, self.base_body[name]
+        R = d.xmat[base].reshape(3, 3)
+        p = R.T @ (d.xpos[self.last_link[name]] - d.xpos[base])
+        back = np.maximum(np.array(box[0]) + margin - p, 0.0) - np.maximum(p - np.array(box[1]) + margin, 0.0)
+        return float(np.max(np.abs(back))), tuple(float(v) for v in R @ back)
 
     @_one_at_a_time
     def solve(self, name: str, pose: Sequence, q7_init: Sequence[float], orientation_cost: float = 1.0) -> tuple[list[float], float, float]:

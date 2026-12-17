@@ -26,6 +26,7 @@ class ArmSetup:
     base_xyz: tuple[float, float, float]  # base origin in the world frame, m
     base_yaw: float  # turn of the base about z, rad (0 = facing +x)
     box: tuple[float, float, float, float, float, float]  # grasp point box, world frame: x_min,x_max,y_min,y_max,z_min,z_max
+    wrist_box: tuple | None = None  # ((x, y, z) min, (x, y, z) max) of the last link in the arm's BASE frame, or None (no such rule)
 
 
 @dataclass(frozen=True)

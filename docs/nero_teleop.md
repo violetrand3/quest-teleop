@@ -111,6 +111,12 @@ and an arm that does not follow at all is held after 3 s with a message (2026-12
 rest pose, followed nothing for about 0.7 s; the first version of the walk ran on and the helper stopped the arm). Recording: right thumb A starts a demo and saves it, B
 discards it; the demos are in ~/nero-teleop/episodes/<session>/ on the lab PC (copied to this PC with the videos).
 
+- The height limit (2026-12-17): the lab's helper stops an arm whose last link (the wrist) is more than 1 cm out of its
+  hard box, which ends 0.57 m up. The grasp point's own box ends at 0.55 m, and the wrist is usually higher than that:
+  five sessions were stopped this way (12-14 to 12-17). Now the arm stops by itself 0.5 cm inside that box
+  (`WRIST_BOX` in scripts/nero_setup.py, the helper's numbers) and slides along it: lower the hand to go on. An arm that
+  is out already may only come back in, also on its way to ready at a session's end. The helper's box is unchanged.
+  Routes (the thumbstick, nero-go) do not have this rule; the helper still watches them.
 - The ready pose (2026-12-10): the gripper 0.30 m over the desk, 0.38 m in front of each arm, leaning 22 deg forward
   (`READY` in scripts/nero_setup.py; joints 0.9, 9.1, -1.3, 80.2, -8.3, -21.2, 66.6 deg). Before, it was RoboCore's
   `ready`, 0.16 m over the desk: at a session's start an arm came down into a thing standing there. Straight down the

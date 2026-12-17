@@ -27,8 +27,14 @@ BASE_SPACING = 0.895  # m, centre to centre (RoboCore's cell: measured; the draw
 # 0.55 m (with the gripper pointing down the arm reaches the desk only 0.30-0.50 m from its base, and nothing above
 # 0.30 m; pointing sideways it reaches higher).
 BOX_NEAR, BOX_FAR, BOX_MID, BOX_TOP = -0.10, 0.50, 0.20, 0.55
-LEFT = ArmSetup("left", "can0", (0.0, BASE_SPACING / 2, 0.0), math.pi, (BOX_NEAR, BOX_FAR, -BOX_MID, 0.90, 0.0, BOX_TOP))
-RIGHT = ArmSetup("right", "can1", (0.0, -BASE_SPACING / 2, 0.0), math.pi, (BOX_NEAR, BOX_FAR, -0.90, BOX_MID, 0.0, BOX_TOP))
+# The last link's box, in each arm's base frame: the lab helper's own hard box (shamir-teleop places/nero_lab/real.json,
+# `link7_box`; the same numbers, tests/test_nero_wrist.py compares them). More than 1 cm out of it the helper stops the
+# arm with a fault. The grasp point's box above does not keep the last link in: the gripper hangs below it, so with the
+# grasp point well under 0.55 m the last link passed 0.57 m (2026-12-14 to 17: five sessions stopped that way). Teleop
+# now stops short of it by itself (yam_control, WRIST_MARGIN); the helper's box is unchanged and still watches.
+WRIST_BOX = {"left": ((-0.61, -0.4725, -0.02), (0.38, 0.5675, 0.57)), "right": ((-0.61, -0.5675, -0.02), (0.38, 0.4725, 0.57))}
+LEFT = ArmSetup("left", "can0", (0.0, BASE_SPACING / 2, 0.0), math.pi, (BOX_NEAR, BOX_FAR, -BOX_MID, 0.90, 0.0, BOX_TOP), WRIST_BOX["left"])
+RIGHT = ArmSetup("right", "can1", (0.0, -BASE_SPACING / 2, 0.0), math.pi, (BOX_NEAR, BOX_FAR, -0.90, BOX_MID, 0.0, BOX_TOP), WRIST_BOX["right"])
 ARMS = (LEFT, RIGHT)
 
 # The ready pose (both arms): the gripper 0.30 m over the desk, 0.38 m in front of the arm. The simulation starts

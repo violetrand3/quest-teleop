@@ -10,6 +10,7 @@
     clearance_problems(q_by_name)  {what: distance m} for every pair of parts closer than allowed
     approach_direction(q_by_name, name)   optional: the unit vector along which `name` gets further from the other arm
                                    where the two are too close, or None
+    wrist_push(name, q6, margin)   optional: (how far the last link is out of its box, the world-frame move back in)
     command(name, q)               n_arm joints + gripper opening
 Every step every arm is commanded: an arm that is idle or held gets its last command again, so it stays put.
 
@@ -42,6 +43,8 @@ FLOOR_MAX_STEP = 0.03  # m: a step that would press in further than this is not 
 FLOOR_SINK = 0.01  # m/s: how fast the remembered touching height sinks when the fingertips no longer touch
 FLOOR_NEAR = 0.10  # m: the grasp point lower than this above the table: the fingertips may reach it
 FLOOR_FORGET = 0.02  # m: the hand this far above the remembered height: forgotten
+WRIST_MARGIN = 0.005  # m: the arm stops with its last link this far inside its box (the NERO: the lab helper's hard box)
+SLIDE_MIN = 1e-4  # rad: sliding along that box, a step that turns no joint by this much is standing still: the arm is held
 GRIP_KEEP = None  # a request's grip of None keeps the gripper's current command
 
 
@@ -138,6 +141,7 @@ class BimanualControl:
                 floor = self.floor[n] = None  # the hand is well above the table again
             if floor is not None and want[0][2] < floor:  # the hand is below the table: the arm slides along it
                 want = ((want[0][0], want[0][1], floor), want[1])
+            before = self.limiter[n].target
             ts = self.limiter[n].step(want, self.pair.fk(n, q6))
             if ts.glitch:
                 self.engaged[n] = False
@@ -163,6 +167,17 @@ class BimanualControl:
                     notes.append("sliding along the table")
             elif self.floor[n] is not None:  # no longer touching: the floor sinks slowly, to find the table again
                 self.floor[n] -= FLOOR_SINK * self.lim.dt
+            # The last link would leave its box (the NERO: the lab helper then stops the arm with a fault): the same step
+            # is tried without its part out of the box, so the arm slides along the box's side (the ceiling, mostly) and
+            # follows the hand sideways and back. Out already: it may come back in, never go further out.
+            if js.q is not None and (push := self._wrist_worse(n, js.q, q6, WRIST_MARGIN)) is not None:
+                where = "too high: lower the hand" if push[2] < 0 and abs(push[2]) >= max(abs(push[0]), abs(push[1])) else "bring the hand back"
+                slid = self._slide_wrist(n, before, ts.target, q6, push)
+                if slid is None:  # nowhere to slide: held (the controller buzzes)
+                    reports[n] = ArmReport("held", proposal[n], ts.target, notes + [f"wrist at the edge of its area, {where}"], e_pos)
+                    continue
+                js, e_pos, gave, ts.target = slid
+                notes.append(f"wrist at the edge of its area, {where}: sliding along it")
             if js.q is not None and gave:
                 notes.append(f"wrist at its limit: following the position, the gripper angle {math.degrees(gave):.0f} deg short")
             if js.q is not None and e_pos > self.lim.reach_tol:
@@ -179,6 +194,9 @@ class BimanualControl:
                 if reports[n].state == "following":
                     self._lead_limit(n, proposal[n], reports[n])
         self._keep_clear(proposal, reports)
+        for n in self.arms:  # what the rules above changed (joints waited for, a slide past the other arm) must not go out either
+            if reports[n].state == "following" and self._wrist_worse(n, reports[n].q[:self.N], self.q[n][:self.N], 0.0) is not None:
+                self._hold(n, reports, "wrist at the edge of its area, bring the hand back")
         for n in self.arms:
             self.q[n] = list(reports[n].q)
             self.pair.command(n, self.q[n])
@@ -289,6 +307,14 @@ class BimanualControl:
             m = max(abs(x) for x in d)
             k = 1.0 if m <= step else step / m
             q[:self.N] = [a + x * k for a, x in zip(q[:self.N], d)]
+            if self._wrist_worse(n, q[:self.N], self.q[n][:self.N], 0.0) is not None:
+                # the straight way would take the last link further out of its box first (2026-12-17: the left arm, 1 cm
+                # up and out, stopped again on its way home): only the joints that do not, first; none: the straight way
+                now = self.q[n][:self.N]
+                ok = [abs(d[i]) > 1e-9 and self._wrist_worse(n, now[:i] + [q[i]] + now[i + 1:], now, 0.0) is None for i in range(self.N)]
+                part = [q[i] if ok[i] else now[i] for i in range(self.N)]
+                if any(ok) and self._wrist_worse(n, part, now, 0.0) is None:
+                    q[:self.N] = part
             if grip_max is not None and q[self.N] > grip_max:
                 q[self.N] = max(grip_max, q[self.N] - self.lim.grip_speed * self.lim.dt)
             proposal[n] = q
@@ -305,6 +331,49 @@ class BimanualControl:
         return all(s == "at rest" for s in said.values()), said
 
     # --- checks ---------------------------------------------------------------------------------------------
+    def _wrist_worse(self, n: str, q6: Sequence[float], now: Sequence[float], margin: float) -> tuple | None:
+        """The world-frame move that brings the last link back into its box (made `margin` smaller), if the joints q6
+        have it outside and further out than `now`; else None (also for an arm layer without such a box)."""
+        f = getattr(self.pair, "wrist_push", None)
+        if f is None:
+            return None
+        out, back = f(n, q6, margin)
+        return back if out > 1e-4 and out > f(n, now, margin)[0] + 1e-6 else None
+
+    def _slide_wrist(self, n: str, before: tuple, target: tuple, q6: list[float], push: tuple) -> tuple | None:
+        """The step from the last target (`before`) to `target` without its part out of the last link's box (`push`: the
+        way back in); if that still leads out, moved back in by as much as it does, and last without turning.
+        -> (JointStep, position error, angle given way, the target it was made for), or None: nowhere to slide. The
+        limiter goes on from the moved target either way, and its speed loses the part out of the box.
+
+        From the last target, not from where the tool is: with the wrist at an end stop the IK leaves the tool about
+        2 mm short of its target, and a target put back onto the tool made the arm drop by that and climb again, 10
+        times a second (in simulation, 2026-12-17)."""
+        lim = self.limiter[n]
+        size = math.sqrt(sum(x * x for x in push))
+        u = [x / size for x in push]
+        step = [a - b for a, b in zip(target[0], before[0])]
+        outward = min(0.0, sum(a * b for a, b in zip(step, u)))
+        v_out = min(0.0, sum(a * b for a, b in zip(lim.vel, u)))
+        lim.vel = tuple(v - v_out * b for v, b in zip(lim.vel, u))
+        p = first = tuple(t + a - outward * b for t, a, b in zip(before[0], step, u))
+        for q_rot in (target[1], target[1], target[1], before[1]):
+            there = (p if q_rot is target[1] else first, q_rot)
+            js, e_pos, gave = self._solve(n, there, q6)
+            if js.q is None:
+                continue
+            worse = self._wrist_worse(n, js.q, q6, WRIST_MARGIN)
+            if worse is not None:
+                if q_rot is target[1]:
+                    p = tuple(a + b for a, b in zip(p, worse))
+                continue
+            if there[0][2] < FLOOR_NEAR and self._into_the_table(n, js.q):
+                continue
+            lim.target = there
+            return (js, e_pos, gave, there) if max(abs(a - b) for a, b in zip(js.q, q6)) >= SLIDE_MIN else None
+        lim.target = (p, before[1])
+        return None
+
     def _into_the_table(self, n: str, q6: Sequence[float]) -> float:
         """How far (m) this arm's fingertips would press into the table with the joints q6, if that is further than
         they do now; else 0."""
