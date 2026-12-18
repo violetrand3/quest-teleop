@@ -29,6 +29,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -438,6 +439,93 @@ def check_wall(st: stations.Station, settings: dict[str, str], mode: str) -> lis
             for c in cams]
 
 
+# -- the settings' layers -------------------------------------------------------------------------------------------
+def _assignments(text: str) -> dict[str, str]:
+    """NAME -> its last assignment line, as written (with its comment)"""
+    out = {}
+    for line in text.splitlines():
+        m = stations._ASSIGN.match(line)
+        if m:
+            out[m.group(1)] = line
+    return out
+
+
+def shared_text() -> str:
+    """config/teleop_session.conf as committed (what everyone has), or as it is when this is no git checkout"""
+    r = subprocess.run(["git", "-C", str(ROOT), "show", "HEAD:config/teleop_session.conf"], capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else stations.SETTINGS.read_text()
+
+
+def show_settings(station: str) -> int:
+    """the settings that differ from the shared defaults, and the layer each comes from"""
+    shared = stations.read_shell_vars(shared_text(), {})
+    edited = stations.read_shell_vars(stations.SETTINGS.read_text(), {})
+    layers = [("this PC's edits to config/teleop_session.conf", {k: v for k, v in edited.items() if shared.get(k) != v})]
+    if station:
+        f = stations.STATIONS_DIR / f"{station}.conf"
+        if not f.exists():
+            print(f"There is no station '{station}' (scripts/teleop stations).")
+            return 2
+        sv = stations.read_shell_vars(f.read_text(), dict(edited))
+        layers.append((f"the station's, config/stations/{station}.conf",
+                       {k: v for k, v in sv.items() if k not in STATION_KEYS and edited.get(k) != v}))
+    if stations.MY_SETTINGS.exists():
+        layers.append(("your own, config/my_settings.conf", stations.read_shell_vars(stations.MY_SETTINGS.read_text(), {})))
+    print(f"Settings that differ from the shared defaults (config/teleop_session.conf){' for ' + station if station else ''}, "
+          "each layer over the one before:")
+    for name, vals in layers:
+        print(f"\n  {name}:")
+        for k, v in sorted(vals.items()):
+            print(f"    {k}={v}")
+        if not vals:
+            print("    (none)")
+    if layers[0][1]:
+        print("\nThis PC has edits in the shared file: scripts/teleop settings --move-mine moves them into config/my_settings.conf.")
+    return 0
+
+
+def move_mine(station: str) -> int:
+    """this PC's edits to the shared config/teleop_session.conf go to config/my_settings.conf (those the station's file
+    now sets the same way are left out), and the shared file goes back to what everyone has (a copy is kept)"""
+    if subprocess.run(["git", "-C", str(ROOT), "rev-parse", "--verify", "-q", "HEAD"], capture_output=True).returncode != 0:
+        print("This is no git checkout (an installed copy?): nothing to move.")
+        return 2
+    shared_t, mine_t = shared_text(), stations.SETTINGS.read_text()
+    if shared_t == mine_t:
+        print("config/teleop_session.conf has no edits on this PC: nothing to move.")
+        return 0
+    shared, mine = stations.read_shell_vars(shared_t, {}), stations.read_shell_vars(mine_t, {})
+    st_vals = {}
+    if station:  # the settings the station's file itself sets (its values as bash gives them)
+        st_text = (stations.STATIONS_DIR / f"{station}.conf").read_text()
+        own = set(_assignments(st_text)) - set(STATION_KEYS)
+        st_vals = {k: v for k, v in stations.read_shell_vars(st_text, dict(mine)).items() if k in own}
+    lines = _assignments(mine_t)
+    moved, skipped = [], []
+    for k, v in mine.items():
+        if shared.get(k) == v or k not in lines:
+            continue
+        (skipped if k in st_vals and st_vals[k] == v else moved).append(k)
+    gone = [k for k in shared if k not in mine]  # a setting deleted from the shared file on this PC: noted, not moved
+    backup = ROOT / "run" / f"teleop_session.conf.before_{time.strftime('%Y%m%d-%H%M%S')}"
+    backup.parent.mkdir(exist_ok=True)
+    backup.write_text(mine_t)
+    if moved:
+        head = "" if stations.MY_SETTINGS.exists() else ("# Your own settings, over the shared ones (config/teleop_session.conf) and your station's\n"
+                                                        "# (config/stations/<station>.conf): never committed. scripts/teleop settings shows them all.\n")
+        with open(stations.MY_SETTINGS, "a") as f:
+            f.write(head + f"# moved from this PC's edited config/teleop_session.conf on {time.strftime('%Y-%m-%d')}\n"
+                    + "".join(lines[k] + "\n" for k in moved))
+    stations.SETTINGS.write_text(shared_t)
+    print(f"Moved to config/my_settings.conf: {', '.join(moved) or 'nothing'}")
+    if skipped:
+        print(f"Left out, the station's file sets them the same way: {', '.join(skipped)}")
+    if gone:
+        print(f"NOTE: deleted from the shared file on this PC (now back with their defaults): {', '.join(gone)}")
+    print(f"config/teleop_session.conf is back to the shared version; the edited one is kept in {backup.relative_to(ROOT)}")
+    return 0
+
+
 # -- running it ----------------------------------------------------------------------------------------------------
 MARK = {"ok": "  ok  ", "warn": "  note", "fix": "  FIX "}
 
@@ -469,11 +557,25 @@ def legacy(st: stations.Station, mode: str, rest: list[str], env: dict[str, str]
     return 0  # not reached
 
 
-def settings_vars() -> dict[str, str]:
-    try:
-        return stations.read_shell_vars(stations.SETTINGS.read_text())
-    except OSError:
-        return {}
+STATION_KEYS = ("TITLE", "ROBOT", "HOST", "DIR", "PORT")  # a station file's own names: not settings
+
+
+def settings_vars(station: str = "") -> dict[str, str]:
+    """the settings as scripts/ops/settings.sh layers them: the shared defaults, the station's, this person's"""
+    v: dict[str, str] = {}
+    layers = [stations.SETTINGS, stations.STATIONS_DIR / f"{station}.conf" if station else None, stations.MY_SETTINGS]
+    for i, f in enumerate(layers):
+        if f is None or not f.exists():
+            continue
+        try:
+            new = stations.read_shell_vars(f.read_text(), v)
+        except OSError:
+            continue
+        if i == 1:  # the station file: its settings only
+            new = {k: x for k, x in new.items() if k not in STATION_KEYS or k in v}
+            new.update({k: v[k] for k in STATION_KEYS if k in v})
+        v = new
+    return v
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -483,6 +585,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args[0] == "stations":
         return stations.main(["list"])
+    if args[0] == "settings":
+        rest = args[1:]
+        mv = "--move-mine" in rest
+        name = next((a for a in rest if not a.startswith("-")), "")
+        return move_mine(name) if mv else show_settings(name)
     if args[0] not in MODES or len(args) < 2:
         print(f"usage: scripts/teleop {{{'|'.join(MODES)}}} <station>   (scripts/teleop stations lists them)", file=sys.stderr)
         return 2
@@ -507,7 +614,7 @@ def main(argv: list[str] | None = None) -> int:
     checks += check_headset(adb)
     dropped, rec_cams = [], []
     if mode != "sim":  # practice in simulation does not use the real arms or cameras
-        settings = settings_vars()
+        settings = settings_vars(st.name)
         checks += check_robot(st, s, settings)
         cam_checks, dropped = check_cameras(st, s, settings, mode)
         checks += cam_checks

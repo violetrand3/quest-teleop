@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SETTINGS = ROOT / "config" / "teleop_session.conf"
 STATIONS_DIR = ROOT / "config" / "stations"
 MY_STATIONS = ROOT / "config" / "my_stations.conf"
+MY_SETTINGS = ROOT / "config" / "my_settings.conf"  # this person's own settings, over the shared and the station's (scripts/ops/settings.sh)
 
 # The robots a station can have: one profile each in config/robots/ (scripts/robots.py), with the program of its
 # session. Usually one PC has one robot, but one may serve two (linux2: the xArm6 and the YAM): a session is then

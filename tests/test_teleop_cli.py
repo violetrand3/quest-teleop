@@ -229,3 +229,57 @@ class SettingsWithoutBash(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SettingsLayers(unittest.TestCase):
+    """config/teleop_session.conf (shared), config/stations/<station>.conf, config/my_settings.conf (personal)"""
+
+    def setUp(self):
+        import shutil as sh
+        self.root = Path(tempfile.mkdtemp())
+        (self.root / "config" / "stations").mkdir(parents=True)
+        (self.root / "scripts" / "ops").mkdir(parents=True)
+        sh.copy(Path(__file__).resolve().parents[1] / "scripts" / "ops" / "settings.sh", self.root / "scripts" / "ops")
+        self.shared = 'NERO_SPEED=7.5      # speed\nNERO_SPOTS=rackA,rackB\nDEMO_MAX_MIN=5\n'
+        (self.root / "config" / "teleop_session.conf").write_text(self.shared)
+        (self.root / "config" / "stations" / "nero-lab.conf").write_text(
+            'TITLE="NERO lab"\nROBOT=nero\nHOST=${NERO_LAB_HOST:-}\nDIR=nero-teleop\nNERO_SPOTS=\nNERO_THUMBSTICKS=off\n')
+        self.p = [mock.patch.object(stations, "SETTINGS", self.root / "config" / "teleop_session.conf"),
+                  mock.patch.object(stations, "STATIONS_DIR", self.root / "config" / "stations"),
+                  mock.patch.object(stations, "MY_SETTINGS", self.root / "config" / "my_settings.conf"),
+                  mock.patch.object(teleop_cli, "ROOT", self.root),
+                  mock.patch.object(teleop_cli, "shared_text", lambda: self.shared)]
+        for x in self.p:
+            x.start()
+            self.addCleanup(x.stop)
+
+    def bash(self, station: str) -> str:
+        import subprocess
+        env = dict(os.environ, P=str(self.root), TELEOP_STATION=station)
+        return subprocess.run(["bash", "-c", 'ROBOT=YAM; . "$P/scripts/ops/settings.sh"; '
+                               'echo "$NERO_SPEED|$NERO_SPOTS|${NERO_THUMBSTICKS:-}|$DEMO_MAX_MIN|$ROBOT|${TITLE:-}"'],
+                              env=env, capture_output=True, text=True).stdout.strip()
+
+    def test_each_layer_over_the_one_before_in_bash_and_in_python(self):
+        (self.root / "config" / "my_settings.conf").write_text("NERO_SPEED=10\n")
+        self.assertEqual(self.bash(""), "10|rackA,rackB||5|YAM|")
+        self.assertEqual(self.bash("nero-lab"), "10||off|5|YAM|")  # the station file's own names stay inside it
+        v = teleop_cli.settings_vars("nero-lab")
+        self.assertEqual((v["NERO_SPEED"], v["NERO_SPOTS"], v["NERO_THUMBSTICKS"], "TITLE" in v), ("10", "", "off", False))
+
+    def test_move_mine(self):
+        import subprocess
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        (self.root / "config" / "teleop_session.conf").write_text(
+            'NERO_SPEED=10      # mine\nNERO_SPOTS=\nDEMO_MAX_MIN=15   # a whole task\nNERO_LAB_HOST=tirth@x\n')
+        with mock.patch("builtins.print"):
+            self.assertEqual(teleop_cli.move_mine("nero-lab"), 0)
+        mine = (self.root / "config" / "my_settings.conf").read_text()
+        self.assertIn("NERO_SPEED=10      # mine\n", mine)
+        self.assertIn("DEMO_MAX_MIN=15   # a whole task\n", mine)
+        self.assertIn("NERO_LAB_HOST=tirth@x\n", mine)
+        self.assertNotIn("NERO_SPOTS", mine)  # the station's file sets it the same way
+        self.assertEqual((self.root / "config" / "teleop_session.conf").read_text(), self.shared)
+        self.assertEqual(len(list((self.root / "run").glob("teleop_session.conf.before_*"))), 1)
+        self.assertEqual(self.bash("nero-lab"), "10||off|15|YAM|")  # the same values as before the move

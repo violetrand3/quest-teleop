@@ -10,3 +10,5 @@ __pycache__/
 .venv-nero/
 # each operator's own station addresses (scripts/stations.py)
 config/my_stations.conf
+# each person's own settings, over the shared ones and their station's (scripts/ops/settings.sh)
+config/my_settings.conf

@@ -210,6 +210,19 @@ and serves only the demos' videos and notes.
 
 ## Settings
 
+Settings come in three layers, each over the one before:
+
+1. `config/teleop_session.conf`: the shared defaults, committed. Do not edit it on your PC.
+2. `config/stations/<station>.conf`: that station's settings, committed, the same for everyone who uses it (for the
+   NERO lab: no saved spots, thumbsticks off, the 2 mm gripper gap, which cameras demos record). The robot's own
+   commands (`nero-record`, ...) use them too when there is one station of that robot.
+3. `config/my_settings.conf`: your own (speed, hand scale, name), never committed.
+
+`scripts/teleop settings <station>` lists what differs from the shared defaults and which layer it comes from.
+A PC whose `config/teleop_session.conf` has its own edits (as every PC had before 2026-12-19):
+`scripts/teleop settings --move-mine <station>` moves them into `config/my_settings.conf`, leaves out those the
+station's file now sets the same way, and puts the shared file back (the edited one is kept in `run/`).
+
 `config/teleop_session.conf`: the box, speeds, tilt and turn limits, gripper, headset direction, the cameras,
 whether to wait for the camera page, default lengths. Detailed logs of each session are in `data/sessions/`. The floor
 (`z_min` 240 mm) was found by touching down in one bin; other bins may be shallower.

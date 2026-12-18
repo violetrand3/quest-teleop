@@ -38,9 +38,20 @@
 # and save what you typed with the session. Ctrl-C during a session ends it cleanly.
 set -u
 P=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)   # this checkout, wherever it is
+# The robot's own commands take the settings of that robot's station (scripts/ops/settings.sh, layer 2) when there is
+# exactly one station of it (config/stations/); the station front end (scripts/teleop_cli.py) sets it itself
+if [ -z "${TELEOP_STATION:-}" ]; then
+  case "${1:-}" in nero-*) _robot=nero;; yam-*) _robot=yam;; try|record|sync) _robot=xarm6;; *) _robot=;; esac
+  if [ -n "$_robot" ]; then
+    _st=$(grep -lE "^ROBOT=\"?$_robot\"?([[:space:]]|#|\$)" "$P"/config/stations/*.conf 2>/dev/null)
+    [ "$(printf '%s\n' "$_st" | grep -c .)" = 1 ] && export TELEOP_STATION=$(basename "$_st" .conf)
+  fi
+  unset _robot _st
+fi
 . "$P/scripts/ops/settings.sh" || exit 2
 # stations: every robot setup in config/stations/, and whether it is online, busy and up to date (needs no headset)
 [ "${1:-}" = stations ] && exec python3 "$P/scripts/stations.py" list
+[ "${1:-}" = settings ] && exec python3 "$P/scripts/teleop_cli.py" "$@"
 # check | sim | try | record | install <station>: the same commands for every robot (scripts/teleop_cli.py checks
 # first, then comes back here with the station's own command, e.g. nero-record, and its address)
 case "${1:-}" in check|sim|try|record|install) [ -n "${2:-}" ] && [ -f "$P/config/stations/$2.conf" ] && exec python3 "$P/scripts/teleop_cli.py" "$@";; esac

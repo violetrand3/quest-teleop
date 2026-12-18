@@ -1,8 +1,22 @@
-# Sourced (never run) by scripts/teleop and every script it starts, in place of config/teleop_session.conf itself:
-# the operator's settings, then the station the front end chose (scripts/teleop_cli.py: TELEOP_STATION_*), whose
-# address and installed copy replace the old per-robot settings (NERO_LAB_HOST / LAB_HOST and their DIRs).
+# Sourced (never run) by scripts/teleop and every script it starts, in place of config/teleop_session.conf itself.
+# The settings come in layers, each one over the one before (scripts/stations.py reads them the same way, without bash):
+#   1. config/teleop_session.conf       the shared defaults (committed: nobody edits it on their own PC)
+#   2. config/stations/<station>.conf   that station's settings (committed: the same for everyone using it), when a
+#                                       station is known: TELEOP_STATION, set by the front end (scripts/teleop_cli.py)
+#                                       or by scripts/teleop for the robot's own commands (nero-record: the NERO station)
+#   3. config/my_settings.conf          this person's own (not committed: speed, name, ...)
+# then the station the front end chose replaces the old per-robot address settings (NERO_LAB_HOST / LAB_HOST, DIRs).
 # The caller has set P (the checkout).
 . "$P/config/teleop_session.conf" || return 2
+_teleop_station_layer() {   # the station file's settings; its own TITLE, ROBOT, HOST, DIR, PORT stay inside
+  local TITLE ROBOT HOST DIR PORT
+  . "$1" || return 2
+}
+if [ -n "${TELEOP_STATION:-}" ] && [ -f "$P/config/stations/$TELEOP_STATION.conf" ]; then
+  _teleop_station_layer "$P/config/stations/$TELEOP_STATION.conf" || return 2
+fi
+unset -f _teleop_station_layer
+if [ -f "$P/config/my_settings.conf" ]; then . "$P/config/my_settings.conf" || return 2; fi
 if [ -n "${TELEOP_STATION_HOST:-}" ]; then
   case "${TELEOP_STATION_ROBOT:-}" in
     nero) NERO_LAB_HOST=$TELEOP_STATION_HOST; NERO_LAB_DIR=${TELEOP_STATION_DIR:-$NERO_LAB_DIR};;
