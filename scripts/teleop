@@ -542,6 +542,27 @@ headset_battery() {   # one line, with advice when it is low; never stops anythi
   python3 "$P/scripts/headset_power.py" level --serial "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"{print $1}')"
 }
 
+ask_operator() {   # who is recording: their demos also appear in ~/LAB_DIR/by_operator/<name>/ on the lab host (Utsav,
+  # 2026-12-18: the lab account is shared, so the PC alone cannot tell who recorded what). The default is the name
+  # typed last on this PC (or OPERATOR in the settings): one Enter for whoever records here most. -> $OPERATOR_NAME
+  local last i; last=$(cat "$R/operator_name" 2>/dev/null); last=${last:-${OPERATOR:-}}
+  for i in 1 2 3; do
+    [ -t 0 ] && { IFS= read -r -s -t 0.05 -N 10000 _typed_ahead 2>/dev/null || true; }
+    printf 'Who is recording? Your first name, so your demos also go in your own folder%s: ' "${last:+ [Enter: $last]}"
+    IFS= read -r OPERATOR_NAME || OPERATOR_NAME=""
+    OPERATOR_NAME=$(printf '%s' "${OPERATOR_NAME:-$last}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '_' | sed 's/^_*//; s/_*$//' | cut -c1-32)
+    [ -n "$OPERATOR_NAME" ] && { echo "$OPERATOR_NAME" > "$R/operator_name"; return 0; }
+    echo "  A name, please (letters and digits)."
+  done
+  die "no name given; nothing was started"
+}
+operator_link() {   # <session>: ~/LAB_DIR/by_operator/<name>/<session> -> the session's folder (nothing is moved or copied)
+  [ -n "${OPERATOR_NAME:-}" ] || return 0
+  lab "mkdir -p ~/$LAB_DIR/by_operator/$OPERATOR_NAME && ln -sfn ../../episodes/$1 ~/$LAB_DIR/by_operator/$OPERATOR_NAME/$1" \
+    && echo "Your demos of this session: ~/$LAB_DIR/by_operator/$OPERATOR_NAME/$1 on $LAB_HOST" \
+    || echo "NOTE: the link in ~/$LAB_DIR/by_operator/$OPERATOR_NAME/ was not made (the demos are in episodes/$1 as always)"
+}
+
 ask_yes() {   # yes / y goes on, no / n stops; anything else is asked again (3 tries)
   local i
   for i in 1 2 3; do
@@ -580,7 +601,8 @@ session() {   # $1 = record | try, $2 = minutes
   echo "  - the space is clear down to the bins and nobody is near the arm"
   echo "  - nothing else will command the arm or the gripper (no policy or agent running from the lab's stepper page)"
   echo "  - $head"
-  CONFIRM_TEXT="Operator $(id -un)@$(hostname -s) at the terminal prompt of scripts/teleop on $(date '+%Y-%m-%d %H:%M:%S %Z'), for a $mode session ($length), box $BOX_ABS mm (kept $FENCE_MARGIN mm inside the fence, taking in an arm up to 50 mm outside it), up to $V_MAX mm/s, rotation $ROTATION (tilt up to $TILT_MAX deg from straight down, turn up to $TURN_MAX deg), gripper $GRIPPER, reduced mode off accepted: $ALLOW_REDUCED_MODE_OFF, camera page required: $REQUIRE_CAMERA_PAGE. Shown as conditions that must all be true: someone is at the rig right now, agrees, and has the physical stop in reach; the space is clear down to the bins and nobody is near the arm; nothing else will command the arm or the gripper (no policy or agent running from the lab's stepper page); $head."
+  [ "$mode" = record ] && ask_operator
+  CONFIRM_TEXT="Operator ${OPERATOR_NAME:+$OPERATOR_NAME as }$(id -un)@$(hostname -s) at the terminal prompt of scripts/teleop on $(date '+%Y-%m-%d %H:%M:%S %Z'), for a $mode session ($length), box $BOX_ABS mm (kept $FENCE_MARGIN mm inside the fence, taking in an arm up to 50 mm outside it), up to $V_MAX mm/s, rotation $ROTATION (tilt up to $TILT_MAX deg from straight down, turn up to $TURN_MAX deg), gripper $GRIPPER, reduced mode off accepted: $ALLOW_REDUCED_MODE_OFF, camera page required: $REQUIRE_CAMERA_PAGE. Shown as conditions that must all be true: someone is at the rig right now, agrees, and has the physical stop in reach; the space is clear down to the bins and nobody is near the arm; nothing else will command the arm or the gripper (no policy or agent running from the lab's stepper page); $head."
   ask_yes "Is all of this true? Start?"
   n=$([ "$mode" = record ] && echo rec || echo tele)_$(date +%Y%m%d-%H%M%S)
   flags=(--box-abs "$BOX_ABS" --fence-margin-mm "$FENCE_MARGIN" --scale "$SCALE" --v-max "$V_MAX" --a-max "$A_MAX" --ctrl-speed "$CTRL_SPEED" --ctrl-acc "$CTRL_ACC"
@@ -595,6 +617,7 @@ session() {   # $1 = record | try, $2 = minutes
   echo; echo "session $n. Ctrl-C ends it (software stop; the arm is parked)."
   if [ -n "${TELEOP_DRY_RUN:-}" ]; then echo "confirmation that would be saved: $CONFIRM_TEXT"; echo "DRY RUN, nothing started: REC=$([ "$mode" = record ] && echo 1 || echo 0) teleop_live_session.sh $n $D/confirm_$n.txt $tel ${flags[*]}"; return 0; fi
   echo "$CONFIRM_TEXT" > "$D/confirm_$n.txt"
+  [ "$mode" = record ] && operator_link "$n"
   echo "$n" > "$R/current_session"
   # Ctrl-C reaches the session script, which ends the session cleanly; this shell and the output filter must outlive it.
   trap 'echo "(Ctrl-C: waiting for the session to close)"' INT
@@ -695,11 +718,13 @@ case "${1:-}" in
     echo "  - nothing else will command the YAM arms (no other session, agent or program)"
     echo "  - both arms rest folded on their bases (a refused start-up switches them off again: they go limp)"
     echo "  - you stand behind the arms, both facing away from you; both controllers are on"
-    CONFIRM_TEXT="Operator $(id -un)@$(hostname -s) at the terminal prompt of scripts/teleop $1 on $(date '+%Y-%m-%d %H:%M:%S %Z'): both real YAM arms, speed level ${YAM_SPEED:-7.5} cm/s, hand scale ${YAM_SCALE:-0.667}, until Ctrl-C. Shown as conditions that must all be true: someone is at the arms right now, agrees, and has the YAM e-stop in reach; nobody is near the arms and nothing is under them that a dropping arm could hit; nothing else will command the YAM arms; both arms rest folded on their bases; the operator stands behind the arms, both facing away, both controllers on."
+    [ "$1" = yam-record ] && ask_operator
+    CONFIRM_TEXT="Operator ${OPERATOR_NAME:+$OPERATOR_NAME as }$(id -un)@$(hostname -s) at the terminal prompt of scripts/teleop $1 on $(date '+%Y-%m-%d %H:%M:%S %Z'): both real YAM arms, speed level ${YAM_SPEED:-7.5} cm/s, hand scale ${YAM_SCALE:-0.667}, until Ctrl-C. Shown as conditions that must all be true: someone is at the arms right now, agrees, and has the YAM e-stop in reach; nobody is near the arms and nothing is under them that a dropping arm could hit; nothing else will command the YAM arms; both arms rest folded on their bases; the operator stands behind the arms, both facing away, both controllers on."
     ask_yes "Is all of this true? Start?"
     rig_status; RELOAD=0; ensure_usb_cams; ensure_rgbd; ensure_cameras 21600 "$YAM_VIEWS" "$YAM_VIEW_ARGS"; echo "Camera view: $URL$([ "$RELOAD" = 1 ] && echo '   (restarted: reload the page)')"
     n=$([ "$1" = yam-record ] && echo yamrec || echo yam)_$(date +%Y%m%d-%H%M%S); echo "$n" > "$R/current_yam_session"; echo "$CONFIRM_TEXT" > "$D/confirm_$n.txt"
     [ -n "${TELEOP_DRY_RUN:-}" ] && { echo "DRY RUN, nothing started: yam_session.sh $n $D/confirm_$n.txt $([ "$1" = yam-record ] && echo rec)"; exit 0; }
+    [ "$1" = yam-record ] && operator_link "$n"
     exec "$BASH" "$P/scripts/ops/yam_session.sh" "$n" "$D/confirm_$n.txt" $([ "$1" = yam-record ] && echo rec);;
   nero-sync) lab_sync "${2:-}";;
   nero-setup)   # the NERO PC's own Python environment for the live program (MuJoCo, as RoboCore's; mink for the IK; viser)
@@ -777,7 +802,8 @@ $pre"
     echo "  - nothing else will command the NERO arms (RoboCore's stack is down: tele.sh down; no other session or agent)"
     echo "  - you face the wall, the way the arms work; both controllers are on"
     echo "  - $AFTER"
-    CONFIRM_TEXT="Operator $(id -un)@$(hostname -s) at the terminal prompt of scripts/teleop $1 on $(date '+%Y-%m-%d %H:%M:%S %Z'): both real NERO arms through the lab's arm helper, speed level ${YAM_SPEED:-7.5} cm/s, hand scale ${YAM_SCALE:-0.667}, until Ctrl-C. Shown as conditions that must all be true: someone is at the arms right now, agrees, and has the e-stop in reach; starting switches on any arm that is off and brings both arms to ready, left then right, at 20 deg/s; the way there and the desk around the arms are clear; nothing else will command the NERO arms (RoboCore's stack is down); the operator faces the wall, both controllers on; $AFTER. $END_SAYS"
+    [ "$1" = nero-record ] && ask_operator
+    CONFIRM_TEXT="Operator ${OPERATOR_NAME:+$OPERATOR_NAME as }$(id -un)@$(hostname -s) at the terminal prompt of scripts/teleop $1 on $(date '+%Y-%m-%d %H:%M:%S %Z'): both real NERO arms through the lab's arm helper, speed level ${YAM_SPEED:-7.5} cm/s, hand scale ${YAM_SCALE:-0.667}, until Ctrl-C. Shown as conditions that must all be true: someone is at the arms right now, agrees, and has the e-stop in reach; starting switches on any arm that is off and brings both arms to ready, left then right, at 20 deg/s; the way there and the desk around the arms are clear; nothing else will command the NERO arms (RoboCore's stack is down); the operator faces the wall, both controllers on; $AFTER. $END_SAYS"
     ask_yes "Is all of this true? Start?"
     if [ "${NERO_CAMERAS:-1}" = 1 ]; then
       rig_status; RELOAD=0; ensure_usb_cams; ensure_rgbd; ensure_cameras 21600 "$YAM_VIEWS" "$YAM_VIEW_ARGS"; echo "Camera view: $URL$([ "$RELOAD" = 1 ] && echo '   (restarted: reload the page)')"
@@ -797,6 +823,7 @@ PY
 )
     [ "$up" = READY ] || die "the arms were not brought to ready: ${up#NOT READY: }
 Look at the arms. Nothing else was started; an arm that moved holds where it is (the helper keeps it on)."
+    [ "$1" = nero-record ] && operator_link "$n"
     exec "$BASH" "$P/scripts/ops/yam_session.sh" "$n" "$D/confirm_$n.txt" $([ "$1" = nero-record ] && echo rec);;
   nero-go)   # THE REAL NERO ARM MOVES: one arm by itself along its saved route, to a spot or home (no headset; docs/nero_routes.md)
     arm=${2:-}; to=${3:-}
@@ -819,7 +846,7 @@ $pre"
     echo "  - someone is at the arms RIGHT NOW, agrees, and has the e-stop in reach"
     echo "  - the route is clear: nothing was put in its way since it was recorded (the racks, the centrifuge, the mixer where they were)"
     echo "  - nothing else will command the NERO arms (RoboCore's stack is down: tele.sh down; no other session or agent)"
-    CONFIRM_TEXT="Operator $(id -un)@$(hostname -s) at the terminal prompt of scripts/teleop nero-go $arm $to on $(date '+%Y-%m-%d %H:%M:%S %Z'): the real NERO $arm arm by itself through the lab's arm helper, $WHAT, joints at most 20 deg/s, the tool at most 10 cm/s, then holding; an arm that is off first switched on and brought to ready. Shown as conditions that must all be true: someone is at the arms right now, agrees, and has the e-stop in reach; the route is clear (nothing put in its way since it was recorded); nothing else will command the NERO arms (RoboCore's stack is down)."
+    CONFIRM_TEXT="Operator ${OPERATOR_NAME:+$OPERATOR_NAME as }$(id -un)@$(hostname -s) at the terminal prompt of scripts/teleop nero-go $arm $to on $(date '+%Y-%m-%d %H:%M:%S %Z'): the real NERO $arm arm by itself through the lab's arm helper, $WHAT, joints at most 20 deg/s, the tool at most 10 cm/s, then holding; an arm that is off first switched on and brought to ready. Shown as conditions that must all be true: someone is at the arms right now, agrees, and has the e-stop in reach; the route is clear (nothing put in its way since it was recorded); nothing else will command the NERO arms (RoboCore's stack is down)."
     ask_yes "Is all of this true? Move the $arm arm?"
     n=nerogo_$(date +%Y%m%d-%H%M%S)
     ssh "${SSHO[@]}" "$LAB_HOST" "mkdir -p ~/$LAB_DIR/logs && cat > ~/$LAB_DIR/logs/confirm_$n.txt" <<< "$CONFIRM_TEXT" || die "could not save the confirmation on the lab PC"

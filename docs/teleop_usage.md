@@ -161,6 +161,14 @@ A station is one robot setup that an operator picks by name: `config/stations/ne
 programs installed there. A station file takes its address from your own settings (`HOST=${NERO_LAB_HOST:-}`), so no
 address is committed; `scripts/teleop stations` says which setting is missing.
 
+### Who recorded what: a folder per person
+
+`record` (and `yam-record`, `nero-record`) asks "Who is recording?" before the go/no-go question; Enter takes the name
+typed last on that PC (or `OPERATOR=<name>` in your settings). The name goes into the saved confirmation, and the
+session also appears in `~/<installed copy>/by_operator/<name>/` on the lab PC: a link to its folder in `episodes/`
+(nothing is moved or copied, so every program that reads `episodes/` is unchanged). The station server's page says who
+recorded each session and lists one person's sessions at `/o/<name>/`.
+
 ### The station server: watching and downloading demos
 
 Each station's PC runs `scripts/station_server.py` (a service of the lab account: `scripts/ops/station_service.sh

@@ -37,6 +37,8 @@ class Server(unittest.TestCase):
         raw.mkdir(parents=True)
         (raw / "cam_rs_color.mjpeg").write_bytes(b"x")
         (d / "secret.txt").write_text("not for the web")
+        (d / "by_operator" / "utsav").mkdir(parents=True)
+        (d / "by_operator" / "utsav" / "nerorec_20261217-211557").symlink_to("../../episodes/nerorec_20261217-211557")
         cls.servers = station_server.serve(station_server.Station("nero-lab", d), ["127.0.0.1"], 0)
         cls.base = f"http://127.0.0.1:{cls.servers[0].server_address[1]}"
 
@@ -63,6 +65,18 @@ class Server(unittest.TestCase):
         self.assertIn("href='/s/nerorec_20261217-211557/'", text)
         self.assertIn("<td>2</td><td>4 min 49 s</td><td>20 KB</td>", text)
         self.assertIn("no videos yet", text)  # the session whose videos are not made yet
+
+    def test_who_recorded_each_session(self):
+        text = self.get("/")[2].decode()
+        self.assertIn("<td><a href='/o/utsav/'>utsav</a></td>", text)
+        self.assertIn("not recorded", text)  # the other session: nobody's name
+        self.assertIn("Show: <b>everyone</b> · <a href='/o/utsav/'>utsav</a>", text)
+        mine = self.get("/o/utsav/")[2].decode()
+        self.assertIn("Recorded sessions by utsav", mine)
+        self.assertIn("nerorec_20261217-211557", mine)
+        self.assertNotIn("nerorec_20261218-010000", mine)
+        self.assertIn("No recorded sessions by harshad yet", self.get("/o/harshad/")[2].decode())
+        self.assertEqual(self.get("/o/..%2F/")[0], 404)
 
     def test_a_session_page_shows_each_demos_videos(self):
         code, _, body = self.get("/s/nerorec_20261217-211557/")

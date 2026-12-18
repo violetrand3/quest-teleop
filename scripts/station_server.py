@@ -4,7 +4,8 @@
 READ-ONLY. It shows the station's state and its recorded sessions, so operators watch and download their demos
 in a browser instead of copying them with the launcher:
 
-    /                      the station and its sessions, newest first
+    /                      the station and its sessions, newest first, with who recorded each
+    /o/<name>/             only the sessions <name> recorded (by_operator/<name>/: scripts/teleop asks the name)
     /s/<session>/          a session's demos: watch each camera's video, download it
     /v/<session>/<episode>/<view_camera.mp4>   one video (seeking works)
     /zip/<session>.zip     every video and the demos' notes (meta.json) of a session, in one download
@@ -64,15 +65,26 @@ class Station:
         p = (self.episodes / s).resolve()
         return p if p.parent == self.episodes.resolve() and p.is_dir() else None
 
-    def sessions(self) -> list[dict]:
+    def operators(self) -> dict[str, str]:
+        """session -> who recorded it: the links in by_operator/<name>/<session> (scripts/teleop asks the name)"""
+        out, root = {}, self.dir / "by_operator"
+        if root.is_dir():
+            for who in sorted(root.iterdir()):
+                if who.is_dir() and NAME.match(who.name):
+                    for link in who.iterdir():
+                        if NAME.match(link.name):
+                            out[link.name] = who.name
+        return out
+
+    def sessions(self, who: str | None = None) -> list[dict]:
         if not self.episodes.is_dir():
             return []
-        out = []
+        out, ops = [], self.operators()
         for p in self.episodes.iterdir():
-            if not p.is_dir() or not NAME.match(p.name):
+            if not p.is_dir() or not NAME.match(p.name) or (who is not None and ops.get(p.name) != who):
                 continue
             eps = self.episodes_of(p)
-            out.append({"name": p.name, "mtime": p.stat().st_mtime, "demos": len(eps),
+            out.append({"name": p.name, "operator": ops.get(p.name, ""), "mtime": p.stat().st_mtime, "demos": len(eps),
                         "videos": sum(len(e["videos"]) for e in eps), "seconds": sum(e["seconds"] or 0 for e in eps),
                         "bytes": sum(v["bytes"] for e in eps for v in e["videos"]),
                         "started": _read_json(p / "session.json").get("created_wall")
@@ -162,18 +174,27 @@ def state_html(st: dict) -> str:
             f"<span class='muted'>({html.escape(st['time'])})</span></div>")
 
 
-def home(stn: Station) -> bytes:
+def home(stn: Station, who: str | None = None) -> bytes:
     st = stn.status()
     rows = "".join(
-        f"<tr><td><a href='/s/{quote(s['name'])}/'>{html.escape(s['name'])}</a></td><td>{html.escape(s['started'][:16].replace('T', ' '))}</td>"
-        f"<td>{s['demos']}</td><td>{_dur(s['seconds'])}</td>"
+        f"<tr><td><a href='/s/{quote(s['name'])}/'>{html.escape(s['name'])}</a></td>"
+        f"<td>{_who_link(s['operator']) if s['operator'] else '<span class=muted>not recorded</span>'}</td>"
+        f"<td>{html.escape(s['started'][:16].replace('T', ' '))}</td><td>{s['demos']}</td><td>{_dur(s['seconds'])}</td>"
         f"<td>{_size(s['bytes']) if s['videos'] else '<span class=muted>no videos yet</span>'}</td></tr>"
-        for s in stn.sessions())
-    table = (f"<table><tr><th>Session</th><th>Started (station's clock)</th><th>Demos</th><th>Length</th><th>Videos</th></tr>{rows}</table>"
-             if rows else "<p class='muted'>No recorded sessions yet.</p>")
+        for s in stn.sessions(who))
+    table = (f"<table><tr><th>Session</th><th>Recorded by</th><th>Started (station's clock)</th><th>Demos</th><th>Length</th><th>Videos</th></tr>"
+             f"{rows}</table>" if rows else "<p class='muted'>No recorded sessions" + (f" by {html.escape(who)}" if who else "") + " yet.</p>")
+    people = sorted(set(stn.operators().values()))
+    pick = ("<p>Show: " + " · ".join(["<a href='/'>everyone</a>" if who else "<b>everyone</b>"]
+                                     + [f"<b>{html.escape(p)}</b>" if p == who else _who_link(p) for p in people]) + "</p>") if people else ""
+    heading = f"Recorded sessions by {html.escape(who)}" if who else "Recorded sessions"
     return page(stn.title, f"<h1>{html.escape(stn.title)}</h1><div class='sub'>Station <b>{html.escape(stn.name)}</b>"
                 f"{' · robot ' + html.escape(stations.ROBOTS.get(stn.robot, stn.robot)) if stn.robot else ''}</div>"
-                f"{state_html(st)}<h2>Recorded sessions</h2>{table}")
+                f"{state_html(st)}<h2>{heading}</h2>{pick}{table}")
+
+
+def _who_link(name: str) -> str:
+    return f"<a href='/o/{quote(name)}/'>{html.escape(name)}</a>"
 
 
 def session_page(stn: Station, s: str, sdir: Path) -> bytes:
@@ -230,6 +251,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if path == "/":
                 return self.send(200, home(stn))
+            m = re.fullmatch(r"/o/([^/]+)/?", path)
+            if m:
+                return self.send(200, home(stn, m.group(1))) if NAME.match(m.group(1)) else self.not_found()
             if path == "/api/status":
                 return self.send(200, json.dumps(stn.status()).encode(), "application/json")
             m = re.fullmatch(r"/s/([^/]+)/?", path)
