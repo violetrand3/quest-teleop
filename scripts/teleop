@@ -2,6 +2,7 @@
 # One command for Quest teleoperation of the xArm and of the two YAM arms. Run it on the PC the headset is plugged into.
 # It starts and stops the lab-host side by itself (no terminal is needed there).
 #
+#   scripts/teleop stations           every robot setup (config/stations/): online or not, busy or free, up to date or not
 #   scripts/teleop record [minutes]   demo recording: thumb button A starts a demo and, pressed again, saves it; B discards
 #   scripts/teleop try [minutes]      the same without recording
 #                                     Without minutes a session has no time limit: it runs until Ctrl-C.
@@ -36,6 +37,8 @@
 set -u
 P=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)   # this checkout, wherever it is
 . "$P/config/teleop_session.conf" || exit 2
+# stations: every robot setup in config/stations/, and whether it is online, busy and up to date (needs no headset)
+[ "${1:-}" = stations ] && exec python3 "$P/scripts/stations.py" list
 # The NERO lab (docs/nero_teleop.md) has its own PC and its own installed copy: every nero-* command runs against them,
 # with the YAM's session (scripts/ops/yam_session.sh) and live program (yam_live.py --robot nero).
 CAM_PY=python3; CAM_ENV=""; RGBD_EXTRA=""   # the camera programs' Python on the lab host (the NERO's: its own environment) and their PATH

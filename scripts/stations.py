@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""The stations an operator can teleoperate: one robot setup each, described by config/stations/<name>.conf.
+
+    python3 scripts/stations.py list      every station, and whether it is online, busy and up to date
+                                          (scripts/teleop stations runs this)
+
+A station is one PC with one robot (two arms or one). Its file holds TITLE, ROBOT (a profile in ROBOTS) and DIR (the
+installed copy there). Its address is the operator's, never committed: a line "nero-lab=user@address" in
+config/my_stations.conf (localhost at the station itself). Without that line, the station file's own HOST is used:
+the file is sourced by bash after config/teleop_session.conf, so HOST=${NERO_LAB_HOST:-} still reads the old setting.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import socket
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SETTINGS = ROOT / "config" / "teleop_session.conf"
+STATIONS_DIR = ROOT / "config" / "stations"
+MY_STATIONS = ROOT / "config" / "my_stations.conf"
+
+# The robots a station can have
+ROBOTS = {"nero": "NERO, two arms", "yam": "YAM, two arms", "xarm6": "xArm6, one arm"}
+# The live program of each robot's session. Usually one PC has one robot, but one may serve two (linux2: the xArm6
+# and the YAM): a session is then matched to its robot by its program
+SESSION_PROGRAMS = {"live_teleop.py": "xarm6", "yam_live.py": "yam"}  # yam_live.py --robot nero: the NERO
+SSH = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "ControlMaster=no", "-o", "ControlPath=none"]
+LOCAL_NAMES = {"localhost", "127.0.0.1"}
+
+
+@dataclasses.dataclass
+class Station:
+    name: str
+    title: str
+    robot: str
+    host: str
+    dir: str
+    problem: str = ""  # what is wrong with the file itself (nothing: it can be used)
+
+
+@dataclasses.dataclass
+class Status:
+    online: bool
+    detail: str = ""  # why it is offline, or what the probe could not read
+    installed: str = ""  # the first line of SYNCED_FROM.txt there ("" = nothing installed)
+    sessions: list[int] = dataclasses.field(default_factory=list)  # minutes run by each session of this station's robot
+    others: list[str] = dataclasses.field(default_factory=list)  # the other robots with a session on the same PC
+
+
+def my_addresses(path: Path = MY_STATIONS) -> dict[str, str]:
+    """name=user@address lines (# comments and blank lines skipped)"""
+    out = {}
+    if path.exists():
+        for line in path.read_text().splitlines():
+            line = line.split("#", 1)[0].strip()
+            if "=" in line:
+                k, v = (x.strip() for x in line.split("=", 1))
+                out[k] = v
+    return out
+
+
+def load(settings: Path = SETTINGS, stations_dir: Path = STATIONS_DIR, mine: Path = MY_STATIONS) -> list[Station]:
+    """Every station file, worked out by bash as the launcher would (the settings first, then the station), with the
+    operator's own address for it"""
+    out, addr = [], my_addresses(mine)
+    for f in sorted(stations_dir.glob("*.conf")):
+        script = '. "$1" > /dev/null 2>&1; . "$2" || exit 3; printf "%s\\0" "${TITLE:-}" "${ROBOT:-}" "${HOST:-}" "${DIR:-}"'
+        r = subprocess.run(["bash", "-c", script, "-", str(settings), str(f)], capture_output=True, text=True)
+        name = f.stem
+        if r.returncode != 0:
+            out.append(Station(name, "", "", "", "", problem=f"cannot read {f.name}: {r.stderr.strip()[:200]}"))
+            continue
+        title, robot, host, d = (r.stdout.split("\0") + ["", "", "", ""])[:4]
+        host = addr.get(name) or host
+        problem = ""
+        if robot not in ROBOTS:
+            problem = f"ROBOT={robot or '(empty)'} is not one of {', '.join(ROBOTS)}"
+        elif not host:
+            problem = f"no address: add a line {name}=user@address to config/my_stations.conf"
+        elif not d:
+            problem = "no DIR: where its programs are installed"
+        out.append(Station(name, title, robot, host, d, problem))
+    return out
+
+
+def is_local(host: str) -> bool:
+    h = host.split("@", 1)[-1]
+    return h in LOCAL_NAMES or h in {socket.gethostname(), socket.gethostname().split(".")[0]}
+
+
+def sessions_in(ps_lines: list[str]) -> list[tuple[str, int]]:
+    """The running sessions in `ps -o etimes=,args=` lines: (robot, minutes running) each"""
+    out = []
+    for line in ps_lines:
+        parts = line.strip().split(None, 1)
+        if len(parts) != 2 or not parts[0].isdigit() or "python" not in parts[1]:
+            continue
+        for prog, robot in SESSION_PROGRAMS.items():
+            if prog in parts[1]:
+                out.append(("nero" if "--robot nero" in parts[1] else robot, int(parts[0]) // 60))
+    return out
+
+
+PROBE = 'cat ~/"$1"/SYNCED_FROM.txt 2>/dev/null | head -1; echo "--ps--"; ps -eo etimes=,args= 2>/dev/null'
+
+
+def probe(host: str, d: str) -> tuple[bool, str, str]:
+    """(reached, what was read, why not) for one PC"""
+    cmd = ["bash", "-c", PROBE, "-", d] if is_local(host) else SSH + [host, f"bash -c {_q(PROBE)} - {_q(d)}"]
+    try:
+        r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        return False, "", "no answer in 15 s"
+    if r.returncode != 0:
+        err = (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1]
+        return False, "", err[:120]
+    return True, r.stdout, ""
+
+
+def _q(s: str) -> str:
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def status(st: Station, reached: bool, out: str, why: str) -> Status:
+    if not reached:
+        return Status(False, why)
+    head, _, ps = out.partition("--ps--\n")
+    found = sessions_in(ps.splitlines())
+    return Status(True, installed=head.strip(), sessions=[m for r, m in found if r == st.robot],
+                  others=sorted({ROBOTS[r] for r, _ in found if r != st.robot}))
+
+
+def this_checkout() -> str:
+    r = subprocess.run(["git", "-C", str(ROOT), "log", "-1", "--format=%h"], capture_output=True, text=True)
+    return r.stdout.strip()
+
+
+def describe(st: Station, s: Status | None, here: str) -> list[str]:
+    lines = [f"{st.name}: {st.title or '(no TITLE)'}"]
+    if st.problem:
+        return lines + [f"    NOT USABLE: {st.problem}"]
+    lines.append(f"    robot {ROBOTS[st.robot]}; PC {st.host}, programs in ~/{st.dir}")
+    if s is None or not s.online:
+        return lines + [f"    OFFLINE: cannot reach {st.host} ({s.detail if s else 'not checked'})"]
+    busy = f"BUSY: a session is running for {s.sessions[0]} min" if s.sessions else "free: no session running"
+    if s.others:
+        busy += f" (its PC is running a session of the {' and '.join(s.others)})"
+    if not s.installed:
+        ver = "nothing installed yet (scripts/teleop sync installs it)"
+    elif here and s.installed.split()[0] == here:
+        ver = "programs the same version as this checkout"
+    else:
+        ver = f"programs {s.installed.split(',')[0]}, this checkout {here or '?'} (the start installs or asks)"
+    return lines + [f"    online, {busy}; {ver}"]
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("command", choices=["list"])
+    ap.add_argument("--settings", type=Path, default=SETTINGS, help="the operator's settings (default: config/teleop_session.conf)")
+    a = ap.parse_args(argv)
+    stations = load(a.settings)
+    if not stations:
+        print(f"No stations: {STATIONS_DIR} has no .conf files.")
+        return 1
+    usable = [s for s in stations if not s.problem]
+    pcs = sorted({(s.host, s.dir) for s in usable})
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        found = dict(zip(pcs, ex.map(lambda p: probe(*p), pcs)))
+    here = this_checkout()
+    print(f"Stations ({len(stations)}, in config/stations/):")
+    for st in stations:
+        s = None if st.problem else status(st, *found[(st.host, st.dir)])
+        print("\n".join("  " + x for x in describe(st, s, here)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

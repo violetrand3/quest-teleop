@@ -24,6 +24,7 @@ scripts/teleop record        # demo recording session; runs until you press Ctrl
 
 | Command | What it does |
 |---|---|
+| `scripts/teleop stations` | Every robot setup in `config/stations/`: online or not, busy or free, programs up to date or not (no headset needed) |
 | `scripts/teleop record [minutes]` | Session with demo recording |
 | `scripts/teleop try [minutes]` | The same without recording |
 | `scripts/teleop status` | Read-only: arm state, who is connected to it, camera view, headset, disk |
@@ -149,6 +150,13 @@ This program never clears a controller error itself.
 | `need exactly one headset` | Check the USB cable and allow debugging in the headset |
 | `the lab host runs a newer version` | `git pull`, then start again |
 | `this checkout is newer` | Your checkout has a version the lab host does not run yet: `scripts/teleop sync` (see `getting_started.md`) |
+
+## Stations
+
+A station is one robot setup that an operator picks by name: `config/stations/nero-lab.conf`, `yam-lab.conf` and
+`xarm-lab.conf`. Each holds its `TITLE`, its `ROBOT` (nero, yam or xarm6), the `HOST` of its PC and the `DIR` of the
+programs installed there. A station file takes its address from your own settings (`HOST=${NERO_LAB_HOST:-}`), so no
+address is committed; `scripts/teleop stations` says which setting is missing.
 
 ## Settings
 

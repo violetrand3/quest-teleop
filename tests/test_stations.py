@@ -1,0 +1,97 @@
+"""scripts/stations.py: the station files, and how a station's state is read (no PC is contacted)."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import stations  # noqa: E402
+
+PS = """    1250 /home/u/nero-teleop/.venv-nero/bin/python -u scripts/yam_live.py --robot nero --real
+      90 python3 -u scripts/yam_live.py --real
+     400 python3 -u scripts/live_teleop.py --record
+      10 vim scripts/yam_live.py
+"""
+
+
+class Files(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        (self.d / "st").mkdir()
+        self.settings = self.d / "settings.conf"
+        self.settings.write_text("NERO_LAB_HOST=me@10.0.0.5\nLAB_HOST=\necho this output is ignored\n")
+
+    def station(self, name, text):
+        (self.d / "st" / f"{name}.conf").write_text(text)
+
+    def test_the_address_comes_from_the_operators_settings(self):
+        self.station("nero-lab", 'TITLE="NERO lab"\nROBOT=nero\nHOST=${NERO_LAB_HOST:-}\nDIR=nero-teleop\n')
+        (st,) = stations.load(self.settings, self.d / "st", self.d / "none.conf")
+        self.assertEqual((st.name, st.title, st.robot, st.host, st.dir, st.problem), ("nero-lab", "NERO lab", "nero", "me@10.0.0.5", "nero-teleop", ""))
+
+    def test_the_operators_own_address_file_comes_first(self):
+        self.station("nero-lab", "ROBOT=nero\nHOST=${NERO_LAB_HOST:-}\nDIR=nero-teleop\n")
+        self.station("yam-lab", "ROBOT=yam\nHOST=${LAB_HOST:-}\nDIR=q\n")
+        mine = self.d / "my_stations.conf"
+        mine.write_text("# my addresses\nnero-lab = me@100.1.2.3   # over Tailscale\nyam-lab=localhost\n")
+        nero, yam = stations.load(self.settings, self.d / "st", mine)
+        self.assertEqual((nero.host, yam.host, yam.problem), ("me@100.1.2.3", "localhost", ""))
+
+    def test_a_station_that_cannot_be_used_says_why(self):
+        self.station("a", "ROBOT=yam\nHOST=${LAB_HOST:-}\nDIR=x\n")
+        self.station("b", "ROBOT=ur5\nHOST=h\nDIR=x\n")
+        self.station("c", "ROBOT=yam\nHOST=h\n")
+        a, b, c = stations.load(self.settings, self.d / "st", self.d / "none.conf")
+        self.assertIn("no address: add a line a=user@address to config/my_stations.conf", a.problem)
+        self.assertIn("ROBOT=ur5 is not one of", b.problem)
+        self.assertIn("no DIR", c.problem)
+        self.assertIn("NOT USABLE: no address", "\n".join(stations.describe(a, None, "abc")))
+
+
+class State(unittest.TestCase):
+    def test_each_session_is_matched_to_its_robot(self):
+        # an editor with a program's name open is no session
+        self.assertEqual(stations.sessions_in(PS.splitlines()), [("nero", 20), ("yam", 1), ("xarm6", 6)])
+        self.assertEqual(stations.sessions_in(["  10 vim scripts/yam_live.py"]), [])
+
+    def test_two_robots_on_one_pc(self):
+        # linux2 serves the xArm6 and the YAM: a YAM session makes the YAM busy, and the xArm6 is told about it
+        ps = "--ps--\n      90 python3 -u scripts/yam_live.py --real\n"
+        yam = stations.Station("yam-lab", "YAM", "yam", "linux2", "q")
+        xarm = stations.Station("xarm-lab", "xArm6", "xarm6", "linux2", "q")
+        self.assertIn("BUSY: a session is running for 1 min;", stations.describe(yam, stations.status(yam, True, ps, ""), "a")[-1])
+        self.assertIn("free: no session running (its PC is running a session of the YAM, two arms);",
+                      stations.describe(xarm, stations.status(xarm, True, ps, ""), "a")[-1])
+
+    def test_what_the_operator_reads(self):
+        st = stations.Station("nero-lab", "NERO lab", "nero", "me@h", "nero-teleop")
+        same = stations.status(st, True, "5852178 2026-12-17, installed by x\n--ps--\n", "")
+        self.assertIn("online, free: no session running; programs the same version as this checkout", stations.describe(st, same, "5852178")[-1])
+        busy = stations.status(st, True, "5852178 2026-12-17, installed by x\n--ps--\n" + PS, "")
+        self.assertIn("BUSY: a session is running for 20 min", stations.describe(st, busy, "abcdef0")[-1])
+        self.assertIn("programs 5852178 2026-12-17, this checkout abcdef0", stations.describe(st, busy, "abcdef0")[-1])
+        none = stations.status(st, True, "--ps--\n", "")
+        self.assertIn("nothing installed yet", stations.describe(st, none, "abc")[-1])
+        off = stations.status(st, False, "", "Connection timed out")
+        self.assertIn("OFFLINE: cannot reach me@h (Connection timed out)", stations.describe(st, off, "abc")[-1])
+
+    def test_the_station_pc_itself_is_not_reached_by_ssh(self):
+        self.assertTrue(stations.is_local("tirth@localhost"))
+        self.assertTrue(stations.is_local("127.0.0.1"))
+        self.assertFalse(stations.is_local("tirth@100.82.177.53"))
+        ok, out, _ = stations.probe("localhost", "no-such-dir-here")
+        self.assertTrue(ok)
+        self.assertTrue(out.startswith("--ps--"))
+
+    def test_the_committed_stations_are_valid(self):
+        # their addresses come from the operator's settings: only the robot and the copy are checked here
+        for st in stations.load():
+            self.assertIn(st.robot, stations.ROBOTS, st.name)
+            self.assertTrue(st.title, st.name)
+
+
+if __name__ == "__main__":
+    unittest.main()

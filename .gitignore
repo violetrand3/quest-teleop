@@ -8,3 +8,5 @@ __pycache__/
 *.apk
 *.bak
 .venv-nero/
+# each operator's own station addresses (scripts/stations.py)
+config/my_stations.conf
