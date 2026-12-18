@@ -39,6 +39,7 @@ class Server(unittest.TestCase):
         (d / "secret.txt").write_text("not for the web")
         (d / "by_operator" / "utsav").mkdir(parents=True)
         (d / "by_operator" / "utsav" / "nerorec_20261217-211557").symlink_to("../../episodes/nerorec_20261217-211557")
+        cls.dir = d
         cls.servers = station_server.serve(station_server.Station("nero-lab", d), ["127.0.0.1"], 0)
         cls.base = f"http://127.0.0.1:{cls.servers[0].server_address[1]}"
 

@@ -93,10 +93,21 @@ finish() {   # $1 = notstarted: the lab program exited at start-up, so there is 
   if [ "$REC" = 1 ]; then
     msg "$(grep -m1 '^demos:' "$D/yam_end_$N.txt" 2>/dev/null || ssh "${SSHO[@]}" "$H" "grep -m1 '^demos:' ~/$L/yam_$N.console.txt")"
     if [ "${MAKE_VIDEOS:-1}" = 1 ]; then
-      msg "Making the videos on $H and copying the demos here ..."
-      if bash "$P/scripts/ops/episodes_videos.sh" "$N" >> "$D/yam_videos_$N.txt" 2>&1; then msg "Demos and videos: $P/data/episodes/$N/"; else msg "The videos were not made; see $D/yam_videos_$N.txt"; fi
+      msg "Making the videos on $H$([ "${COPY_DEMOS:-0}" = 1 ] && echo " and copying the demos here") ..."
+      if bash "$P/scripts/ops/episodes_videos.sh" "$N" >> "$D/yam_videos_$N.txt" 2>&1; then
+        [ "${COPY_DEMOS:-0}" = 1 ] && msg "Demos and videos on this PC: $P/data/episodes/$N/"
+        demos_page
+      else msg "The videos were not made; see $D/yam_videos_$N.txt"; fi
     fi
   fi
+}
+
+demos_page() {   # where this session's demos are watched and downloaded: its station's server (scripts/station_server.py)
+  local h=${H#*@} port=${TELEOP_STATION_PORT:-8800}
+  [ "$LOCAL" = 1 ] && h=127.0.0.1
+  if curl -s -m 4 -o /dev/null "http://$h:$port/api/status"; then msg "Watch and download the demos: http://$h:$port/s/$N/"
+  else msg "Watch and download the demos: its page does not open from here; with  ssh -N -L 18800:127.0.0.1:$port $H  running: http://127.0.0.1:18800/s/$N/"; fi
+  msg "On $H: ~/$LAB_DIR/episodes/$N/$([ -n "${OPERATOR_NAME:-}" ] && echo " (also in ~/$LAB_DIR/by_operator/$OPERATOR_NAME/)")"
 }
 
 msg "Starting the $ROBOT program on $H ($KIND) ..."

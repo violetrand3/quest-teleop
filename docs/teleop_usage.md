@@ -161,6 +161,14 @@ A station is one robot setup that an operator picks by name: `config/stations/ne
 programs installed there. A station file takes its address from your own settings (`HOST=${NERO_LAB_HOST:-}`), so no
 address is committed; `scripts/teleop stations` says which setting is missing.
 
+### The end of a recording session: videos and the demos page
+
+When a recording session ends, the lab PC makes a video of each demo and camera, and the session's end prints the
+address of its page on the station server, where every demo's videos play and download.
+
+The session is no longer copied to your PC at its end (it was, until 2026-12-19): set `COPY_DEMOS=1` in your settings
+to have it copied as before, or download what you need from the page.
+
 ### Who recorded what: a folder per person
 
 `record` (and `yam-record`, `nero-record`) asks "Who is recording?" before the go/no-go question; Enter takes the name

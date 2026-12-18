@@ -551,7 +551,7 @@ ask_operator() {   # who is recording: their demos also appear in ~/LAB_DIR/by_o
     printf 'Who is recording? Your first name, so your demos also go in your own folder%s: ' "${last:+ [Enter: $last]}"
     IFS= read -r OPERATOR_NAME || OPERATOR_NAME=""
     OPERATOR_NAME=$(printf '%s' "${OPERATOR_NAME:-$last}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '_' | sed 's/^_*//; s/_*$//' | cut -c1-32)
-    [ -n "$OPERATOR_NAME" ] && { echo "$OPERATOR_NAME" > "$R/operator_name"; return 0; }
+    [ -n "$OPERATOR_NAME" ] && { echo "$OPERATOR_NAME" > "$R/operator_name"; export OPERATOR_NAME; return 0; }
     echo "  A name, please (letters and digits)."
   done
   die "no name given; nothing was started"
@@ -628,7 +628,7 @@ session() {   # $1 = record | try, $2 = minutes
 }
 
 summary() {
-  python3 - "$D/teleop_$1.summary.json" "$1" "$P/data/episodes" "$LAB_DIR" "$CAMERAS" <<'PY'
+  python3 - "$D/teleop_$1.summary.json" "$1" "$P/data/episodes" "$LAB_DIR" "$CAMERAS" "${COPY_DEMOS:-0}" <<'PY'
 import json, sys
 try:
     s = json.load(open(sys.argv[1]))
@@ -651,7 +651,8 @@ if e:
         print(f"  demo {x['episode']}: {x['duration_s']:.0f} s, closed by {x['closed_by']}" + (f", PROBLEMS: {x['problems']}" if x["problems"] else ""))
     if e["saved"]:
         cams = sys.argv[5].split(",")
-        print(f"videos and data on this PC:   {sys.argv[3]}/{n}/episode_000N/view_{cams[0]}.mp4 (gripper camera), " + "".join(f"view_{c}.mp4, " for c in cams[1:]) + "steps.jsonl")
+        if sys.argv[6] == "1":  # COPY_DEMOS=1: episodes_videos.sh copied them here
+            print(f"videos and data on this PC:   {sys.argv[3]}/{n}/episode_000N/view_{cams[0]}.mp4 (gripper camera), " + "".join(f"view_{c}.mp4, " for c in cams[1:]) + "steps.jsonl")
         print(f"and on the lab host:          ~/{sys.argv[4]}/episodes/{n}/episode_000N/")
 PY
 }

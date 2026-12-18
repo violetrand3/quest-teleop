@@ -7,7 +7,7 @@
 #      depth_rs_depth.mkv, the same numbers exactly (FFV1, 16-bit grey, millimetres, 0 = nothing measured), and
 #      view_rs_depth.mp4 for looking at (near dark, far bright, 2 m and beyond white, black = nothing measured);
 #      rs_depth_camera.json in the session folder has the lens data that turns a pixel and its distance into a point,
-#   2. copies the session to this PC WITHOUT the raw camera recordings (cam_*.mjpeg, about 0.7 MB/s per camera): the
+#   2. with COPY_DEMOS=1 in the settings only: copies the session to this PC WITHOUT the raw camera recordings (cam_*.mjpeg, about 0.7 MB/s per camera): the
 #      view files, the depth files, steps, frame times and events. The raw recordings stay on the lab host (nothing there is deleted);
 #      scripts/ops/episodes_fetch.sh <session> copies everything, raw recordings included.
 # Usage: episodes_videos.sh <session name>
@@ -69,6 +69,9 @@ fi
 exit $rc
 LAB
 echo "videos made on the lab host in $((SECONDS - t0)) s"; t1=$SECONDS
+# COPY_DEMOS=1 (settings): also copy the session here, as before 2026-12-19. Otherwise it stays on the lab host, to
+# watch and download on its station server's page (scripts/station_server.py), which the session's end prints.
+[ "${COPY_DEMOS:-0}" = 1 ] || exit $rc
 mkdir -p "$DEST" && rsync -a -z --partial --exclude='cam_*.mjpeg' --exclude='cam_*.pngs' --exclude='.view_*.part' --exclude='.depth_*.part' -e "$RSH" "$LAB_HOST:$LAB_DIR/episodes/$N" "$DEST/" \
   || { echo "copying the session failed"; exit 2; }
 echo "copied to this PC in $((SECONDS - t1)) s (without the raw camera recordings): $(du -sh "$DEST/$N" | cut -f1)"

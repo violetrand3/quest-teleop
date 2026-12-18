@@ -239,7 +239,7 @@ def report(st: stations.Station, checks: list[Check]) -> None:
 
 
 def station_env(st: stations.Station, adb: str | None) -> dict[str, str]:
-    env = dict(os.environ, TELEOP_STATION=st.name, TELEOP_STATION_ROBOT=st.robot, TELEOP_STATION_HOST=st.host, TELEOP_STATION_DIR=st.dir)
+    env = dict(os.environ, TELEOP_STATION=st.name, TELEOP_STATION_ROBOT=st.robot, TELEOP_STATION_HOST=st.host, TELEOP_STATION_DIR=st.dir, TELEOP_STATION_PORT=str(st.port))
     if adb and shutil.which("adb") is None:  # the session's own scripts call adb by name
         env["PATH"] = os.path.dirname(adb) + os.pathsep + env.get("PATH", "")
     return env
