@@ -26,16 +26,17 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import robots  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 SETTINGS = ROOT / "config" / "teleop_session.conf"
 STATIONS_DIR = ROOT / "config" / "stations"
 MY_STATIONS = ROOT / "config" / "my_stations.conf"
 
-# The robots a station can have
-ROBOTS = {"nero": "NERO, two arms", "yam": "YAM, two arms", "xarm6": "xArm6, one arm"}
-# The live program of each robot's session. Usually one PC has one robot, but one may serve two (linux2: the xArm6
-# and the YAM): a session is then matched to its robot by its program
-SESSION_PROGRAMS = {"live_teleop.py": "xarm6", "yam_live.py": "yam"}  # yam_live.py --robot nero: the NERO
+# The robots a station can have: one profile each in config/robots/ (scripts/robots.py), with the program of its
+# session. Usually one PC has one robot, but one may serve two (linux2: the xArm6 and the YAM): a session is then
+# matched to its robot by its program
 SSH = ["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "ControlMaster=no", "-o", "ControlPath=none"]
 LOCAL_NAMES = {"localhost", "127.0.0.1"}
 
@@ -104,6 +105,8 @@ def read_shell_vars(text: str, env: dict[str, str] | None = None) -> dict[str, s
     return v
 
 
+
+
 def _expand(s: str, v: dict[str, str]) -> str:
     def one(m: re.Match) -> str:
         name = m.group(1) or m.group(4)
@@ -132,6 +135,10 @@ def _read_station(settings: Path, f: Path) -> tuple[bool, list[str], str]:
     if r.returncode != 0:
         return False, [], r.stderr.strip()[:200]
     return True, (r.stdout.split("\0") + [""] * 5)[:5], ""
+
+
+PROFILES = robots.load()
+ROBOTS = {name: r.title for name, r in PROFILES.items()}  # the profiles (after the file readers above: robots.py reads them with it)
 
 
 def load(settings: Path = SETTINGS, stations_dir: Path = STATIONS_DIR, mine: Path = MY_STATIONS) -> list[Station]:
@@ -171,9 +178,9 @@ def sessions_in(ps_lines: list[str]) -> list[tuple[str, int]]:
         parts = line.strip().split(None, 1)
         if len(parts) != 2 or not parts[0].isdigit() or "python" not in parts[1]:
             continue
-        for prog, robot in SESSION_PROGRAMS.items():
-            if prog in parts[1]:
-                out.append(("nero" if "--robot nero" in parts[1] else robot, int(parts[0]) // 60))
+        robot = robots.session_robot(parts[1], PROFILES)
+        if robot:
+            out.append((robot, int(parts[0]) // 60))
     return out
 
 
@@ -249,11 +256,11 @@ def describe(st: Station, s: Status | None, here: str) -> list[str]:
     if s.others:
         busy += f" (its PC is running a session of the {' and '.join(s.others)})"
     if not s.installed:
-        ver = "nothing installed yet (scripts/teleop sync installs it)"
+        ver = f"nothing installed yet (scripts/teleop install {st.name} installs it)"
     elif here and s.installed.split()[0] == here:
         ver = "programs the same version as this checkout"
     else:
-        ver = f"programs {s.installed.split(',')[0]}, this checkout {here or '?'} (scripts/teleop sync installs it)"
+        ver = f"programs {s.installed.split(',')[0]}, this checkout {here or '?'} (scripts/teleop install {st.name} installs it)"
     where = (f"    demos to watch and download: {s.server}" if s.server
              else "    (read over ssh: its station server did not answer from here)")
     return lines + [f"    online, {busy}; {ver}", where]

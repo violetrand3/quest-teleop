@@ -36,11 +36,8 @@ import stations  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 # What each mode is in the station's own commands (scripts/teleop), robot by robot. None: not there for that robot.
-LEGACY = {
-    "nero": {"sim": "nero-sim", "try": "nero-try", "record": "nero-record", "install": "nero-sync"},
-    "yam": {"sim": "yam-sim", "try": "yam-try", "record": "yam-record", "install": "sync"},
-    "xarm6": {"sim": None, "try": "try", "record": "record", "install": "sync"},
-}
+# (from each robot's profile, config/robots/<robot>.conf)
+LEGACY = {name: r.commands for name, r in stations.PROFILES.items()}
 MODES = ("check", "sim", "try", "record", "install")
 
 
@@ -212,11 +209,86 @@ def nero_arms(state: dict, session_running: bool) -> list[Check]:
     return out
 
 
+YAM_CAN = r"""
+import json, os, subprocess, sys
+links, hw = json.loads(sys.argv[1]), sys.argv[2]
+out = {"hardware": os.path.isfile(hw) and os.path.getsize(hw) > 0, "links": {}}
+for arm, dev in links.items():
+    r = subprocess.run(["ip", "-details", "link", "show", dev], capture_output=True, text=True)
+    t = r.stdout
+    out["links"][arm] = {"dev": dev, "there": r.returncode == 0, "up": "state UP" in t or ",UP" in t or "<UP" in t,
+                         "bus": (t.split("can state ", 1)[1].split()[0] if "can state " in t else "")}
+print(json.dumps(out))
+"""
+
+GET_JSON = r"""
+import json, sys, urllib.request
+try:
+    print(json.dumps(json.load(urllib.request.urlopen(sys.argv[1], timeout=4))))
+except Exception as e:
+    refused = isinstance(getattr(e, "reason", e), ConnectionRefusedError)
+    print(json.dumps({"_error": "not running" if refused else f"{type(e).__name__}: {e}"[:120], "_down": refused}))
+"""
+
+
+def yam_arms(found: dict, where: str) -> list[Check]:
+    """the YAM arms' CAN links in plain words (the motors are read only by the session's start)"""
+    out = []
+    for arm, l in found.get("links", {}).items():
+        if not l.get("there"):
+            out.append(Check("fix", f"the {arm} YAM arm is not connected to {where} (no {l.get('dev')})",
+                             "someone at the lab checks the arm's USB-CAN adapter is plugged in and the arm's power is on"))
+        elif not l.get("up"):
+            out.append(Check("fix", f"the {arm} YAM arm's connection ({l.get('dev')}) is down",
+                             f"someone at the lab brings it up as I2RT's setup says (sudo ip link set {l.get('dev')} up type can bitrate 1000000)"))
+        elif l.get("bus") == "BUS-OFF":
+            out.append(Check("fix", f"the {arm} YAM arm's connection ({l.get('dev')}) is bus-off (it stopped after errors)",
+                             "someone at the lab checks the arm's power and cable, then takes the link down and up again"))
+        else:
+            out.append(Check("ok", f"the {arm} YAM arm is connected ({l.get('dev')}{', ' + l['bus'] if l.get('bus') else ''}); "
+                                   "its motors are read by the session's start"))
+    if not found.get("hardware"):
+        out.append(Check("fix", f"the YAM bring-up is not recorded on {where} (gripper limits and rest poses)", "see docs/yam_teleop.md"))
+    return out
+
+
+def xarm_arm(st_page: dict) -> list[Check]:
+    """the lab's own xArm program's status page in plain words"""
+    if st_page.get("_error"):
+        return [Check("fix", "the lab's arm program is not running" if st_page.get("_down") else f"the lab's arm program does not answer ({st_page['_error']})",
+                      "someone at the lab starts it (the stepper page); a session needs it running")]
+    out = []
+    err = st_page.get("err")
+    if err and any(err if isinstance(err, list) else [err]):
+        out.append(Check("fix", f"the xArm controller has error {err}", "it is looked at and cleared on the lab side (this tool never clears errors)"))
+    if st_page.get("busy") or st_page.get("pending"):
+        out.append(Check("fix", "the lab's own arm program is busy or has a step pending", "wait until it is done, or ask who is using it"))
+    if not out:
+        p = st_page.get("pose") or []
+        out.append(Check("ok", "the xArm: no error, not busy" + (f" (tool at x {p[0]:.0f}, y {p[1]:.0f}, z {p[2]:.0f} mm)" if len(p) >= 3 else "")))
+    return out
+
+
 def check_robot(st: stations.Station, s: stations.Status | None, settings: dict[str, str]) -> list[Check]:
     if s is None or not s.online:
         return []
-    if st.robot == "nero":
-        sock = settings.get("NERO_HELPER_SOCK") or "~/shamir-teleop/run/piper.sock"
+    prof = stations.PROFILES[st.robot]
+    how = prof.get("ARMS_CHECK")
+    if how == "yam_can":
+        links = dict(x.split("=", 1) for x in prof.words("CAN_LINKS") if "=" in x)
+        ran, out = run_on(st, ["python3", "-c", YAM_CAN, json.dumps(links), prof.get("HARDWARE_FILE")])
+        try:
+            return yam_arms(json.loads(out.strip().splitlines()[-1]), "the lab PC") if ran else [Check("warn", f"the arms' connections were not read ({out})")]
+        except (ValueError, IndexError):
+            return [Check("warn", "the arms' connections: the answer was not understood")]
+    if how == "xarm_status":
+        ran, out = run_on(st, ["python3", "-c", GET_JSON, settings.get("LAB_STEPPER_STATUS") or prof.get("STATUS_URL")])
+        try:
+            return xarm_arm(json.loads(out.strip().splitlines()[-1])) if ran else [Check("warn", f"the arm's state was not read ({out})")]
+        except (ValueError, IndexError):
+            return [Check("warn", "the arm's state: the answer was not understood")]
+    if how == "nero_helper":
+        sock = settings.get("NERO_HELPER_SOCK") or prof.get("HELPER_SOCK")
         ran, out = run_on(st, ["python3", "-c", HELPER_STATE, sock])
         if not ran:
             return [Check("warn", f"the arms' state was not read ({out})")]
@@ -225,7 +297,7 @@ def check_robot(st: stations.Station, s: stations.Status | None, settings: dict[
         except (ValueError, IndexError):
             return [Check("warn", "the arm helper's answer was not understood")]
         return nero_arms(state, bool(s.sessions))
-    return [Check("warn", f"the {stations.ROBOTS[st.robot]} arms are not checked here yet: the session's own start checks them")]
+    return [Check("warn", f"the {prof.title} arms are not checked here (no ARMS_CHECK in config/robots/{st.robot}.conf): the session's own start checks them")]
 
 
 # -- the cameras (NERO and YAM: the same camera programs on the station's PC) ------------------------------------------
@@ -233,8 +305,6 @@ def check_robot(st: stations.Station, s: stations.Status | None, settings: dict[
 # watches): the RealSense from lab_rgbd.py (28098), the wrist cameras from lab_usb_cams.py (28097). A wrist camera is
 # also a device file, named by the lab PC's USB port (scripts/teleop, NERO_USB_CAMS / YAM_USB_CAMS).
 CAMERA_PORTS = {"rs_color": (28098, 28097), "rs_depth": (28098,), "left_wrist": (28097,), "right_wrist": (28097,), "zed": (28097,)}
-USB_CAMS_DEFAULT = {"nero": "left_wrist=/dev/v4l/by-id/nero-left-wrist-video-index0,2560x720,30,mjpeg,2560 "
-                            "right_wrist=/dev/v4l/by-id/nero-right-wrist-video-index0,2560x720,30,mjpeg,2560"}
 CAMERA_WORDS = {"rs_color": "the overhead camera (RealSense)", "rs_depth": "the overhead camera's depth", "left_wrist": "the left wrist camera",
                 "right_wrist": "the right wrist camera", "zed": "the ZED camera"}
 
@@ -278,11 +348,13 @@ print(json.dumps(out))
 def camera_list(st: stations.Station, settings: dict[str, str], mode: str) -> dict[str, bool]:
     """{camera: recorded} for this station's robot: the cameras its demos record (a missing one stops a demo) and,
     for NERO, the wrist cameras of the headset's view"""
-    rec_key = "NERO_RECORD_CAMS" if st.robot == "nero" else "YAM_RECORD_CAMS"
-    rec = [c for c in (settings.get(rec_key) or "rs_color").replace(",", " ").split() if c in CAMERA_PORTS]
+    prof = stations.PROFILES[st.robot]
+    rec = [c for c in (settings.get(prof.get("RECORD_CAMS_SETTING")) or "rs_color").replace(",", " ").split()
+           if c in CAMERA_PORTS or prof.get("CAMERA_SOURCE") == "wall"]
     cams = {c: mode == "record" for c in rec}
-    if st.robot == "nero" and settings.get("NERO_CAMERAS", "1") == "1":
-        for c in ("rs_color", "left_wrist", "right_wrist"):
+    view = prof.get("VIEW_CAMS_SETTING")
+    if not view or settings.get(view, "1") == "1":
+        for c in prof.words("CAMERAS"):
             cams.setdefault(c, False)
     return cams
 
@@ -325,10 +397,15 @@ def camera_checks(found: dict, cams: dict[str, bool], where: str, busy: bool = F
 
 def check_cameras(st: stations.Station, s: stations.Status | None, settings: dict[str, str], mode: str) -> tuple[list[Check], list[str]]:
     """(the checks, the recorded cameras this session leaves out)"""
-    if s is None or not s.online or st.robot not in ("nero", "yam") or mode == "sim":
+    prof = stations.PROFILES[st.robot]
+    if s is None or not s.online or mode == "sim":
+        return [], []
+    if prof.get("CAMERA_SOURCE") == "wall":
+        return check_wall(st, settings, mode), []
+    if prof.get("CAMERA_SOURCE") != "servers":
         return [], []
     cams = camera_list(st, settings, mode)
-    usb = settings.get("NERO_USB_CAMS" if st.robot == "nero" else "YAM_USB_CAMS") or USB_CAMS_DEFAULT.get(st.robot, "")
+    usb = settings.get(prof.get("USB_CAMS_SETTING")) or prof.get("USB_CAMS")
     devices = dict(x.split("=", 1) for x in usb.split() if "=" in x)
     want = {c: {"ports": CAMERA_PORTS[c], "device": devices.get(c, "").split(",")[0]} for c in cams}
     busy = bool(s.sessions)  # a session uses the cameras: no stream is opened, only the counters read
@@ -340,6 +417,25 @@ def check_cameras(st: stations.Station, s: stations.Status | None, settings: dic
     if found is None:
         return [Check("warn", f"the cameras were not looked at ({out if not ran else 'the answer was not understood'})")], []
     return camera_checks(found, cams, "the lab PC", busy)
+
+
+def check_wall(st: stations.Station, settings: dict[str, str], mode: str) -> list[Check]:
+    """the xArm's cameras: the lab's camera wall lists each it serves (its status page; read-only)"""
+    prof = stations.PROFILES[st.robot]
+    ran, out = run_on(st, ["python3", "-c", GET_JSON, settings.get("LAB_CAMERA_STATUS") or prof.get("CAMERA_STATUS_URL")])
+    try:
+        page = json.loads(out.strip().splitlines()[-1]) if ran else {"_error": out}
+    except (ValueError, IndexError):
+        page = {"_error": "the answer was not understood"}
+    cams = list(camera_list(st, settings, mode))
+    if page.get("_error"):
+        return [Check("fix" if mode == "record" else "warn",
+                      "the lab's camera wall is not running" if page.get("_down") else f"the lab's camera wall does not answer ({page['_error']})",
+                      "someone at the lab starts it; a session takes its cameras from there")]
+    have = page.get("cameras") or {}
+    return [Check("ok", f"the camera wall has {c}") if c in have else
+            Check("warn", f"the camera wall has no {c} (it has: {', '.join(have) or 'none'})", "someone at the lab looks at that camera")
+            for c in cams]
 
 
 # -- running it ----------------------------------------------------------------------------------------------------

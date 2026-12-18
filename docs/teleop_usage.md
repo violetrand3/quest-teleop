@@ -161,6 +161,20 @@ A station is one robot setup that an operator picks by name: `config/stations/ne
 programs installed there. A station file takes its address from your own settings (`HOST=${NERO_LAB_HOST:-}`), so no
 address is committed; `scripts/teleop stations` says which setting is missing.
 
+### Robot profiles
+
+Each kind of robot has a profile, `config/robots/<robot>.conf` (nero, yam, xarm6): its title, how its session shows
+on the station's PC, its own commands for `sim`, `try`, `record` and `install`, and how its arms and cameras are
+checked before a start:
+
+| Robot | Arms (read-only) | Cameras |
+|---|---|---|
+| NERO | the lab's arm helper: each arm's fault, power, motion | the camera programs on its PC: connected, and pictures for a few seconds |
+| YAM | each arm's CAN link (`can_left`, `can_right`: there, up, not bus-off) and I2RT's bring-up record; the motors are read only by the start, after the go | as NERO |
+| xArm6 | the lab's arm program's status page: error code, busy | the lab's camera wall lists each camera |
+
+A new robot is a new profile, plus a station file that names it.
+
 ### The end of a recording session: videos and the demos page
 
 When a recording session ends, the lab PC makes a video of each demo and camera, and the session's end prints the
