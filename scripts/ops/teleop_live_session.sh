@@ -5,7 +5,7 @@
 # The lab program runs detached and parks the arm by itself (on SIGINT, on its own duration limit, or on a fault).
 # The console shows only what the operator needs; everything else goes to <data dir>/detail_<name>.txt.
 set -u
-P=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd); . "$P/config/teleop_session.conf" || exit 2; H=$LAB_HOST; D=${TELEOP_DATA_DIR:-$P/data/checkpoint10}; R=$P/run; N=$1; CONF=$2; TEL=$3; shift 3
+P=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd); . "$P/scripts/ops/settings.sh" || exit 2; H=$LAB_HOST; D=${TELEOP_DATA_DIR:-$P/data/checkpoint10}; R=$P/run; N=$1; CONF=$2; TEL=$3; shift 3
 mkdir -p "$D" "$R"
 L=$LAB_DIR/logs; REC=${REC:-0}; DET=$D/detail_$N.txt
 SSHO=(-n -o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=10)

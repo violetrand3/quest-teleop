@@ -16,6 +16,9 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import os
+import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -70,18 +73,78 @@ def my_addresses(path: Path = MY_STATIONS) -> dict[str, str]:
     return out
 
 
+_ASSIGN = re.compile(r"^\s*(?:export\s+)?([A-Za-z_]\w*)=(.*)$")
+_EXPAND = re.compile(r"\$\{([A-Za-z_]\w*)(?:(:?-)([^}]*))?\}|\$([A-Za-z_]\w*)")
+
+
+def read_shell_vars(text: str, env: dict[str, str] | None = None) -> dict[str, str]:
+    """The NAME=value lines of a settings or station file as bash would set them, without bash (Windows): quotes,
+    # comments, ${NAME}, ${NAME:-default} and $NAME. Other lines (commands, functions) are skipped."""
+    v = dict(env or {})
+    for line in text.splitlines():
+        m = _ASSIGN.match(line)
+        if not m:
+            continue
+        rest, val, i = m.group(2), "", 0
+        while i < len(rest) and not rest[i].isspace():
+            c = rest[i]
+            if c in "\"'":
+                j = rest.find(c, i + 1)
+                j = len(rest) if j < 0 else j
+                part = rest[i + 1:j]
+                val += part if c == "'" else _expand(part, v)
+                i = j + 1
+            else:
+                j = i
+                while j < len(rest) and not rest[j].isspace() and rest[j] not in "\"'":
+                    j += 1
+                val += _expand(rest[i:j], v)
+                i = j
+        v[m.group(1)] = val
+    return v
+
+
+def _expand(s: str, v: dict[str, str]) -> str:
+    def one(m: re.Match) -> str:
+        name = m.group(1) or m.group(4)
+        have = v.get(name)
+        if m.group(2) == ":-":
+            return have if have else _expand(m.group(3), v)
+        if m.group(2) == "-":
+            return have if have is not None else _expand(m.group(3), v)
+        return have or ""
+    return _EXPAND.sub(one, s)
+
+
+def _read_station(settings: Path, f: Path) -> tuple[bool, list[str], str]:
+    """(read, [TITLE, ROBOT, HOST, DIR, PORT], why not): by bash as the launcher reads it, or without bash"""
+    keys = ("TITLE", "ROBOT", "HOST", "DIR", "PORT")
+    if shutil.which("bash") is None:
+        try:
+            env = {k: x for k, x in os.environ.items() if k not in keys}  # a HOST of the shell's is not the station's
+            env = read_shell_vars(settings.read_text(), env) if settings.exists() else env
+            v = read_shell_vars(f.read_text(), env)
+        except OSError as e:
+            return False, [], str(e)
+        return True, [v.get(k) or ("8800" if k == "PORT" else "") for k in keys], ""
+    script = 'unset TITLE ROBOT HOST DIR PORT; . "$1" > /dev/null 2>&1; . "$2" || exit 3; printf "%s\\0" "${TITLE:-}" "${ROBOT:-}" "${HOST:-}" "${DIR:-}" "${PORT:-8800}"'
+    r = subprocess.run(["bash", "-c", script, "-", str(settings), str(f)], capture_output=True, text=True)
+    if r.returncode != 0:
+        return False, [], r.stderr.strip()[:200]
+    return True, (r.stdout.split("\0") + [""] * 5)[:5], ""
+
+
 def load(settings: Path = SETTINGS, stations_dir: Path = STATIONS_DIR, mine: Path = MY_STATIONS) -> list[Station]:
-    """Every station file, worked out by bash as the launcher would (the settings first, then the station), with the
+    """Every station file, worked out as the launcher would (the settings first, then the station), with the
     operator's own address for it"""
     out, addr = [], my_addresses(mine)
     for f in sorted(stations_dir.glob("*.conf")):
-        script = '. "$1" > /dev/null 2>&1; . "$2" || exit 3; printf "%s\\0" "${TITLE:-}" "${ROBOT:-}" "${HOST:-}" "${DIR:-}" "${PORT:-8800}"'
-        r = subprocess.run(["bash", "-c", script, "-", str(settings), str(f)], capture_output=True, text=True)
         name = f.stem
-        if r.returncode != 0:
-            out.append(Station(name, "", "", "", "", problem=f"cannot read {f.name}: {r.stderr.strip()[:200]}"))
+        ok, vals, why = _read_station(settings, f)
+        if not ok:
+            out.append(Station(name, "", "", "", "", problem=f"cannot read {f.name}: {why}"))
             continue
-        title, robot, host, d, port = (r.stdout.split("\0") + [""] * 5)[:5]
+        title, robot, host, d, port = vals
         host = addr.get(name) or host
         problem = ""
         if robot not in ROBOTS:

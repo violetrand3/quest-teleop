@@ -5,7 +5,7 @@
 #   yam_session.sh <name> <confirmation file> rec    the same, recording demos (scripts/teleop yam-record)
 # Ctrl-C ends it: the lab program lowers both arms to rest first. Enter acknowledges a latched hand problem.
 set -u
-P=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd); . "$P/config/teleop_session.conf" || exit 2
+P=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd); . "$P/scripts/ops/settings.sh" || exit 2
 ROBOT=YAM; ENDWAIT=120   # the robot's name in what is said; half-seconds to wait for the lab program's end
 # The settings file just read sets the YAM's speed and scale: a NERO session takes the NERO's again (as scripts/teleop
 # did for its questions; on 2026-12-07 a session confirmed at 15 cm/s ran at the YAM's 7.5; yam_live.py now also refuses

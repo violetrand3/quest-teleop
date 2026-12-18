@@ -1,0 +1,150 @@
+"""scripts/teleop_cli.py: the same commands for every station, and their plain-words checks (a fake adb and fake
+station answers; no PC, headset or arm is contacted)."""
+
+from __future__ import annotations
+
+import os
+import stat
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import stations  # noqa: E402
+import teleop_cli  # noqa: E402
+
+NERO = stations.Station("nero-lab", "NERO lab", "nero", "tirth@100.82.177.53", "nero-teleop")
+XARM = stations.Station("xarm-lab", "xArm6 lab", "xarm6", "linux2", "q")
+
+
+def fake_adb(d: Path, devices: str, battery: str = "  level: 92\n  scale: 100\n  USB powered: true\n") -> str:
+    """an adb that prints `devices` for `adb devices` and `battery` for dumpsys battery"""
+    p = d / "adb"
+    p.write_text(f"#!/bin/sh\nif [ \"$1\" = devices ]; then printf '%s' '{devices}'; else printf '%s' '{battery}'; fi\n")
+    p.chmod(p.stat().st_mode | stat.S_IEXEC)
+    return str(p)
+
+
+@unittest.skipIf(os.name == "nt", "the fake adb is a shell script")
+class Headset(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+
+    def states(self, devices, **kw):
+        return [(c.state, c.what) for c in teleop_cli.check_headset(fake_adb(self.d, devices, **kw))]
+
+    def test_one_headset_allowed(self):
+        got = self.states("List of devices attached\n340YC10GC50L0J\tdevice\nemulator-5554\toffline\n\n")
+        self.assertEqual(got[0], ("ok", "headset on USB (340YC10GC50L0J)"))
+        self.assertEqual(got[1], ("ok", "headset battery: 92%."))
+
+    def test_what_is_wrong_and_how_to_fix_it(self):
+        cases = {"List of devices attached\n\n": "no headset on USB",
+                 "List of devices attached\nA\tunauthorized\n": "the headset has not allowed this PC yet",
+                 "List of devices attached\nA\tdevice\nB\tdevice\n": "2 devices on USB (A, B)",
+                 "List of devices attached\nA\toffline\n": "the headset is on USB but 'offline'"}
+        for out, what in cases.items():
+            (c,) = teleop_cli.check_headset(fake_adb(self.d, out))
+            self.assertEqual((c.state, c.what), ("fix", what))
+            self.assertTrue(c.how)
+
+    def test_a_low_battery_is_a_note_not_a_stop(self):
+        got = self.states("List of devices attached\nA\tdevice\n", battery="  level: 12\n  scale: 100\n")
+        self.assertEqual(got[1][0], "warn")
+        self.assertIn("12%, NOT charging", got[1][1])
+
+    def test_no_adb(self):
+        (c,) = teleop_cli.check_headset(None)
+        self.assertEqual(c.state, "fix")
+        self.assertIn("install it", c.how)
+
+    def test_adb_is_found_outside_path(self):
+        sdk = self.d / "sdk" / "platform-tools"
+        sdk.mkdir(parents=True)
+        fake_adb(sdk, "")
+        with mock.patch.dict(os.environ, {"ANDROID_HOME": str(self.d / "sdk"), "PATH": "/nonexistent"}):
+            self.assertEqual(teleop_cli.find_adb(), str(sdk / "adb"))
+            env = teleop_cli.station_env(NERO, str(sdk / "adb"))
+        self.assertTrue(env["PATH"].startswith(str(sdk) + os.pathsep))
+        self.assertEqual((env["TELEOP_STATION_ROBOT"], env["TELEOP_STATION_HOST"], env["TELEOP_STATION_DIR"]),
+                         ("nero", "tirth@100.82.177.53", "nero-teleop"))
+
+
+class NeroArms(unittest.TestCase):
+    def arm(self, **kw):
+        a = {"phase": "ready", "fault": "", "parking": False, "motion": False}
+        a.update(kw)
+        return a
+
+    def test_ready_arms(self):
+        got = teleop_cli.nero_arms({"arms": {"left": self.arm(), "right": self.arm()}}, False)
+        self.assertEqual([c.state for c in got], ["ok", "ok"])
+
+    def test_what_stops_a_start(self):
+        for kw, words in (({"fault": "joint 3 over current"}, "has a fault (joint 3 over current)"), ({"parking": True}, "still folding"),
+                          ({"phase": "nocan"}, "does not report"), ({"phase": "running", "motion": True}, "switched on and MOVING")):
+            got = teleop_cli.nero_arms({"arms": {"left": self.arm(**kw), "right": self.arm()}}, False)
+            self.assertEqual(got[0].state, "fix", kw)
+            self.assertIn(words, got[0].what)
+        self.assertEqual(teleop_cli.nero_arms({"error": "nohelper"}, False)[0].state, "fix")
+
+    def test_an_arm_left_switched_on_and_still_is_only_a_note(self):
+        got = teleop_cli.nero_arms({"arms": {"left": self.arm(phase="running"), "right": self.arm()}}, False)
+        self.assertEqual(got[0].state, "warn")
+
+
+class Commands(unittest.TestCase):
+    def test_an_unknown_station_lists_the_others(self):
+        with mock.patch.object(stations, "load", return_value=[NERO, XARM]), mock.patch("sys.stderr") as err:
+            self.assertEqual(teleop_cli.main(["record", "mars-lab"]), 2)
+        self.assertIn("nero-lab, xarm-lab", "".join(c.args[0] for c in err.write.call_args_list))
+
+    def test_a_mode_the_robot_does_not_have(self):
+        with mock.patch.object(stations, "load", return_value=[XARM]), mock.patch("sys.stderr") as err:
+            self.assertEqual(teleop_cli.main(["sim", "xarm-lab"]), 2)
+        self.assertIn("has no 'sim'", "".join(c.args[0] for c in err.write.call_args_list))
+
+    def test_nothing_starts_while_something_must_be_fixed(self):
+        st = stations.Status(True, installed="abc 2026", sessions=[12])
+        with mock.patch.object(stations, "load", return_value=[NERO]), mock.patch.object(stations, "check", return_value=st), \
+             mock.patch.object(teleop_cli, "check_headset", return_value=[]), mock.patch.object(teleop_cli, "check_robot", return_value=[]), \
+             mock.patch.object(teleop_cli, "legacy") as leg, mock.patch("builtins.print"):
+            self.assertEqual(teleop_cli.main(["record", "nero-lab"]), 1)
+        leg.assert_not_called()
+
+    def test_a_clean_start_installs_if_needed_then_runs_the_stations_own_command(self):
+        st = stations.Status(True, installed="0000000 2026-12-01")
+        with mock.patch.object(stations, "load", return_value=[NERO]), mock.patch.object(stations, "check", return_value=st), \
+             mock.patch.object(teleop_cli, "check_headset", return_value=[]), mock.patch.object(teleop_cli, "check_robot", return_value=[]), \
+             mock.patch.object(teleop_cli, "this_checkout", return_value=("a8b88dc", False)), \
+             mock.patch.object(teleop_cli, "legacy", return_value=0) as leg, mock.patch("builtins.print"):
+            self.assertEqual(teleop_cli.main(["record", "nero-lab", "30"]), 0)
+        self.assertEqual([c.args[1:3] for c in leg.call_args_list], [("install", []), ("record", ["30"])])
+
+    def test_each_robot_has_its_own_commands(self):
+        self.assertEqual(teleop_cli.LEGACY["nero"]["record"], "nero-record")
+        self.assertEqual(teleop_cli.LEGACY["yam"]["try"], "yam-try")
+        self.assertEqual(teleop_cli.LEGACY["xarm6"]["record"], "record")
+
+
+class SettingsWithoutBash(unittest.TestCase):
+    def test_the_shell_reader_matches_bash(self):
+        text = 'A=one   # a comment\nB="two words"\nC=${A:-x}-${MISSING:-def}\nD=\'$A literal\'\nexport E=$A\nF=${UNSET-}\necho hi\n'
+        v = stations.read_shell_vars(text)
+        self.assertEqual((v["A"], v["B"], v["C"], v["D"], v["E"], v["F"]), ("one", "two words", "one-def", "$A literal", "one", ""))
+        self.assertNotIn("echo", v)
+
+    def test_station_files_without_bash(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "st").mkdir()
+        (d / "s.conf").write_text("NERO_LAB_HOST=me@10.0.0.5\n")
+        (d / "st" / "nero-lab.conf").write_text('TITLE="NERO lab"\nROBOT=nero   # x\nHOST=${NERO_LAB_HOST:-}\nDIR=${NERO_LAB_DIR:-nero-teleop}\n')
+        with mock.patch.object(stations.shutil, "which", return_value=None), mock.patch.dict(os.environ, {"HOST": "my-laptop"}):
+            (st,) = stations.load(d / "s.conf", d / "st", d / "none")
+        self.assertEqual((st.title, st.robot, st.host, st.dir, st.port, st.problem), ("NERO lab", "nero", "me@10.0.0.5", "nero-teleop", 8800, ""))
+
+
+if __name__ == "__main__":
+    unittest.main()

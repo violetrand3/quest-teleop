@@ -12,7 +12,7 @@
 #      scripts/ops/episodes_fetch.sh <session> copies everything, raw recordings included.
 # Usage: episodes_videos.sh <session name>
 set -u
-N=$1; P=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd); . "$P/config/teleop_session.conf" || exit 2; DEST=$P/data/episodes
+N=$1; P=$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd); . "$P/scripts/ops/settings.sh" || exit 2; DEST=$P/data/episodes
 [ "${YAM_ROBOT:-yam}" = nero ] && { LAB_HOST=$NERO_LAB_HOST; LAB_DIR=${NERO_LAB_DIR:-nero-teleop}; }   # a NERO session: the NERO lab's PC
 SSHO="ssh -o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=10"
 . "$P/scripts/ops/local_mode.sh"; RSH=$SSHO; [ "$LOCAL" = 0 ] || RSH="$P/scripts/ops/local_rsh.sh"   # at the lab host itself: no SSH

@@ -24,6 +24,9 @@ scripts/teleop record        # demo recording session; runs until you press Ctrl
 
 | Command | What it does |
 |---|---|
+| `scripts/teleop check <station>` | Read-only: checks the station (reachable, free, up to date), adb and the headset (battery too) and the robot (NERO: each arm through the lab's helper), and says how to fix what is wrong |
+| `scripts/teleop sim\|try\|record <station> [minutes]` | The same commands for every station: the checks first, then the station's own session (e.g. `record nero-lab` runs `nero-record`); its programs are installed first when they are not this checkout's version and nothing runs there |
+| `scripts/teleop install <station>` | Installs this checkout's programs on the station's PC (as `sync` / `nero-sync`) |
 | `scripts/teleop stations` | Every robot setup in `config/stations/`: online or not, busy or free, programs up to date or not (no headset needed) |
 | `scripts/teleop record [minutes]` | Session with demo recording |
 | `scripts/teleop try [minutes]` | The same without recording |

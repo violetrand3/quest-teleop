@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""The operator's commands, the same for every station (config/stations/<name>.conf):
+
+    scripts/teleop stations                 every station: online, busy, up to date
+    scripts/teleop check   <station>        the checks below, nothing started (read-only)
+    scripts/teleop sim     <station>        practice: the controllers drive SIMULATED arms (nothing moves; NERO, YAM)
+    scripts/teleop try     <station> [min]  the REAL arms, without recording: THEY MOVE
+    scripts/teleop record  <station> [min]  the real arms, recording demos: THEY MOVE
+    scripts/teleop install <station>        install this checkout's programs on the station's PC
+
+(python3 scripts/teleop_cli.py ... is the same, also where there is no bash: Windows.)
+
+Before sim, try and record, it checks in plain words, and says how to fix what is wrong:
+  - the station's PC can be reached and no session is running there,
+  - its programs are this checkout's version (when not, and nothing runs there, it installs them first),
+  - adb is found (also outside PATH: the Android SDK's usual places) and exactly one headset is on USB, allowed,
+  - the headset's battery,
+  - the robot itself (NERO: each arm through the lab's arm helper: no fault, not folding, nobody moving it).
+Then it starts the session with the station's own commands (scripts/teleop nero-record and the like), with the
+station's address and installed copy (scripts/ops/settings.sh: TELEOP_STATION_*).
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import glob
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import stations  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+# What each mode is in the station's own commands (scripts/teleop), robot by robot. None: not there for that robot.
+LEGACY = {
+    "nero": {"sim": "nero-sim", "try": "nero-try", "record": "nero-record", "install": "nero-sync"},
+    "yam": {"sim": "yam-sim", "try": "yam-try", "record": "yam-record", "install": "sync"},
+    "xarm6": {"sim": None, "try": "try", "record": "record", "install": "sync"},
+}
+MODES = ("check", "sim", "try", "record", "install")
+
+
+@dataclasses.dataclass
+class Check:
+    state: str  # ok | warn | fix (fix: the session cannot start until it is fixed)
+    what: str
+    how: str = ""  # what to do about it
+
+
+# -- adb and the headset -------------------------------------------------------------------------------------------
+def adb_places() -> list[str]:
+    """where the Android SDK's adb usually is, on Linux, macOS and Windows"""
+    exe = "adb.exe" if os.name == "nt" else "adb"
+    roots = [os.environ.get("ANDROID_HOME", ""), os.environ.get("ANDROID_SDK_ROOT", ""), "~/Android/Sdk", "~/Library/Android/sdk",
+             os.path.join(os.environ.get("LOCALAPPDATA", ""), "Android", "Sdk") if os.environ.get("LOCALAPPDATA") else "",
+             "/opt/android-sdk", "/usr/lib/android-sdk", "/mnt/*/Android/Sdk", "/opt/homebrew/bin/..", "~/platform-tools/.."]
+    out = []
+    for r in roots:
+        if r:
+            out += glob.glob(os.path.join(os.path.expanduser(r), "platform-tools", exe))
+    return out
+
+
+def find_adb() -> str | None:
+    return shutil.which("adb") or next((p for p in adb_places() if os.access(p, os.X_OK)), None)
+
+
+def adb_missing_how() -> str:
+    if sys.platform == "darwin":
+        return "install it: brew install --cask android-platform-tools (see docs/getting_started.md)"
+    if os.name == "nt":
+        return "install it: winget install Google.PlatformTools, then open a new terminal (see docs/getting_started.md)"
+    return "install it: sudo apt install adb, or Google's platform-tools (see docs/getting_started.md)"
+
+
+def headsets(adb: str) -> list[tuple[str, str]]:
+    """(serial, state) of each device adb sees; emulators that are offline are left out"""
+    try:
+        r = subprocess.run([adb, "devices"], capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    out = []
+    for line in r.stdout.replace("\r", "").splitlines()[1:]:
+        parts = line.split(None, 1)
+        if len(parts) == 2 and not (parts[0].startswith("emulator-") and parts[1] == "offline"):
+            out.append((parts[0], parts[1].strip()))
+    return out
+
+
+def check_headset(adb: str | None) -> list[Check]:
+    if adb is None:
+        return [Check("fix", "adb (it talks to the headset over USB) is not on this PC", adb_missing_how())]
+    found = headsets(adb)
+    ok = [s for s, st in found if st == "device"]
+    if not found:
+        return [Check("fix", "no headset on USB", "plug the Quest in with its USB-C cable, put it on and allow USB debugging")]
+    if len(found) > 1:
+        return [Check("fix", f"{len(found)} devices on USB ({', '.join(s for s, _ in found)})", "unplug all but the headset")]
+    serial, state = found[0]
+    if state == "unauthorized":
+        return [Check("fix", "the headset has not allowed this PC yet", "put it on and answer 'Allow USB debugging' (tick 'Always allow')")]
+    if not ok:
+        return [Check("fix", f"the headset is on USB but '{state}'", "unplug it and plug it in again; if it stays, restart the headset")]
+    out = [Check("ok", f"headset on USB ({serial})")]
+    try:
+        import headset_power
+
+        b = headset_power.Adb(adb, serial).battery()
+        line = headset_power.level_line(b)
+        out.append(Check("ok" if b is None or b.level > headset_power.LOW[0] else "warn", line[0].lower() + line[1:]))
+    except Exception as e:  # the battery is advice: a failure to read it never stops a session
+        out.append(Check("warn", f"headset battery not read ({e})"))
+    return out
+
+
+# -- the station ---------------------------------------------------------------------------------------------------
+def this_checkout() -> tuple[str, bool]:
+    """(short commit, programs changed but not committed)"""
+    head = stations.this_checkout()
+    r = subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "-uno", "--", "scripts"], capture_output=True, text=True)
+    return head, bool(r.stdout.strip())
+
+
+def check_station(st: stations.Station) -> tuple[list[Check], stations.Status | None]:
+    if st.problem:
+        return [Check("fix", f"station {st.name} cannot be used: {st.problem}")], None
+    s = stations.check(st)
+    if not s.online:
+        return [Check("fix", f"cannot reach {st.host} ({s.detail})",
+                      "is that PC on, and is this PC's Tailscale connected? (tailscale status)")], s
+    via = "through its station server" if s.server else "over ssh"
+    out = [Check("ok", f"{st.host} reached ({via})")]
+    if s.sessions:
+        out.append(Check("fix", f"a session has been running there for {s.sessions[0]} min",
+                         "someone is using this station: wait until it ends, or ask who it is"))
+    else:
+        out.append(Check("ok", "no session running"))
+    if s.others:
+        out.append(Check("warn", f"its PC is running a session of the {' and '.join(s.others)}"))
+    head, dirty = this_checkout()
+    if not s.installed:
+        out.append(Check("warn", "nothing installed there yet", "it is installed first (scripts/teleop install " + st.name + ")"))
+    elif s.installed.split()[0] != head:
+        out.append(Check("warn", f"its programs are {s.installed.split(',')[0]}, this checkout is {head}",
+                         "this checkout's version is installed first (it must be committed and pushed)"))
+    else:
+        out.append(Check("ok", f"its programs are this checkout's version ({head})"))
+    if dirty:
+        out.append(Check("warn", "this checkout has program changes that are not committed",
+                         "the station's start refuses them: commit and push, or undo them"))
+    return out, s
+
+
+# -- the robot: what is checked differs (a robot without its own checks says so) ------------------------------------
+HELPER_STATE = r"""
+import json, os, socket, sys
+p = os.path.expanduser(sys.argv[1])
+if not os.path.exists(p):
+    print(json.dumps({"error": "nohelper"})); sys.exit()
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM); s.settimeout(3)
+try:
+    s.connect(p); s.sendall(b'{"op": "state"}\n'); b = b""
+    while not b.endswith(b"\n"):
+        c = s.recv(65536)
+        if not c: break
+        b += c
+    print(b.decode().strip())
+except OSError as e:
+    print(json.dumps({"error": str(e)}))
+"""
+
+
+def run_on(st: stations.Station, argv: list[str]) -> tuple[bool, str]:
+    """a short read-only command on the station's PC: (ran, what it printed)"""
+    cmd = argv if stations.is_local(st.host) else stations.SSH + [st.host, " ".join(stations._q(a) for a in argv)]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, str(e)
+    return r.returncode == 0, r.stdout if r.returncode == 0 else (r.stderr.strip().splitlines() or ["?"])[-1]
+
+
+def nero_arms(state: dict, session_running: bool) -> list[Check]:
+    """the arm helper's state ({"op": "state"}) in plain words"""
+    if state.get("error") == "nohelper":
+        return [Check("fix", "the lab's arm helper is not running", "someone at the lab starts it: tele.sh check")]
+    if state.get("error"):
+        return [Check("fix", f"the lab's arm helper did not answer ({state['error']})", "someone at the lab: tele.sh status")]
+    arms = state.get("arms") or {}
+    out = []
+    for n in ("left", "right"):
+        a = arms.get(n)
+        if a is None:
+            out.append(Check("fix", f"the helper has no {n} arm", "someone at the lab: tele.sh status"))
+        elif a.get("phase") == "nocan":
+            out.append(Check("fix", f"the {n} arm does not report (no CAN feedback)", "someone at the lab looks at its power and cable"))
+        elif a.get("fault"):
+            out.append(Check("fix", f"the {n} arm has a fault ({a['fault']})", f"someone at the lab looks at it, then: tele.sh clear {n}"))
+        elif a.get("parking"):
+            out.append(Check("fix", f"the {n} arm is still folding into rest", "wait until it is done (its motors go off by themselves)"))
+        elif a.get("phase") == "running" and a.get("motion") and not session_running:
+            out.append(Check("fix", f"the {n} arm is switched on and MOVING, with no teleop session",
+                             "someone at the lab is moving it (tele.sh): ask them before starting"))
+        elif a.get("phase") == "running":
+            out.append(Check("warn", f"the {n} arm is already switched on (the session takes it from where it is)"))
+        else:
+            out.append(Check("ok", f"the {n} arm: no fault, not switched on ({a.get('phase', '?')})"))
+    return out
+
+
+def check_robot(st: stations.Station, s: stations.Status | None, settings: dict[str, str]) -> list[Check]:
+    if s is None or not s.online:
+        return []
+    if st.robot == "nero":
+        sock = settings.get("NERO_HELPER_SOCK") or "~/shamir-teleop/run/piper.sock"
+        ran, out = run_on(st, ["python3", "-c", HELPER_STATE, sock])
+        if not ran:
+            return [Check("warn", f"the arms' state was not read ({out})")]
+        try:
+            state = json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return [Check("warn", "the arm helper's answer was not understood")]
+        return nero_arms(state, bool(s.sessions))
+    return [Check("warn", f"the {stations.ROBOTS[st.robot]} arms are not checked here yet: the session's own start checks them")]
+
+
+# -- running it ----------------------------------------------------------------------------------------------------
+MARK = {"ok": "  ok  ", "warn": "  note", "fix": "  FIX "}
+
+
+def report(st: stations.Station, checks: list[Check]) -> None:
+    print(f"Checking {st.name} ({st.title}):")
+    for c in checks:
+        print(f"{MARK[c.state]}  {c.what}" + (f"\n          -> {c.how}" if c.how and c.state != "ok" else ""))
+
+
+def station_env(st: stations.Station, adb: str | None) -> dict[str, str]:
+    env = dict(os.environ, TELEOP_STATION=st.name, TELEOP_STATION_ROBOT=st.robot, TELEOP_STATION_HOST=st.host, TELEOP_STATION_DIR=st.dir)
+    if adb and shutil.which("adb") is None:  # the session's own scripts call adb by name
+        env["PATH"] = os.path.dirname(adb) + os.pathsep + env.get("PATH", "")
+    return env
+
+
+def legacy(st: stations.Station, mode: str, rest: list[str], env: dict[str, str]) -> int:
+    name = LEGACY[st.robot][mode]
+    if os.name == "nt" or shutil.which("bash") is None:
+        print(f"\nThe checks pass, but a session needs bash, which this PC does not have (Windows: run it in WSL,"
+              f" https://learn.microsoft.com/windows/wsl/install). There: scripts/teleop {mode} {st.name}")
+        return 2
+    argv = ["bash", str(ROOT / "scripts" / "teleop"), name, *rest]
+    if mode == "install":
+        return subprocess.run(argv, env=env).returncode
+    sys.stdout.flush()
+    os.execvpe("bash", argv, env)
+    return 0  # not reached
+
+
+def settings_vars() -> dict[str, str]:
+    try:
+        return stations.read_shell_vars(stations.SETTINGS.read_text())
+    except OSError:
+        return {}
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or args[0] in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    if args[0] == "stations":
+        return stations.main(["list"])
+    if args[0] not in MODES or len(args) < 2:
+        print(f"usage: scripts/teleop {{{'|'.join(MODES)}}} <station>   (scripts/teleop stations lists them)", file=sys.stderr)
+        return 2
+    mode, name, rest = args[0], args[1], args[2:]
+    found = {s.name: s for s in stations.load()}
+    st = found.get(name)
+    if st is None:
+        print(f"There is no station '{name}'. The stations: {', '.join(sorted(found)) or 'none'} (scripts/teleop stations).", file=sys.stderr)
+        return 2
+    if not st.problem and LEGACY[st.robot].get(mode, "") is None:
+        print(f"{st.name} ({stations.ROBOTS[st.robot]}) has no '{mode}'. It has: "
+              f"{', '.join(m for m, c in LEGACY[st.robot].items() if c)}.", file=sys.stderr)
+        return 2
+    checks, s = check_station(st)
+    if mode == "install":
+        report(st, checks)
+        if any(c.state == "fix" for c in checks):
+            print("\nNot installed: fix what is marked FIX above, then run it again.")
+            return 1
+        return legacy(st, "install", [], station_env(st, find_adb()))
+    adb = find_adb()
+    checks += check_headset(adb)
+    if mode != "sim":  # practice in simulation does not use the real arms
+        checks += check_robot(st, s, settings_vars())
+    report(st, checks)
+    blocked = [c for c in checks if c.state == "fix"]
+    if mode == "check":
+        print("\nReady to start." if not blocked else f"\nNot ready: {len(blocked)} thing(s) to fix (marked FIX above).")
+        return 1 if blocked else 0
+    if blocked:
+        print(f"\nNot started: {len(blocked)} thing(s) to fix first (marked FIX above).")
+        return 1
+    env = station_env(st, adb)
+    head, _ = this_checkout()
+    if s is not None and (not s.installed or s.installed.split()[0] != head):
+        print(f"\nInstalling this checkout's programs ({head}) on {st.name} first ...", flush=True)
+        rc = legacy(st, "install", [], env)
+        if rc != 0:
+            print("Not started: the install did not finish (above).")
+            return rc
+    print(f"\nStarting: {LEGACY[st.robot][mode]} on {st.name}\n", flush=True)
+    return legacy(st, mode, rest, env)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
