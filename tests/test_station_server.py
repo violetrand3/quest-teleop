@@ -1,0 +1,115 @@
+"""scripts/station_server.py: the station's pages, its videos (with seeking) and the session download, on a fake
+installed copy (no station PC is contacted)."""
+
+from __future__ import annotations
+
+import io
+import json
+import sys
+import tempfile
+import unittest
+import urllib.error
+import urllib.request
+import zipfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import station_server  # noqa: E402
+
+VIDEO = bytes(range(256)) * 40  # 10240 bytes standing for an mp4
+
+
+class Server(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        d = Path(tempfile.mkdtemp()) / "nero-teleop"
+        (d / "config" / "stations").mkdir(parents=True)
+        (d / "config" / "stations" / "nero-lab.conf").write_text('TITLE="NERO lab: two NERO arms"\nROBOT=nero   # the profile\nHOST=x\n')
+        (d / "SYNCED_FROM.txt").write_text("5852178 2026-12-17, installed by tirth@nero-lab\n")
+        s = d / "episodes" / "nerorec_20261217-211557"
+        for i, secs in ((1, 41.46), (2, 247.44)):
+            e = s / f"episode_000{i}"
+            e.mkdir(parents=True)
+            (e / "meta.json").write_text(json.dumps({"duration_s": secs, "outcome": "saved", "closed_by": "operator", "problems": []}))
+            (e / "view_rs_color.mp4").write_bytes(VIDEO)
+        (s / "session.json").write_text(json.dumps({"created_wall": "2026-12-18T06:46:32+0530"}))
+        raw = d / "episodes" / "nerorec_20261218-010000" / "episode_0001"
+        raw.mkdir(parents=True)
+        (raw / "cam_rs_color.mjpeg").write_bytes(b"x")
+        (d / "secret.txt").write_text("not for the web")
+        cls.servers = station_server.serve(station_server.Station("nero-lab", d), ["127.0.0.1"], 0)
+        cls.base = f"http://127.0.0.1:{cls.servers[0].server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        for s in cls.servers:
+            s.shutdown()
+            s.server_close()
+
+    def get(self, path, headers=None):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.base + path, headers=headers or {}), timeout=5) as r:
+                return r.status, dict(r.headers), r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), e.read()
+
+    def test_the_station_page_lists_its_sessions(self):
+        code, _, body = self.get("/")
+        text = body.decode()
+        self.assertEqual(code, 200)
+        self.assertIn("NERO lab: two NERO arms", text)
+        self.assertIn("Free:</b> no session running", text)
+        self.assertIn("Programs 5852178 2026-12-17", text)
+        self.assertIn("href='/s/nerorec_20261217-211557/'", text)
+        self.assertIn("<td>2</td><td>4 min 49 s</td><td>20 KB</td>", text)
+        self.assertIn("no videos yet", text)  # the session whose videos are not made yet
+
+    def test_a_session_page_shows_each_demos_videos(self):
+        code, _, body = self.get("/s/nerorec_20261217-211557/")
+        text = body.decode()
+        self.assertEqual(code, 200)
+        self.assertEqual(text.count("<video "), 2)
+        self.assertIn("src='/v/nerorec_20261217-211557/episode_0002/view_rs_color.mp4'", text)
+        self.assertIn("4 min 07 s", text)
+        self.assertIn("Download all 2 videos of this session", text)
+        self.assertIn("the raw camera recording is here", self.get("/s/nerorec_20261218-010000/")[2].decode())
+
+    def test_a_video_can_be_watched_from_any_point(self):
+        p = "/v/nerorec_20261217-211557/episode_0001/view_rs_color.mp4"
+        code, h, body = self.get(p)
+        self.assertEqual((code, body, h["Accept-Ranges"]), (200, VIDEO, "bytes"))
+        code, h, body = self.get(p, {"Range": "bytes=100-199"})
+        self.assertEqual((code, body, h["Content-Range"]), (206, VIDEO[100:200], f"bytes 100-199/{len(VIDEO)}"))
+        code, h, body = self.get(p, {"Range": "bytes=10000-"})
+        self.assertEqual((code, body), (206, VIDEO[10000:]))
+        code, h, body = self.get(p, {"Range": "bytes=-40"})
+        self.assertEqual((code, body), (206, VIDEO[-40:]))
+        self.assertEqual(self.get(p, {"Range": "bytes=99999-"})[0], 416)
+
+    def test_nothing_outside_the_recorded_videos_is_served(self):
+        for p in ("/v/nerorec_20261217-211557/episode_0001/meta.json", "/v/..%2F..%2Fsecret.txt/x/view_a.mp4",
+                  "/v/nerorec_20261217-211557/..%2F..%2F/view_rs_color.mp4", "/s/..%2F/", "/s/.hidden/", "/zip/..%2Fepisodes.zip",
+                  "/secret.txt", "/v/nerorec_20261217-211557/episode_0009/view_rs_color.mp4"):
+            self.assertEqual(self.get(p)[0], 404, p)
+
+    def test_a_whole_session_in_one_download(self):
+        code, h, body = self.get("/zip/nerorec_20261217-211557.zip")
+        self.assertEqual((code, h["Content-Type"]), (200, "application/zip"))
+        z = zipfile.ZipFile(io.BytesIO(body))
+        names = sorted(z.namelist())
+        self.assertEqual(names, ["nerorec_20261217-211557/episode_0001/meta.json", "nerorec_20261217-211557/episode_0001/view_rs_color.mp4",
+                                 "nerorec_20261217-211557/episode_0002/meta.json", "nerorec_20261217-211557/episode_0002/view_rs_color.mp4",
+                                 "nerorec_20261217-211557/session.json"])
+        self.assertEqual(z.read("nerorec_20261217-211557/episode_0002/view_rs_color.mp4"), VIDEO)
+        self.assertIsNone(z.testzip())
+
+    def test_the_state_for_programs(self):
+        code, h, body = self.get("/api/status")
+        st = json.loads(body)
+        self.assertEqual((code, st["station"], st["robot"], st["installed"]), (200, "nero-lab", "nero", "5852178 2026-12-17, installed by tirth@nero-lab"))
+        self.assertIsInstance(st["sessions"], list)
+        self.assertGreater(st["free_gb"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

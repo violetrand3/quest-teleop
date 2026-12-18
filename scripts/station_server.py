@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+"""The station server: a small web server on a station's PC (one per station; config/stations/<name>.conf).
+
+READ-ONLY. It shows the station's state and its recorded sessions, so operators watch and download their demos
+in a browser instead of copying them with the launcher:
+
+    /                      the station and its sessions, newest first
+    /s/<session>/          a session's demos: watch each camera's video, download it
+    /v/<session>/<episode>/<view_camera.mp4>   one video (seeking works)
+    /zip/<session>.zip     every video and the demos' notes (meta.json) of a session, in one download
+    /api/status            the station's state as JSON (scripts/teleop stations reads it)
+
+    python3 scripts/station_server.py --station nero-lab --dir ~/nero-teleop [--bind ADDRESS ...] [--port 8800]
+
+Without --bind it listens on 127.0.0.1 and on this PC's Tailscale address (tailscale ip -4): only devices in that
+Tailscale network reach it. It needs only Python's standard library (the station PC's own python3).
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import quote, unquote
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import stations  # noqa: E402
+
+PORT = 8800
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,120}$")  # a session or episode folder: no / and no leading dot
+VIDEO = re.compile(r"^view_[A-Za-z0-9_]{1,60}\.mp4$")
+CHUNK = 1 << 20
+
+
+class Station:
+    """What the server reads: the installed copy `dir` and the station file of `name` in it"""
+
+    def __init__(self, name: str, d: Path):
+        self.name, self.dir = name, d.expanduser().resolve()
+        self.episodes = self.dir / "episodes"
+        self.title, self.robot = name, ""
+        f = self.dir / "config" / "stations" / f"{name}.conf"
+        if not f.exists():  # a copy installed before stations existed: this program's own checkout
+            f = Path(__file__).resolve().parents[1] / "config" / "stations" / f"{name}.conf"
+        if f.exists():
+            for line in f.read_text().splitlines():
+                m = re.match(r'^(TITLE|ROBOT)=("?)(.*?)\2\s*(#.*)?$', line.strip())
+                if m:
+                    setattr(self, m.group(1).lower(), m.group(3))
+
+    # -- reading the folders ------------------------------------------------------------------------------------------
+    def session_dir(self, s: str) -> Path | None:
+        if not NAME.match(s):
+            return None
+        p = (self.episodes / s).resolve()
+        return p if p.parent == self.episodes.resolve() and p.is_dir() else None
+
+    def sessions(self) -> list[dict]:
+        if not self.episodes.is_dir():
+            return []
+        out = []
+        for p in self.episodes.iterdir():
+            if not p.is_dir() or not NAME.match(p.name):
+                continue
+            eps = self.episodes_of(p)
+            out.append({"name": p.name, "mtime": p.stat().st_mtime, "demos": len(eps),
+                        "videos": sum(len(e["videos"]) for e in eps), "seconds": sum(e["seconds"] or 0 for e in eps),
+                        "bytes": sum(v["bytes"] for e in eps for v in e["videos"]),
+                        "started": _read_json(p / "session.json").get("created_wall")
+                        or time.strftime("%Y-%m-%dT%H:%M", time.localtime(p.stat().st_mtime))})
+        return sorted(out, key=lambda s: s["mtime"], reverse=True)
+
+    def episodes_of(self, sdir: Path) -> list[dict]:
+        out = []
+        for e in sorted(sdir.glob("episode_*")):
+            if not e.is_dir() or not NAME.match(e.name):
+                continue
+            meta = _read_json(e / "meta.json")
+            vids = [{"file": v.name, "camera": v.stem[5:], "bytes": v.stat().st_size}
+                    for v in sorted(e.glob("view_*.mp4")) if VIDEO.match(v.name)]
+            out.append({"name": e.name, "videos": vids, "seconds": meta.get("duration_s"), "outcome": meta.get("outcome", ""),
+                        "closed_by": meta.get("closed_by", ""), "problems": meta.get("problems") or [],
+                        "raw": any(e.glob("cam_*.mjpeg"))})
+        return out
+
+    def video(self, s: str, e: str, f: str) -> Path | None:
+        sdir = self.session_dir(s)
+        if sdir is None or not NAME.match(e) or not VIDEO.match(f):
+            return None
+        p = (sdir / e / f).resolve()
+        return p if p.parent.parent == sdir and p.is_file() else None
+
+    def status(self) -> dict:
+        try:
+            ps = subprocess.run(["ps", "-eo", "etimes=,args="], capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            ps = ""
+        ver = (self.dir / "SYNCED_FROM.txt")
+        du = shutil.disk_usage(self.dir)
+        return {"station": self.name, "title": self.title, "robot": self.robot,
+                "installed": ver.read_text().splitlines()[0] if ver.exists() and ver.read_text().strip() else "",
+                "sessions": [{"robot": r, "minutes": m} for r, m in stations.sessions_in(ps.splitlines())],
+                "free_gb": round(du.free / 1e9, 1), "time": time.strftime("%Y-%m-%d %H:%M:%S %z")}
+
+
+def _read_json(p: Path) -> dict:
+    try:
+        d = json.loads(p.read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _size(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1000 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit in ("B", "KB") else f"{n:.1f} {unit}"
+        n /= 1000
+    return ""
+
+
+def _dur(s: float | None) -> str:
+    if not s:
+        return "?"
+    s = int(round(s))
+    return f"{s // 60} min {s % 60:02d} s" if s >= 60 else f"{s} s"
+
+
+# -- the pages ---------------------------------------------------------------------------------------------------------
+CSS = """body{font:15px/1.45 system-ui,sans-serif;margin:0;background:#f6f6f4;color:#1d1d1b}
+main{max-width:1100px;margin:0 auto;padding:20px}h1{font-size:22px;margin:0 0 4px}h2{font-size:17px;margin:24px 0 8px}
+.sub{color:#666;margin-bottom:16px}.state{padding:10px 14px;border-radius:8px;background:#fff;border:1px solid #ddd;margin-bottom:18px}
+.busy{border-color:#d9822b;background:#fff6ec}table{border-collapse:collapse;width:100%;background:#fff;border:1px solid #ddd}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #eee}th{font-weight:600;background:#fafaf8}
+a{color:#1a5fb4}.demo{background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px 14px;margin:12px 0}
+.vids{display:flex;flex-wrap:wrap;gap:12px;margin-top:8px}.vid{width:480px;max-width:100%}
+video{width:100%;background:#000;border-radius:4px}.muted{color:#777}.warn{color:#a4471b}"""
+
+
+def page(title: str, body: str) -> bytes:
+    return (f"<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width'>"
+            f"<title>{html.escape(title)}</title><style>{CSS}</style></head><body><main>{body}</main></body></html>").encode()
+
+
+def state_html(st: dict) -> str:
+    busy = [s for s in st["sessions"] if not st["robot"] or s["robot"] == st["robot"]]
+    if busy:
+        line = f"<b>Busy:</b> a session has been running for {busy[0]['minutes']} min."
+    else:
+        line = "<b>Free:</b> no session running."
+    ver = html.escape(st["installed"].split(",")[0]) if st["installed"] else "not recorded"
+    return (f"<div class='state{' busy' if busy else ''}'>{line} Programs {ver}. Free disk {st['free_gb']} GB. "
+            f"<span class='muted'>({html.escape(st['time'])})</span></div>")
+
+
+def home(stn: Station) -> bytes:
+    st = stn.status()
+    rows = "".join(
+        f"<tr><td><a href='/s/{quote(s['name'])}/'>{html.escape(s['name'])}</a></td><td>{html.escape(s['started'][:16].replace('T', ' '))}</td>"
+        f"<td>{s['demos']}</td><td>{_dur(s['seconds'])}</td>"
+        f"<td>{_size(s['bytes']) if s['videos'] else '<span class=muted>no videos yet</span>'}</td></tr>"
+        for s in stn.sessions())
+    table = (f"<table><tr><th>Session</th><th>Started (station's clock)</th><th>Demos</th><th>Length</th><th>Videos</th></tr>{rows}</table>"
+             if rows else "<p class='muted'>No recorded sessions yet.</p>")
+    return page(stn.title, f"<h1>{html.escape(stn.title)}</h1><div class='sub'>Station <b>{html.escape(stn.name)}</b>"
+                f"{' · robot ' + html.escape(stations.ROBOTS.get(stn.robot, stn.robot)) if stn.robot else ''}</div>"
+                f"{state_html(st)}<h2>Recorded sessions</h2>{table}")
+
+
+def session_page(stn: Station, s: str, sdir: Path) -> bytes:
+    eps = stn.episodes_of(sdir)
+    parts = []
+    for e in eps:
+        info = [_dur(e["seconds"])]
+        if e["closed_by"]:
+            info.append(f"ended by {html.escape(e['closed_by'])}")
+        if e["problems"]:
+            info.append(f"<span class='warn'>problems: {html.escape('; '.join(map(str, e['problems']))[:300])}</span>")
+        if e["videos"]:
+            vids = "".join(
+                f"<div class='vid'><video controls preload='metadata' src='/v/{quote(s)}/{quote(e['name'])}/{quote(v['file'])}'></video>"
+                f"<div>{html.escape(v['camera'])} · <a download href='/v/{quote(s)}/{quote(e['name'])}/{quote(v['file'])}'>download</a>"
+                f" <span class='muted'>({_size(v['bytes'])})</span></div></div>" for v in e["videos"])
+        else:
+            vids = ("<div class='muted'>No video made yet: the session's end makes them"
+                    f"{' (the raw camera recording is here)' if e['raw'] else ''}.</div>")
+        parts.append(f"<div class='demo'><b>{html.escape(e['name'].replace('_', ' '))}</b> · {' · '.join(info)}<div class='vids'>{vids}</div></div>")
+    n_vids = sum(len(e["videos"]) for e in eps)
+    dl = (f"<p><a href='/zip/{quote(s)}.zip'>Download all {n_vids} videos of this session</a> "
+          f"<span class='muted'>({_size(sum(v['bytes'] for e in eps for v in e['videos']))}, one .zip)</span></p>") if n_vids else ""
+    return page(f"{s} · {stn.title}", f"<p><a href='/'>← {html.escape(stn.title)}</a></p><h1>{html.escape(s)}</h1>"
+                f"<div class='sub'>{len(eps)} demos</div>{dl}{''.join(parts) or '<p class=muted>No demos in this session.</p>'}")
+
+
+# -- the server --------------------------------------------------------------------------------------------------------
+class Handler(BaseHTTPRequestHandler):
+    station: Station
+    server_version = "teleop-station/1"
+
+    def log_message(self, fmt, *args):  # one line a request, on stderr (the service's journal)
+        sys.stderr.write(f"{self.address_string()} {fmt % args}\n")
+
+    def send(self, code: int, body: bytes, ctype: str = "text/html; charset=utf-8") -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def not_found(self) -> None:
+        self.send(404, page("Not found", "<h1>Not found</h1><p><a href='/'>Back to the station</a></p>"))
+
+    def do_HEAD(self):  # noqa: N802
+        self.do_GET()
+
+    def do_GET(self):  # noqa: N802
+        path = unquote(self.path.split("?", 1)[0])
+        stn = self.station
+        try:
+            if path == "/":
+                return self.send(200, home(stn))
+            if path == "/api/status":
+                return self.send(200, json.dumps(stn.status()).encode(), "application/json")
+            m = re.fullmatch(r"/s/([^/]+)/?", path)
+            if m:
+                sdir = stn.session_dir(m.group(1))
+                return self.send(200, session_page(stn, m.group(1), sdir)) if sdir else self.not_found()
+            m = re.fullmatch(r"/v/([^/]+)/([^/]+)/([^/]+)", path)
+            if m:
+                f = stn.video(*m.groups())
+                return self.file(f) if f else self.not_found()
+            m = re.fullmatch(r"/zip/([^/]+)\.zip", path)
+            if m:
+                sdir = stn.session_dir(m.group(1))
+                return self.zip(sdir) if sdir else self.not_found()
+            return self.not_found()
+        except (BrokenPipeError, ConnectionResetError):
+            return None  # the viewer closed the page or stopped a download
+
+    def file(self, f: Path) -> None:
+        """the file, or the part asked for (Range: bytes=a-b), so a video can be watched from any point"""
+        size = f.stat().st_size
+        start, end, code = 0, size - 1, 200
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1):
+                start, end = int(m.group(1)), min(int(m.group(2)) if m.group(2) else size - 1, size - 1)
+            else:  # the last N bytes
+                start = max(0, size - int(m.group(2)))
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.end_headers()
+                return
+            code = 206
+        self.send_response(code)
+        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if code == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        with open(f, "rb") as fh:
+            fh.seek(start)
+            left = end - start + 1
+            while left > 0:
+                b = fh.read(min(CHUNK, left))
+                if not b:
+                    break
+                self.wfile.write(b)
+                left -= len(b)
+
+    def zip(self, sdir: Path) -> None:
+        """the session's videos and notes, written as they are read (no copy on the station's disk); stored, not
+        compressed: the videos are compressed already"""
+        files = [p for e in sorted(sdir.glob("episode_*")) if NAME.match(e.name)
+                 for p in sorted(e.glob("view_*.mp4")) if VIDEO.match(p.name)]
+        files += [p for p in (sdir / "session.json", sdir / "session_end.json") if p.is_file()]
+        files += [e / "meta.json" for e in sorted(sdir.glob("episode_*")) if (e / "meta.json").is_file()]
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Disposition", f'attachment; filename="{sdir.name}.zip"')
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        with zipfile.ZipFile(_Unseekable(self.wfile), "w", zipfile.ZIP_STORED) as z:
+            for p in files:
+                info = zipfile.ZipInfo(f"{sdir.name}/{p.relative_to(sdir)}", time.localtime(p.stat().st_mtime)[:6])
+                with open(p, "rb") as src, z.open(info, "w", force_zip64=True) as dst:
+                    shutil.copyfileobj(src, dst, CHUNK)
+
+
+class _Unseekable:
+    """the connection as zipfile sees it: written to in order, never sought (it then writes the sizes after each file)"""
+
+    def __init__(self, w):
+        self.w, self.n = w, 0
+
+    def write(self, b) -> int:
+        self.w.write(b)
+        self.n += len(b)
+        return len(b)
+
+    def tell(self) -> int:
+        return self.n
+
+    def seekable(self) -> bool:
+        return False
+
+    def flush(self) -> None:
+        self.w.flush()
+
+
+def tailscale_ip() -> str | None:
+    try:
+        r = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    ip = r.stdout.split()[0] if r.returncode == 0 and r.stdout.split() else None
+    return ip if ip and re.fullmatch(r"100\.\d+\.\d+\.\d+", ip) else None
+
+
+def serve(station: Station, binds: list[str], port: int) -> list[ThreadingHTTPServer]:
+    handler = type("StationHandler", (Handler,), {"station": station})
+    servers = []
+    for b in binds:
+        srv = ThreadingHTTPServer((b, port), handler)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True, name=f"http {b}").start()
+        servers.append(srv)
+    return servers
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--station", required=True, help="its name: config/stations/<name>.conf in --dir")
+    ap.add_argument("--dir", required=True, type=Path, help="the installed copy on this PC (its episodes/ are shown)")
+    ap.add_argument("--bind", action="append", help="an address to listen on (repeatable; default: 127.0.0.1 and the Tailscale address)")
+    ap.add_argument("--port", type=int, default=PORT)
+    a = ap.parse_args(argv)
+    stn = Station(a.station, a.dir)
+    if not stn.dir.is_dir():
+        print(f"error: {stn.dir} is not a folder", file=sys.stderr)
+        return 2
+    binds = a.bind or ["127.0.0.1"]
+    try:
+        serve(stn, binds, a.port)
+    except OSError as e:
+        print(f"error: cannot listen on port {a.port}: {e}", file=sys.stderr)
+        return 2
+    print(f"station {stn.name} ({stn.title}): serving {stn.episodes} on " + ", ".join(f"http://{b}:{a.port}/" for b in binds), flush=True)
+    # Without --bind, the Tailscale address too: at boot Tailscale may come up after this program, so it is looked for
+    # every 20 s until it is there
+    tail = a.bind is None
+    try:
+        while True:
+            if tail and (ip := tailscale_ip()):
+                try:
+                    serve(stn, [ip], a.port)
+                    print(f"and on http://{ip}:{a.port}/ (Tailscale)", flush=True)
+                    tail = False
+                except OSError as e:
+                    print(f"cannot listen on {ip}:{a.port} yet: {e}", file=sys.stderr, flush=True)
+            time.sleep(20 if tail else 3600)
+    except KeyboardInterrupt:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

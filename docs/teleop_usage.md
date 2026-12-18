@@ -158,6 +158,14 @@ A station is one robot setup that an operator picks by name: `config/stations/ne
 programs installed there. A station file takes its address from your own settings (`HOST=${NERO_LAB_HOST:-}`), so no
 address is committed; `scripts/teleop stations` says which setting is missing.
 
+### The station server: watching and downloading demos
+
+Each station's PC runs `scripts/station_server.py` (a service of the lab account: `scripts/ops/station_service.sh
+install <station> <installed copy>` on that PC). Open `http://<the station PC's Tailscale address>:8800/` from any
+device in the Tailscale network: the station's state and every recorded session, newest first; on a session's page
+each demo's videos play in the browser and download one by one, or the whole session as one .zip. It is read-only
+and serves only the demos' videos and notes.
+
 ## Settings
 
 `config/teleop_session.conf`: the box, speeds, tilt and turn limits, gripper, headset direction, the cameras,
