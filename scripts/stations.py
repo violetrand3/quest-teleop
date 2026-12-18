@@ -4,8 +4,9 @@
     python3 scripts/stations.py list      every station, and whether it is online, busy and up to date
                                           (scripts/teleop stations runs this)
 
-A station is one PC with one robot (two arms or one). Its file holds TITLE, ROBOT (a profile in ROBOTS) and DIR (the
-installed copy there). Its address is the operator's, never committed: a line "nero-lab=user@address" in
+A station is one PC with one robot (two arms or one). Its file holds TITLE, ROBOT (a profile in ROBOTS), DIR (the
+installed copy there) and PORT (its station server, scripts/station_server.py; 8800 when not given). Its state is
+read from that server, and over ssh when the server does not answer. Its address is the operator's, never committed: a line "nero-lab=user@address" in
 config/my_stations.conf (localhost at the station itself). Without that line, the station file's own HOST is used:
 the file is sourced by bash after config/teleop_session.conf, so HOST=${NERO_LAB_HOST:-} still reads the old setting.
 """
@@ -14,9 +15,11 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
 import socket
 import subprocess
 import sys
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -42,6 +45,7 @@ class Station:
     host: str
     dir: str
     problem: str = ""  # what is wrong with the file itself (nothing: it can be used)
+    port: int = 8800  # its station server (scripts/station_server.py)
 
 
 @dataclasses.dataclass
@@ -51,6 +55,7 @@ class Status:
     installed: str = ""  # the first line of SYNCED_FROM.txt there ("" = nothing installed)
     sessions: list[int] = dataclasses.field(default_factory=list)  # minutes run by each session of this station's robot
     others: list[str] = dataclasses.field(default_factory=list)  # the other robots with a session on the same PC
+    server: str = ""  # the station server's address when it answered ("": read over ssh)
 
 
 def my_addresses(path: Path = MY_STATIONS) -> dict[str, str]:
@@ -70,13 +75,13 @@ def load(settings: Path = SETTINGS, stations_dir: Path = STATIONS_DIR, mine: Pat
     operator's own address for it"""
     out, addr = [], my_addresses(mine)
     for f in sorted(stations_dir.glob("*.conf")):
-        script = '. "$1" > /dev/null 2>&1; . "$2" || exit 3; printf "%s\\0" "${TITLE:-}" "${ROBOT:-}" "${HOST:-}" "${DIR:-}"'
+        script = '. "$1" > /dev/null 2>&1; . "$2" || exit 3; printf "%s\\0" "${TITLE:-}" "${ROBOT:-}" "${HOST:-}" "${DIR:-}" "${PORT:-8800}"'
         r = subprocess.run(["bash", "-c", script, "-", str(settings), str(f)], capture_output=True, text=True)
         name = f.stem
         if r.returncode != 0:
             out.append(Station(name, "", "", "", "", problem=f"cannot read {f.name}: {r.stderr.strip()[:200]}"))
             continue
-        title, robot, host, d = (r.stdout.split("\0") + ["", "", "", ""])[:4]
+        title, robot, host, d, port = (r.stdout.split("\0") + [""] * 5)[:5]
         host = addr.get(name) or host
         problem = ""
         if robot not in ROBOTS:
@@ -85,7 +90,9 @@ def load(settings: Path = SETTINGS, stations_dir: Path = STATIONS_DIR, mine: Pat
             problem = f"no address: add a line {name}=user@address to config/my_stations.conf"
         elif not d:
             problem = "no DIR: where its programs are installed"
-        out.append(Station(name, title, robot, host, d, problem))
+        elif not port.isdigit():
+            problem = f"PORT={port} is not a number"
+        out.append(Station(name, title, robot, host, d, problem, int(port) if port.isdigit() else 8800))
     return out
 
 
@@ -128,12 +135,39 @@ def _q(s: str) -> str:
 
 
 def status(st: Station, reached: bool, out: str, why: str) -> Status:
+    """from what the ssh probe read"""
     if not reached:
         return Status(False, why)
     head, _, ps = out.partition("--ps--\n")
-    found = sessions_in(ps.splitlines())
-    return Status(True, installed=head.strip(), sessions=[m for r, m in found if r == st.robot],
-                  others=sorted({ROBOTS[r] for r, _ in found if r != st.robot}))
+    return _status(st, head.strip(), sessions_in(ps.splitlines()))
+
+
+def _status(st: Station, installed: str, found: list[tuple[str, int]], server: str = "") -> Status:
+    return Status(True, installed=installed, sessions=[m for r, m in found if r == st.robot],
+                  others=sorted({ROBOTS.get(r, r) for r, _ in found if r != st.robot}), server=server)
+
+
+def server_url(st: Station) -> str:
+    h = st.host.split("@", 1)[-1]
+    return f"http://{'127.0.0.1' if is_local(st.host) else h}:{st.port}/"
+
+
+def from_server(st: Station, timeout: float = 3.0) -> Status | None:
+    """the state from the station's server (/api/status), or None when it does not answer (not installed, or a
+    network rule keeps its port closed): then ssh"""
+    url = server_url(st)
+    try:
+        with urllib.request.urlopen(url + "api/status", timeout=timeout) as r:
+            d = json.load(r)
+        found = [(x["robot"], int(x["minutes"])) for x in d.get("sessions", [])]
+        return _status(st, str(d.get("installed", "")), found, url)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def check(st: Station) -> Status:
+    """its station server first, ssh when the server does not answer"""
+    return from_server(st) or status(st, *probe(st.host, st.dir))
 
 
 def this_checkout() -> str:
@@ -156,8 +190,10 @@ def describe(st: Station, s: Status | None, here: str) -> list[str]:
     elif here and s.installed.split()[0] == here:
         ver = "programs the same version as this checkout"
     else:
-        ver = f"programs {s.installed.split(',')[0]}, this checkout {here or '?'} (the start installs or asks)"
-    return lines + [f"    online, {busy}; {ver}"]
+        ver = f"programs {s.installed.split(',')[0]}, this checkout {here or '?'} (scripts/teleop sync installs it)"
+    where = (f"    demos to watch and download: {s.server}" if s.server
+             else "    (read over ssh: its station server did not answer from here)")
+    return lines + [f"    online, {busy}; {ver}", where]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -170,14 +206,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"No stations: {STATIONS_DIR} has no .conf files.")
         return 1
     usable = [s for s in stations if not s.problem]
-    pcs = sorted({(s.host, s.dir) for s in usable})
     with ThreadPoolExecutor(max_workers=8) as ex:
-        found = dict(zip(pcs, ex.map(lambda p: probe(*p), pcs)))
+        found = dict(zip((s.name for s in usable), ex.map(check, usable)))
     here = this_checkout()
     print(f"Stations ({len(stations)}, in config/stations/):")
     for st in stations:
-        s = None if st.problem else status(st, *found[(st.host, st.dir)])
-        print("\n".join("  " + x for x in describe(st, s, here)))
+        print("\n".join("  " + x for x in describe(st, found.get(st.name), here)))
     return 0
 
 

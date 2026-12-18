@@ -62,19 +62,19 @@ class State(unittest.TestCase):
         ps = "--ps--\n      90 python3 -u scripts/yam_live.py --real\n"
         yam = stations.Station("yam-lab", "YAM", "yam", "linux2", "q")
         xarm = stations.Station("xarm-lab", "xArm6", "xarm6", "linux2", "q")
-        self.assertIn("BUSY: a session is running for 1 min;", stations.describe(yam, stations.status(yam, True, ps, ""), "a")[-1])
+        self.assertIn("BUSY: a session is running for 1 min;", stations.describe(yam, stations.status(yam, True, ps, ""), "a")[-2])
         self.assertIn("free: no session running (its PC is running a session of the YAM, two arms);",
-                      stations.describe(xarm, stations.status(xarm, True, ps, ""), "a")[-1])
+                      stations.describe(xarm, stations.status(xarm, True, ps, ""), "a")[-2])
 
     def test_what_the_operator_reads(self):
         st = stations.Station("nero-lab", "NERO lab", "nero", "me@h", "nero-teleop")
         same = stations.status(st, True, "5852178 2026-12-17, installed by x\n--ps--\n", "")
-        self.assertIn("online, free: no session running; programs the same version as this checkout", stations.describe(st, same, "5852178")[-1])
+        self.assertIn("online, free: no session running; programs the same version as this checkout", stations.describe(st, same, "5852178")[-2])
         busy = stations.status(st, True, "5852178 2026-12-17, installed by x\n--ps--\n" + PS, "")
-        self.assertIn("BUSY: a session is running for 20 min", stations.describe(st, busy, "abcdef0")[-1])
-        self.assertIn("programs 5852178 2026-12-17, this checkout abcdef0", stations.describe(st, busy, "abcdef0")[-1])
+        self.assertIn("BUSY: a session is running for 20 min", stations.describe(st, busy, "abcdef0")[-2])
+        self.assertIn("programs 5852178 2026-12-17, this checkout abcdef0", stations.describe(st, busy, "abcdef0")[-2])
         none = stations.status(st, True, "--ps--\n", "")
-        self.assertIn("nothing installed yet", stations.describe(st, none, "abc")[-1])
+        self.assertIn("nothing installed yet", stations.describe(st, none, "abc")[-2])
         off = stations.status(st, False, "", "Connection timed out")
         self.assertIn("OFFLINE: cannot reach me@h (Connection timed out)", stations.describe(st, off, "abc")[-1])
 
@@ -85,6 +85,24 @@ class State(unittest.TestCase):
         ok, out, _ = stations.probe("localhost", "no-such-dir-here")
         self.assertTrue(ok)
         self.assertTrue(out.startswith("--ps--"))
+
+    def test_the_station_server_first_then_ssh(self):
+        import station_server
+
+        d = Path(tempfile.mkdtemp())
+        (d / "SYNCED_FROM.txt").write_text("4057839 2026-12-18, installed by x\n")
+        srv = station_server.serve(station_server.Station("nero-lab", d), ["127.0.0.1"], 0)[0]
+        try:
+            st = stations.Station("nero-lab", "NERO lab", "nero", "tirth@localhost", str(d), port=srv.server_address[1])
+            s = stations.check(st)
+            self.assertEqual((s.online, s.installed, s.server), (True, "4057839 2026-12-18, installed by x", f"http://127.0.0.1:{st.port}/"))
+            self.assertIn(f"demos to watch and download: http://127.0.0.1:{st.port}/", stations.describe(st, s, "4057839")[-1])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+        s = stations.check(st)  # nothing answers on that port now: read over ssh (here: this PC, no ssh needed)
+        self.assertEqual((s.online, s.server), (True, ""))
+        self.assertIn("read over ssh", stations.describe(st, s, "4057839")[-1])
 
     def test_the_committed_stations_are_valid(self):
         # their addresses come from the operator's settings: only the robot and the copy are checked here
