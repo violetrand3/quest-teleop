@@ -10,6 +10,8 @@ in a browser instead of copying them with the launcher:
     /v/<session>/<episode>/<view_camera.mp4>   one video (seeking works); preview_<camera>.mp4: its small copy
     /zip/<session>.zip     every video and the demos' notes (meta.json) of a session, in one download
     /zip/small/<session>.zip   the same with the small copies (scripts/episodes_previews.py) instead of the videos
+    POST /review/<session>/<episode>   a reviewer accepts or rejects a demo, with a note (reviews/<session>.json; the
+                           only thing this server writes, never the recordings); /api/reviews/<session> reads them
     /api/status            the station's state as JSON (scripts/teleop stations reads it)
 
     python3 scripts/station_server.py --station nero-lab --dir ~/nero-teleop [--bind ADDRESS ...] [--port 8800]
@@ -32,7 +34,7 @@ import time
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, unquote
+from urllib.parse import parse_qs, quote, unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stations  # noqa: E402
@@ -43,12 +45,18 @@ VIDEO = re.compile(r"^(view|preview)_[A-Za-z0-9_]{1,60}\.mp4$")  # preview_: the
 CHUNK = 1 << 20
 
 
+REVIEW_LOCK = threading.Lock()
+VERDICTS = {"accepted": "Accepted", "rejected": "Rejected", "": "To review"}
+REVIEWER = re.compile(r"^[A-Za-z][A-Za-z0-9 ._-]{0,39}$")
+
+
 class Station:
     """What the server reads: the installed copy `dir` and the station file of `name` in it"""
 
     def __init__(self, name: str, d: Path):
         self.name, self.dir = name, d.expanduser().resolve()
         self.episodes = self.dir / "episodes"
+        self.reviews_dir = self.dir / "reviews"  # reviews/<session>.json: kept apart from the recordings, never changed by them
         self.title, self.robot = name, ""
         f = self.dir / "config" / "stations" / f"{name}.conf"
         if not f.exists():  # a copy installed before stations existed: this program's own checkout
@@ -85,7 +93,10 @@ class Station:
             if not p.is_dir() or not NAME.match(p.name) or (who is not None and ops.get(p.name) != who):
                 continue
             eps = self.episodes_of(p)
+            rv = self.reviews(p.name)
+            verdicts = [(rv.get(e["name"]) or {}).get("verdict", "") for e in eps]
             out.append({"name": p.name, "operator": ops.get(p.name, ""), "mtime": p.stat().st_mtime, "demos": len(eps),
+                        "accepted": verdicts.count("accepted"), "rejected": verdicts.count("rejected"),
                         "videos": sum(len(e["videos"]) for e in eps), "seconds": sum(e["seconds"] or 0 for e in eps),
                         "bytes": sum(v["bytes"] for e in eps for v in e["videos"]),
                         "started": _read_json(p / "session.json").get("created_wall")
@@ -108,6 +119,23 @@ class Station:
                         "closed_by": meta.get("closed_by", ""), "problems": meta.get("problems") or [],
                         "raw": any(e.glob("cam_*.mjpeg"))})
         return out
+
+    def reviews(self, s: str) -> dict:
+        """{episode: {"verdict": accepted|rejected, "note", "by", "at", "history": [earlier ones]}} of a session"""
+        return _read_json(self.reviews_dir / f"{s}.json")
+
+    def review(self, s: str, e: str, verdict: str, note: str, by: str) -> dict:
+        """records a reviewer's verdict on one demo (the one before it is kept in its history)"""
+        with REVIEW_LOCK:
+            all_ = self.reviews(s)
+            old = all_.get(e) or {}
+            hist = old.pop("history", []) + ([old] if old else [])
+            all_[e] = {"verdict": verdict, "note": note, "by": by, "at": time.strftime("%Y-%m-%d %H:%M:%S %z"), "history": hist[-20:]}
+            self.reviews_dir.mkdir(exist_ok=True)
+            tmp = self.reviews_dir / f".{s}.json.part"
+            tmp.write_text(json.dumps(all_, indent=1))
+            tmp.replace(self.reviews_dir / f"{s}.json")
+            return all_[e]
 
     def video(self, s: str, e: str, f: str) -> Path | None:
         sdir = self.session_dir(s)
@@ -160,7 +188,11 @@ main{max-width:1100px;margin:0 auto;padding:20px}h1{font-size:22px;margin:0 0 4p
 th,td{text-align:left;padding:8px 10px;border-bottom:1px solid #eee}th{font-weight:600;background:#fafaf8}
 a{color:#1a5fb4}.demo{background:#fff;border:1px solid #ddd;border-radius:8px;padding:12px 14px;margin:12px 0}
 .vids{display:flex;flex-wrap:wrap;gap:12px;margin-top:8px}.vid{width:480px;max-width:100%}
-video{width:100%;background:#000;border-radius:4px}.muted{color:#777}.warn{color:#a4471b}"""
+video{width:100%;background:#000;border-radius:4px}.muted{color:#777}.warn{color:#a4471b}.ok{color:#1f7a3a}
+form.rv{margin:8px 0 2px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}form.rv input{padding:4px 6px;border:1px solid #ccc;border-radius:4px}
+form.rv input[name=note]{flex:1;min-width:200px}form.rv input.by{width:110px}form.rv button{padding:4px 10px;border:1px solid #bbb;border-radius:4px;background:#fafafa;cursor:pointer}
+.verdict{font-weight:600;padding:2px 8px;border-radius:10px}.verdict.accepted{background:#e3f4e8;color:#1f7a3a}
+.verdict.rejected{background:#fbe9e2;color:#a4471b}.verdict.none{background:#eee;color:#666}"""
 
 
 def page(title: str, body: str) -> bytes:
@@ -184,10 +216,10 @@ def home(stn: Station, who: str | None = None) -> bytes:
     rows = "".join(
         f"<tr><td><a href='/s/{quote(s['name'])}/'>{html.escape(s['name'])}</a></td>"
         f"<td>{_who_link(s['operator']) if s['operator'] else '<span class=muted>not recorded</span>'}</td>"
-        f"<td>{html.escape(s['started'][:16].replace('T', ' '))}</td><td>{s['demos']}</td><td>{_dur(s['seconds'])}</td>"
+        f"<td>{html.escape(s['started'][:16].replace('T', ' '))}</td><td>{s['demos']}</td><td>{_reviewed(s)}</td><td>{_dur(s['seconds'])}</td>"
         f"<td>{_size(s['bytes']) if s['videos'] else '<span class=muted>no videos yet</span>'}</td></tr>"
         for s in stn.sessions(who))
-    table = (f"<table><tr><th>Session</th><th>Recorded by</th><th>Started (station's clock)</th><th>Demos</th><th>Length</th><th>Videos</th></tr>"
+    table = (f"<table><tr><th>Session</th><th>Recorded by</th><th>Started (station's clock)</th><th>Demos</th><th>Reviewed</th><th>Length</th><th>Videos</th></tr>"
              f"{rows}</table>" if rows else "<p class='muted'>No recorded sessions" + (f" by {html.escape(who)}" if who else "") + " yet.</p>")
     people = sorted(set(stn.operators().values()))
     pick = ("<p>Show: " + " · ".join(["<a href='/'>everyone</a>" if who else "<b>everyone</b>"]
@@ -198,12 +230,23 @@ def home(stn: Station, who: str | None = None) -> bytes:
                 f"{state_html(st)}<h2>{heading}</h2>{pick}{table}")
 
 
+def _reviewed(s: dict) -> str:
+    if not s["demos"]:
+        return ""
+    left = s["demos"] - s["accepted"] - s["rejected"]
+    parts = ([f"<span class='ok'>{s['accepted']} accepted</span>"] if s["accepted"] else []) + \
+            ([f"<span class='warn'>{s['rejected']} rejected</span>"] if s["rejected"] else []) + \
+            ([f"<span class='muted'>{left} to review</span>"] if left else [])
+    return ", ".join(parts)
+
+
 def _who_link(name: str) -> str:
     return f"<a href='/o/{quote(name)}/'>{html.escape(name)}</a>"
 
 
 def session_page(stn: Station, s: str, sdir: Path) -> bytes:
     eps = stn.episodes_of(sdir)
+    reviews = stn.reviews(s)
     parts = []
     for e in eps:
         info = [_dur(e["seconds"])]
@@ -223,7 +266,17 @@ def session_page(stn: Station, s: str, sdir: Path) -> bytes:
         else:
             vids = ("<div class='muted'>No video made yet: the session's end makes them"
                     f"{' (the raw camera recording is here)' if e['raw'] else ''}.</div>")
-        parts.append(f"<div class='demo'><b>{html.escape(e['name'].replace('_', ' '))}</b> · {' · '.join(info)}<div class='vids'>{vids}</div></div>")
+        r = reviews.get(e["name"]) or {}
+        v = r.get("verdict", "")
+        said = (f" by {html.escape(r.get('by', '?'))}, {html.escape(r.get('at', '')[:16])}" if v else "") + \
+               (f": “{html.escape(r.get('note', ''))}”" if r.get("note") else "")
+        form = (f"<form class='rv' method='post' action='/review/{quote(s)}/{quote(e['name'])}'>"
+                f"<span class='verdict {v or 'none'}'>{VERDICTS.get(v, v)}</span>{said} "
+                f"<input name='note' placeholder='note (what was good or wrong)' maxlength='300' value='{html.escape(r.get('note', ''), quote=True)}'>"
+                f"<input name='by' class='by' placeholder='your name' maxlength='40' required>"
+                f"<button name='verdict' value='accepted'>Accept</button><button name='verdict' value='rejected'>Reject</button></form>")
+        parts.append(f"<div class='demo' id='{html.escape(e['name'])}'><b>{html.escape(e['name'].replace('_', ' '))}</b> · {' · '.join(info)}"
+                     f"{form}<div class='vids'>{vids}</div></div>")
     n_vids = sum(len(e["videos"]) for e in eps)
     n_small = sum(1 for e in eps for v in e["videos"] if v["preview"])
     dl = (f"<p><a href='/zip/{quote(s)}.zip'>Download all {n_vids} videos of this session, full quality</a> "
@@ -232,7 +285,16 @@ def session_page(stn: Station, s: str, sdir: Path) -> bytes:
              f"<span class='muted'>({_size(sum(v['preview_bytes'] for e in eps for v in e['videos']))}, one .zip, 480 high)</span>"
              if n_small else "") + "</p>") if n_vids else ""
     return page(f"{s} · {stn.title}", f"<p><a href='/'>← {html.escape(stn.title)}</a></p><h1>{html.escape(s)}</h1>"
-                f"<div class='sub'>{len(eps)} demos</div>{dl}{''.join(parts) or '<p class=muted>No demos in this session.</p>'}")
+                f"<div class='sub'>{len(eps)} demos</div>{dl}{''.join(parts) or '<p class=muted>No demos in this session.</p>'}"
+                + REMEMBER_NAME)
+
+
+# the reviewer's name, typed once in this browser
+REMEMBER_NAME = """<script>
+const k = "teleop_reviewer", n = localStorage.getItem(k) || "";
+document.querySelectorAll("input.by").forEach(i => { i.value = n; i.addEventListener("change", () => localStorage.setItem(k, i.value)); });
+document.querySelectorAll("form.rv").forEach(f => f.addEventListener("submit", () => localStorage.setItem(k, f.querySelector("input.by").value)));
+</script>"""
 
 
 # -- the server --------------------------------------------------------------------------------------------------------
@@ -267,6 +329,10 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/o/([^/]+)/?", path)
             if m:
                 return self.send(200, home(stn, m.group(1))) if NAME.match(m.group(1)) else self.not_found()
+            m = re.fullmatch(r"/api/reviews/([^/]+)", path)
+            if m:
+                return self.send(200, json.dumps(stn.reviews(m.group(1))).encode(), "application/json") \
+                    if stn.session_dir(m.group(1)) else self.not_found()
             if path == "/api/status":
                 return self.send(200, json.dumps(stn.status()).encode(), "application/json")
             m = re.fullmatch(r"/s/([^/]+)/?", path)
@@ -284,6 +350,34 @@ class Handler(BaseHTTPRequestHandler):
             return self.not_found()
         except (BrokenPipeError, ConnectionResetError):
             return None  # the viewer closed the page or stopped a download
+
+    def do_POST(self):  # noqa: N802
+        """POST /review/<session>/<episode>: verdict (accepted | rejected), note, by (the reviewer's name). The only
+        thing this server writes: reviews/<session>.json, never the recordings."""
+        path = unquote(self.path.split("?", 1)[0])
+        m = re.fullmatch(r"/review/([^/]+)/([^/]+)", path)
+        stn = self.station
+        if not m or stn.session_dir(m.group(1)) is None or not NAME.match(m.group(2)) \
+                or not (stn.session_dir(m.group(1)) / m.group(2)).is_dir():
+            return self.not_found()
+        # from this server's own page only (a page elsewhere cannot make a browser post here)
+        origin = self.headers.get("Origin")
+        if origin and origin.split("://", 1)[-1] != (self.headers.get("Host") or ""):
+            return self.send(403, page("Refused", "<h1>Refused</h1><p>Reviews are made from this station's own page.</p>"))
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 4096:
+            return self.send(413, page("Too long", "<h1>Too long</h1>"))
+        form = {k: v[0] for k, v in parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items()}
+        verdict, by = form.get("verdict", ""), " ".join(form.get("by", "").split())
+        note = " ".join(form.get("note", "").split())[:300]
+        if verdict not in ("accepted", "rejected") or not REVIEWER.match(by):
+            return self.send(400, page("Not saved", "<h1>Not saved</h1><p>Give your name (letters first) and press Accept or Reject.</p>"
+                                       f"<p><a href='/s/{quote(m.group(1))}/'>Back</a></p>"))
+        stn.review(m.group(1), m.group(2), verdict, note, by)
+        self.send_response(303)
+        self.send_header("Location", f"/s/{quote(m.group(1))}/#{quote(m.group(2))}")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def file(self, f: Path) -> None:
         """the file, or the part asked for (Range: bytes=a-b), so a video can be watched from any point"""
@@ -326,6 +420,8 @@ class Handler(BaseHTTPRequestHandler):
         files = [p for e in sorted(sdir.glob("episode_*")) if NAME.match(e.name)
                  for p in sorted(e.glob(f"{kind}_*.mp4")) if VIDEO.match(p.name)]
         files += [p for p in (sdir / "session.json", sdir / "session_end.json") if p.is_file()]
+        rv = self.station.reviews_dir / f"{sdir.name}.json"
+        extra = [(rv, f"{sdir.name}/reviews.json")] if rv.is_file() else []
         files += [e / "meta.json" for e in sorted(sdir.glob("episode_*")) if (e / "meta.json").is_file()]
         self.send_response(200)
         self.send_header("Content-Type", "application/zip")
@@ -335,8 +431,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.command == "HEAD":
             return
         with zipfile.ZipFile(_Unseekable(self.wfile), "w", zipfile.ZIP_STORED) as z:
-            for p in files:
-                info = zipfile.ZipInfo(f"{sdir.name}/{p.relative_to(sdir)}", time.localtime(p.stat().st_mtime)[:6])
+            for p, arc in [(p, f"{sdir.name}/{p.relative_to(sdir)}") for p in files] + extra:
+                info = zipfile.ZipInfo(arc, time.localtime(p.stat().st_mtime)[:6])
                 with open(p, "rb") as src, z.open(info, "w", force_zip64=True) as dst:
                     shutil.copyfileobj(src, dst, CHUNK)
 

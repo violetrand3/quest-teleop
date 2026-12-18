@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -17,6 +18,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import station_server  # noqa: E402
 
 VIDEO = bytes(range(256)) * 40  # 10240 bytes standing for an mp4
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
 
 
 class Server(unittest.TestCase):
@@ -65,7 +71,7 @@ class Server(unittest.TestCase):
         self.assertIn("Free:</b> no session running", text)
         self.assertIn("Programs 5852178 2026-12-17", text)
         self.assertIn("href='/s/nerorec_20261217-211557/'", text)
-        self.assertIn("<td>2</td><td>4 min 49 s</td><td>20 KB</td>", text)
+        self.assertIn("<td>2</td><td><span class='muted'>2 to review</span></td><td>4 min 49 s</td><td>20 KB</td>", text)
         self.assertIn("no videos yet", text)  # the session whose videos are not made yet
 
     def test_the_page_plays_the_small_copy_and_offers_both(self):
@@ -85,6 +91,46 @@ class Server(unittest.TestCase):
         self.assertFalse([n for n in names if "/view_" in n])
         with zipfile.ZipFile(io.BytesIO(self.get("/zip/nerorec_20261217-211557.zip")[2])) as z:
             self.assertFalse([n for n in z.namelist() if "/preview_" in n])  # the full download: videos only
+
+    def post(self, path, fields, headers=None):
+        data = urllib.parse.urlencode(fields).encode()
+        req = urllib.request.Request(self.base + path, data=data, headers=headers or {}, method="POST")
+        opener = urllib.request.build_opener(NoRedirect)
+        try:
+            with opener.open(req, timeout=5) as r:
+                return r.status, dict(r.headers), r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, dict(e.headers), e.read()
+
+    def test_a_reviewer_accepts_and_rejects_demos(self):
+        self.addCleanup(lambda: (self.dir / "reviews" / "nerorec_20261217-211557.json").unlink(missing_ok=True))
+        s, e = "nerorec_20261217-211557", "episode_0001"
+        code, headers, _ = self.post(f"/review/{s}/{e}", {"verdict": "accepted", "note": "  clean grasp  ", "by": "Harshad"})
+        self.assertEqual((code, headers["Location"]), (303, f"/s/{s}/#{e}"))
+        self.post(f"/review/{s}/episode_0002", {"verdict": "rejected", "note": "dropped the tube", "by": "Harshad"})
+        self.post(f"/review/{s}/{e}", {"verdict": "rejected", "note": "on second look: hit the rack", "by": "Shamir"})  # changed
+        r = json.loads(self.get(f"/api/reviews/{s}")[2])
+        self.assertEqual((r[e]["verdict"], r[e]["by"], r[e]["note"]), ("rejected", "Shamir", "on second look: hit the rack"))
+        self.assertEqual([(h["verdict"], h["by"], h["note"]) for h in r[e]["history"]], [("accepted", "Harshad", "clean grasp")])
+        text = self.get(f"/s/{s}/")[2].decode()
+        self.assertIn("<span class='verdict rejected'>Rejected</span> by Shamir", text)
+        self.assertIn("“dropped the tube”", text)
+        self.assertIn("<span class='warn'>2 rejected</span>", self.get("/")[2].decode())
+        with zipfile.ZipFile(io.BytesIO(self.get(f"/zip/{s}.zip")[2])) as z:
+            self.assertEqual(json.loads(z.read(f"{s}/reviews.json"))[e]["verdict"], "rejected")
+        self.assertEqual(sorted(p.name for p in (self.dir / "episodes" / s / e).iterdir()),
+                         ["meta.json", "preview_rs_color.mp4", "view_rs_color.mp4"])  # the recording is untouched
+
+    def test_a_review_that_is_refused(self):
+        self.addCleanup(lambda: (self.dir / "reviews" / "nerorec_20261217-211557.json").unlink(missing_ok=True))
+        s = "nerorec_20261217-211557"
+        self.assertEqual(self.post(f"/review/{s}/episode_0001", {"verdict": "accepted", "by": ""})[0], 400)  # no name
+        self.assertEqual(self.post(f"/review/{s}/episode_0001", {"verdict": "maybe", "by": "Harshad"})[0], 400)
+        self.assertEqual(self.post(f"/review/{s}/episode_0009", {"verdict": "accepted", "by": "Harshad"})[0], 404)  # no such demo
+        self.assertEqual(self.post(f"/review/{s}/..", {"verdict": "accepted", "by": "Harshad"})[0], 404)
+        self.assertEqual(self.post(f"/review/{s}/episode_0001", {"verdict": "accepted", "by": "Harshad"},
+                                   {"Origin": "http://evil.example"})[0], 403)  # from another site's page
+        self.assertEqual(self.post(f"/review/{s}/episode_0001", {"verdict": "accepted", "by": "Harshad", "note": "x" * 5000})[0], 413)
 
     def test_who_recorded_each_session(self):
         text = self.get("/")[2].decode()

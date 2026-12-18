@@ -183,6 +183,15 @@ address of its page on the station server, where every demo's videos play and do
 The session is no longer copied to your PC at its end (it was, until 2026-12-19): set `COPY_DEMOS=1` in your settings
 to have it copied as before, or download what you need from the page.
 
+### Reviewing demos on the page
+
+Each demo on a session's page has Accept and Reject buttons, a note ("dropped the tube at the printer") and the
+reviewer's name (typed once; the browser remembers it). The session list says how many demos are accepted, rejected
+and still to review. A new verdict replaces the last one, which is kept in its history. Reviews are stored apart from
+the recordings, in `~/<installed copy>/reviews/<session>.json` on the lab PC (also in the session's .zip as
+`reviews.json`, and at `/api/reviews/<session>`); the recordings are never changed. Until operators have personal
+keys, a review carries the name typed, not a checked identity: anyone who can open the page can review.
+
 ### Who recorded what: a folder per person
 
 `record` (and `yam-record`, `nero-record`) asks "Who is recording?" before the go/no-go question; Enter takes the name
