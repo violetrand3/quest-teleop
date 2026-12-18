@@ -7,6 +7,7 @@
 #      depth_rs_depth.mkv, the same numbers exactly (FFV1, 16-bit grey, millimetres, 0 = nothing measured), and
 #      view_rs_depth.mp4 for looking at (near dark, far bright, 2 m and beyond white, black = nothing measured);
 #      rs_depth_camera.json in the session folder has the lens data that turns a pixel and its distance into a point,
+#      and preview_<camera>.mp4, a small copy of each for watching on the station server's page (episodes_previews.py),
 #   2. with COPY_DEMOS=1 in the settings only: copies the session to this PC WITHOUT the raw camera recordings (cam_*.mjpeg, about 0.7 MB/s per camera): the
 #      view files, the depth files, steps, frame times and events. The raw recordings stay on the lab host (nothing there is deleted);
 #      scripts/ops/episodes_fetch.sh <session> copies everything, raw recordings included.
@@ -66,6 +67,8 @@ if ls episode_[0-9][0-9][0-9][0-9]/cam_*.pngs > /dev/null 2>&1; then
 i = json.load(urllib.request.urlopen("http://127.0.0.1:28098/stats", timeout=3))["rs_depth"]["info"]
 json.dump(i, open("rs_depth_camera.json", "w"), indent=1)' 2> /dev/null || echo "rs_depth_camera.json (the depth picture's lens data) was not written: scripts/lab_rgbd.py on port 28098 does not answer"
 fi
+# a small copy of each video, for watching on the station server's page over a slow link (480 high, ~80 kbit/s)
+python3 ~/"$1"/scripts/episodes_previews.py . || rc=1
 exit $rc
 LAB
 echo "videos made on the lab host in $((SECONDS - t0)) s"; t1=$SECONDS

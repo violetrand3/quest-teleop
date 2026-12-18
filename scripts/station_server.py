@@ -7,8 +7,9 @@ in a browser instead of copying them with the launcher:
     /                      the station and its sessions, newest first, with who recorded each
     /o/<name>/             only the sessions <name> recorded (by_operator/<name>/: scripts/teleop asks the name)
     /s/<session>/          a session's demos: watch each camera's video, download it
-    /v/<session>/<episode>/<view_camera.mp4>   one video (seeking works)
+    /v/<session>/<episode>/<view_camera.mp4>   one video (seeking works); preview_<camera>.mp4: its small copy
     /zip/<session>.zip     every video and the demos' notes (meta.json) of a session, in one download
+    /zip/small/<session>.zip   the same with the small copies (scripts/episodes_previews.py) instead of the videos
     /api/status            the station's state as JSON (scripts/teleop stations reads it)
 
     python3 scripts/station_server.py --station nero-lab --dir ~/nero-teleop [--bind ADDRESS ...] [--port 8800]
@@ -38,7 +39,7 @@ import stations  # noqa: E402
 
 PORT = 8800
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,120}$")  # a session or episode folder: no / and no leading dot
-VIDEO = re.compile(r"^view_[A-Za-z0-9_]{1,60}\.mp4$")
+VIDEO = re.compile(r"^(view|preview)_[A-Za-z0-9_]{1,60}\.mp4$")  # preview_: the small copy (episodes_previews.py)
 CHUNK = 1 << 20
 
 
@@ -97,8 +98,12 @@ class Station:
             if not e.is_dir() or not NAME.match(e.name):
                 continue
             meta = _read_json(e / "meta.json")
-            vids = [{"file": v.name, "camera": v.stem[5:], "bytes": v.stat().st_size}
-                    for v in sorted(e.glob("view_*.mp4")) if VIDEO.match(v.name)]
+            vids = []
+            for v in sorted(e.glob("view_*.mp4")):
+                if VIDEO.match(v.name):
+                    p = v.with_name("preview_" + v.name[5:])
+                    vids.append({"file": v.name, "camera": v.stem[5:], "bytes": v.stat().st_size,
+                                 "preview": p.name if p.is_file() else "", "preview_bytes": p.stat().st_size if p.is_file() else 0})
             out.append({"name": e.name, "videos": vids, "seconds": meta.get("duration_s"), "outcome": meta.get("outcome", ""),
                         "closed_by": meta.get("closed_by", ""), "problems": meta.get("problems") or [],
                         "raw": any(e.glob("cam_*.mjpeg"))})
@@ -207,17 +212,25 @@ def session_page(stn: Station, s: str, sdir: Path) -> bytes:
         if e["problems"]:
             info.append(f"<span class='warn'>problems: {html.escape('; '.join(map(str, e['problems']))[:300])}</span>")
         if e["videos"]:
+            base = f"/v/{quote(s)}/{quote(e['name'])}/"
             vids = "".join(
-                f"<div class='vid'><video controls preload='metadata' src='/v/{quote(s)}/{quote(e['name'])}/{quote(v['file'])}'></video>"
-                f"<div>{html.escape(v['camera'])} · <a download href='/v/{quote(s)}/{quote(e['name'])}/{quote(v['file'])}'>download</a>"
-                f" <span class='muted'>({_size(v['bytes'])})</span></div></div>" for v in e["videos"])
+                f"<div class='vid'><video controls preload='metadata' src='{base}{quote(v['preview'] or v['file'])}'></video>"
+                f"<div>{html.escape(v['camera'])} · <a download href='{base}{quote(v['file'])}'>download full quality</a>"
+                f" <span class='muted'>({_size(v['bytes'])})</span>"
+                + (f" · <a download href='{base}{quote(v['preview'])}'>download small</a> <span class='muted'>({_size(v['preview_bytes'])})</span>"
+                   if v["preview"] else " · <span class='muted'>playing full quality: no small copy yet</span>")
+                + "</div></div>" for v in e["videos"])
         else:
             vids = ("<div class='muted'>No video made yet: the session's end makes them"
                     f"{' (the raw camera recording is here)' if e['raw'] else ''}.</div>")
         parts.append(f"<div class='demo'><b>{html.escape(e['name'].replace('_', ' '))}</b> · {' · '.join(info)}<div class='vids'>{vids}</div></div>")
     n_vids = sum(len(e["videos"]) for e in eps)
-    dl = (f"<p><a href='/zip/{quote(s)}.zip'>Download all {n_vids} videos of this session</a> "
-          f"<span class='muted'>({_size(sum(v['bytes'] for e in eps for v in e['videos']))}, one .zip)</span></p>") if n_vids else ""
+    n_small = sum(1 for e in eps for v in e["videos"] if v["preview"])
+    dl = (f"<p><a href='/zip/{quote(s)}.zip'>Download all {n_vids} videos of this session, full quality</a> "
+          f"<span class='muted'>({_size(sum(v['bytes'] for e in eps for v in e['videos']))}, one .zip)</span>"
+          + (f"<br><a href='/zip/small/{quote(s)}.zip'>Download all {n_small} small copies</a> "
+             f"<span class='muted'>({_size(sum(v['preview_bytes'] for e in eps for v in e['videos']))}, one .zip, 480 high)</span>"
+             if n_small else "") + "</p>") if n_vids else ""
     return page(f"{s} · {stn.title}", f"<p><a href='/'>← {html.escape(stn.title)}</a></p><h1>{html.escape(s)}</h1>"
                 f"<div class='sub'>{len(eps)} demos</div>{dl}{''.join(parts) or '<p class=muted>No demos in this session.</p>'}")
 
@@ -264,10 +277,10 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 f = stn.video(*m.groups())
                 return self.file(f) if f else self.not_found()
-            m = re.fullmatch(r"/zip/([^/]+)\.zip", path)
+            m = re.fullmatch(r"/zip/(small/)?([^/]+)\.zip", path)
             if m:
-                sdir = stn.session_dir(m.group(1))
-                return self.zip(sdir) if sdir else self.not_found()
+                sdir = stn.session_dir(m.group(2))
+                return self.zip(sdir, "preview" if m.group(1) else "view") if sdir else self.not_found()
             return self.not_found()
         except (BrokenPipeError, ConnectionResetError):
             return None  # the viewer closed the page or stopped a download
@@ -307,16 +320,16 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(b)
                 left -= len(b)
 
-    def zip(self, sdir: Path) -> None:
-        """the session's videos and notes, written as they are read (no copy on the station's disk); stored, not
-        compressed: the videos are compressed already"""
+    def zip(self, sdir: Path, kind: str = "view") -> None:
+        """the session's videos (kind: view = full quality, preview = the small copies) and notes, written as they are
+        read (no copy on the station's disk); stored, not compressed: the videos are compressed already"""
         files = [p for e in sorted(sdir.glob("episode_*")) if NAME.match(e.name)
-                 for p in sorted(e.glob("view_*.mp4")) if VIDEO.match(p.name)]
+                 for p in sorted(e.glob(f"{kind}_*.mp4")) if VIDEO.match(p.name)]
         files += [p for p in (sdir / "session.json", sdir / "session_end.json") if p.is_file()]
         files += [e / "meta.json" for e in sorted(sdir.glob("episode_*")) if (e / "meta.json").is_file()]
         self.send_response(200)
         self.send_header("Content-Type", "application/zip")
-        self.send_header("Content-Disposition", f'attachment; filename="{sdir.name}.zip"')
+        self.send_header("Content-Disposition", f'attachment; filename="{sdir.name}{"_small" if kind == "preview" else ""}.zip"')
         self.send_header("Connection", "close")
         self.end_headers()
         if self.command == "HEAD":

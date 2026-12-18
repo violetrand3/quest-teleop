@@ -32,6 +32,7 @@ class Server(unittest.TestCase):
             e.mkdir(parents=True)
             (e / "meta.json").write_text(json.dumps({"duration_s": secs, "outcome": "saved", "closed_by": "operator", "problems": []}))
             (e / "view_rs_color.mp4").write_bytes(VIDEO)
+        (s / "episode_0001" / "preview_rs_color.mp4").write_bytes(b"small" * 100)  # demo 2 has no small copy yet
         (s / "session.json").write_text(json.dumps({"created_wall": "2026-12-18T06:46:32+0530"}))
         raw = d / "episodes" / "nerorec_20261218-010000" / "episode_0001"
         raw.mkdir(parents=True)
@@ -66,6 +67,24 @@ class Server(unittest.TestCase):
         self.assertIn("href='/s/nerorec_20261217-211557/'", text)
         self.assertIn("<td>2</td><td>4 min 49 s</td><td>20 KB</td>", text)
         self.assertIn("no videos yet", text)  # the session whose videos are not made yet
+
+    def test_the_page_plays_the_small_copy_and_offers_both(self):
+        text = self.get("/s/nerorec_20261217-211557/")[2].decode()
+        self.assertIn("src='/v/nerorec_20261217-211557/episode_0001/preview_rs_color.mp4'", text)
+        self.assertIn("src='/v/nerorec_20261217-211557/episode_0002/view_rs_color.mp4'", text)  # no small copy: the video
+        self.assertIn("download small</a>", text)
+        self.assertIn("no small copy yet", text)
+        self.assertIn("Download all 1 small copies", text)
+        code, _, body = self.get("/v/nerorec_20261217-211557/episode_0001/preview_rs_color.mp4")
+        self.assertEqual((code, body), (200, b"small" * 100))
+        code, headers, body = self.get("/zip/small/nerorec_20261217-211557.zip")
+        self.assertEqual(code, 200)
+        with zipfile.ZipFile(io.BytesIO(body)) as z:
+            names = z.namelist()
+        self.assertIn("nerorec_20261217-211557/episode_0001/preview_rs_color.mp4", names)
+        self.assertFalse([n for n in names if "/view_" in n])
+        with zipfile.ZipFile(io.BytesIO(self.get("/zip/nerorec_20261217-211557.zip")[2])) as z:
+            self.assertFalse([n for n in z.namelist() if "/preview_" in n])  # the full download: videos only
 
     def test_who_recorded_each_session(self):
         text = self.get("/")[2].decode()
