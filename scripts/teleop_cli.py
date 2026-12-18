@@ -228,6 +228,120 @@ def check_robot(st: stations.Station, s: stations.Status | None, settings: dict[
     return [Check("warn", f"the {stations.ROBOTS[st.robot]} arms are not checked here yet: the session's own start checks them")]
 
 
+# -- the cameras (NERO and YAM: the same camera programs on the station's PC) ------------------------------------------
+# Each camera, and the program on the station's PC that serves it (on demand: it opens the camera only while somebody
+# watches): the RealSense from lab_rgbd.py (28098), the wrist cameras from lab_usb_cams.py (28097). A wrist camera is
+# also a device file, named by the lab PC's USB port (scripts/teleop, NERO_USB_CAMS / YAM_USB_CAMS).
+CAMERA_PORTS = {"rs_color": (28098, 28097), "rs_depth": (28098,), "left_wrist": (28097,), "right_wrist": (28097,), "zed": (28097,)}
+USB_CAMS_DEFAULT = {"nero": "left_wrist=/dev/v4l/by-id/nero-left-wrist-video-index0,2560x720,30,mjpeg,2560 "
+                            "right_wrist=/dev/v4l/by-id/nero-right-wrist-video-index0,2560x720,30,mjpeg,2560"}
+CAMERA_WORDS = {"rs_color": "the overhead camera (RealSense)", "rs_depth": "the overhead camera's depth", "left_wrist": "the left wrist camera",
+                "right_wrist": "the right wrist camera", "zed": "the ZED camera"}
+
+CAMS_PROBE = r"""
+import json, os, sys, time, urllib.request
+want = json.loads(sys.argv[1])
+look = sys.argv[2] == "look"  # "counters": a session is using the cameras; only the files and the servers' counters
+out = {}
+for cam, w in want.items():
+    r = {"device": None, "server": None, "note": "", "frames": 0}
+    if w.get("device"):
+        r["device"] = os.path.exists(w["device"])
+    for port in w["ports"]:
+        try:
+            st = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/stats", timeout=3))
+        except Exception:
+            continue
+        if cam not in st:
+            continue
+        r["server"], r["note"] = port, str(st[cam].get("note", ""))
+        if r["device"] is False or not look:
+            break
+        try:  # a few seconds of its stream: the server opens the camera for it, and lets it go after
+            t0, buf = time.time(), b""
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/stream/{cam}", timeout=6) as s:
+                while time.time() - t0 < 6 and r["frames"] < 5:
+                    c = s.read1(65536) if hasattr(s, "read1") else s.read(65536)
+                    if not c:
+                        break
+                    buf += c
+                    r["frames"] += c.count(b"\xff\xd9")
+                    buf = buf[-4:]
+        except Exception as e:
+            r["note"] = r["note"] or f"{type(e).__name__}: {e}"[:120]
+        break
+    out[cam] = r
+print(json.dumps(out))
+"""
+
+
+def camera_list(st: stations.Station, settings: dict[str, str], mode: str) -> dict[str, bool]:
+    """{camera: recorded} for this station's robot: the cameras its demos record (a missing one stops a demo) and,
+    for NERO, the wrist cameras of the headset's view"""
+    rec_key = "NERO_RECORD_CAMS" if st.robot == "nero" else "YAM_RECORD_CAMS"
+    rec = [c for c in (settings.get(rec_key) or "rs_color").replace(",", " ").split() if c in CAMERA_PORTS]
+    cams = {c: mode == "record" for c in rec}
+    if st.robot == "nero" and settings.get("NERO_CAMERAS", "1") == "1":
+        for c in ("rs_color", "left_wrist", "right_wrist"):
+            cams.setdefault(c, False)
+    return cams
+
+
+def camera_checks(found: dict, cams: dict[str, bool], where: str, busy: bool = False) -> tuple[list[Check], list[str]]:
+    """the probe's answer in plain words, and the recorded cameras that give no picture: the session records without
+    them (Shamir, 2026-12-19: record as long as one camera works); when none of the recorded ones works, nothing can
+    be recorded: that is to fix. busy: a session is using the cameras, so only their connection and their program's
+    last note are known."""
+    out, dropped = [], []
+    recorded_n = sum(cams.values())
+    for cam, recorded in cams.items():
+        r, what = found.get(cam) or {}, CAMERA_WORDS.get(cam, cam)
+        use = "recorded with every demo" if recorded else "in the headset's view"
+        bad, then = ("warn", ": this session records without it") if recorded else ("warn", "")
+        if r.get("device") is False:
+            dropped += [cam] if recorded and not busy else []
+            out.append(Check(bad, f"{what} is not connected to {where} ({use}){then if not busy else ''}",
+                             "someone at the lab checks its USB cable: each wrist camera has its own USB port on the lab PC"))
+        elif busy:
+            note = r.get("note") or ""
+            out.append(Check("warn" if note.startswith("no picture") else "ok",
+                             f"{what}: {'connected; ' if r.get('device') else ''}"
+                             + (f"its program says: {note}" if note else "not looked at (a session is using it)")))
+        elif r.get("frames", 0) >= 3:
+            out.append(Check("ok", f"{what} sends pictures ({use})"))
+        elif r.get("server") is None:
+            out.append(Check("ok" if r.get("device") else "warn",
+                             f"{what}: {'connected; ' if r.get('device') else ''}its camera program is not running yet (the session's start starts it)"))
+        else:
+            dropped += [cam] if recorded else []
+            out.append(Check(bad, f"{what} sends no picture ({use}){then}: {r.get('note') or 'nothing in 6 s'}",
+                             "someone at the lab looks at the camera and its cable"))
+    if recorded_n and len(dropped) == recorded_n:
+        out.append(Check("fix", "none of the cameras that demos record sends pictures: nothing could be recorded",
+                         "someone at the lab looks at the cameras; or practise without recording: scripts/teleop try"))
+        dropped = []
+    return out, dropped
+
+
+def check_cameras(st: stations.Station, s: stations.Status | None, settings: dict[str, str], mode: str) -> tuple[list[Check], list[str]]:
+    """(the checks, the recorded cameras this session leaves out)"""
+    if s is None or not s.online or st.robot not in ("nero", "yam") or mode == "sim":
+        return [], []
+    cams = camera_list(st, settings, mode)
+    usb = settings.get("NERO_USB_CAMS" if st.robot == "nero" else "YAM_USB_CAMS") or USB_CAMS_DEFAULT.get(st.robot, "")
+    devices = dict(x.split("=", 1) for x in usb.split() if "=" in x)
+    want = {c: {"ports": CAMERA_PORTS[c], "device": devices.get(c, "").split(",")[0]} for c in cams}
+    busy = bool(s.sessions)  # a session uses the cameras: no stream is opened, only the counters read
+    ran, out = run_on(st, ["python3", "-c", CAMS_PROBE, json.dumps(want), "counters" if busy else "look"])
+    try:
+        found = json.loads(out.strip().splitlines()[-1]) if ran else None
+    except (ValueError, IndexError):
+        found = None
+    if found is None:
+        return [Check("warn", f"the cameras were not looked at ({out if not ran else 'the answer was not understood'})")], []
+    return camera_checks(found, cams, "the lab PC", busy)
+
+
 # -- running it ----------------------------------------------------------------------------------------------------
 MARK = {"ok": "  ok  ", "warn": "  note", "fix": "  FIX "}
 
@@ -295,8 +409,13 @@ def main(argv: list[str] | None = None) -> int:
         return legacy(st, "install", [], station_env(st, find_adb()))
     adb = find_adb()
     checks += check_headset(adb)
-    if mode != "sim":  # practice in simulation does not use the real arms
-        checks += check_robot(st, s, settings_vars())
+    dropped, rec_cams = [], []
+    if mode != "sim":  # practice in simulation does not use the real arms or cameras
+        settings = settings_vars()
+        checks += check_robot(st, s, settings)
+        cam_checks, dropped = check_cameras(st, s, settings, mode)
+        checks += cam_checks
+        rec_cams = [c for c, r in camera_list(st, settings, mode).items() if r and c not in dropped]
     report(st, checks)
     blocked = [c for c in checks if c.state == "fix"]
     if mode == "check":
@@ -306,6 +425,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\nNot started: {len(blocked)} thing(s) to fix first (marked FIX above).")
         return 1
     env = station_env(st, adb)
+    if dropped and mode == "record":  # the recorder refuses a demo while a listed camera is missing: list the working ones
+        env["TELEOP_RECORD_CAMS"] = ",".join(rec_cams)
+        print(f"\nRecording {', '.join(CAMERA_WORDS.get(c, c) for c in rec_cams)} only, this session.")
     head, _ = this_checkout()
     if s is not None and (not s.installed or s.installed.split()[0] != head):
         print(f"\nInstalling this checkout's programs ({head}) on {st.name} first ...", flush=True)

@@ -10,3 +10,6 @@ if [ -n "${TELEOP_STATION_HOST:-}" ]; then
     *) echo "TELEOP_STATION_ROBOT=${TELEOP_STATION_ROBOT:-} is not nero, yam or xarm6" >&2; return 2;;
   esac
 fi
+# The cameras this session records, when the front end found some of the usual ones giving no picture (it records
+# with the others: one working camera is enough)
+if [ -n "${TELEOP_RECORD_CAMS:-}" ]; then NERO_RECORD_CAMS=$TELEOP_RECORD_CAMS; YAM_RECORD_CAMS=$TELEOP_RECORD_CAMS; fi

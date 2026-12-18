@@ -3,6 +3,7 @@ station answers; no PC, headset or arm is contacted)."""
 
 from __future__ import annotations
 
+import json
 import os
 import stat
 import sys
@@ -93,6 +94,86 @@ class NeroArms(unittest.TestCase):
     def test_an_arm_left_switched_on_and_still_is_only_a_note(self):
         got = teleop_cli.nero_arms({"arms": {"left": self.arm(phase="running"), "right": self.arm()}}, False)
         self.assertEqual(got[0].state, "warn")
+
+
+class Cameras(unittest.TestCase):
+    def test_which_cameras(self):
+        cams = teleop_cli.camera_list(NERO, {"NERO_RECORD_CAMS": "rs_color,left_wrist"}, "record")
+        self.assertEqual(cams, {"rs_color": True, "left_wrist": True, "right_wrist": False})  # right: the view only
+        self.assertEqual(set(teleop_cli.camera_list(NERO, {}, "try").values()), {False})  # try records nothing
+        self.assertEqual(teleop_cli.camera_list(NERO, {"NERO_CAMERAS": "0"}, "record"), {"rs_color": True})
+
+    def test_in_plain_words(self):
+        found = {"rs_color": {"device": None, "server": 28098, "frames": 5},
+                 "left_wrist": {"device": True, "server": 28097, "frames": 0, "note": "no picture: Error opening input"},
+                 "right_wrist": {"device": False, "server": 28097, "frames": 0}}
+        c, dropped = teleop_cli.camera_checks(found, {"rs_color": True, "left_wrist": True, "right_wrist": False}, "the lab PC")
+        self.assertEqual([x.state for x in c], ["ok", "warn", "warn"])  # one recorded camera works: record without the other
+        self.assertEqual(dropped, ["left_wrist"])
+        self.assertIn("the overhead camera (RealSense) sends pictures (recorded with every demo)", c[0].what)
+        self.assertIn("sends no picture (recorded with every demo): this session records without it: no picture", c[1].what)
+        self.assertIn("the right wrist camera is not connected to the lab PC (in the headset's view)", c[2].what)
+        c, _ = teleop_cli.camera_checks({"rs_color": {"device": None, "server": None}}, {"rs_color": True}, "the lab PC")
+        self.assertEqual((c[0].state, "not running yet" in c[0].what), ("warn", True))  # not known to be broken: kept
+
+    def test_no_recorded_camera_works_nothing_can_be_recorded(self):
+        found = {"rs_color": {"server": 28098, "frames": 0, "note": "no picture"}, "left_wrist": {"device": False}}
+        c, dropped = teleop_cli.camera_checks(found, {"rs_color": True, "left_wrist": True}, "the lab PC")
+        self.assertEqual([x.state for x in c][-1], "fix")
+        self.assertIn("nothing could be recorded", c[-1].what)
+        self.assertEqual(dropped, [])
+
+    def test_while_a_session_runs_only_what_is_known(self):
+        found = {"rs_color": {"server": 28098, "note": "running"}, "right_wrist": {"device": True, "server": 28097, "note": "no picture: gone"}}
+        c, dropped = teleop_cli.camera_checks(found, {"rs_color": True, "right_wrist": False}, "the lab PC", busy=True)
+        self.assertEqual([x.state for x in c], ["ok", "warn"])
+        self.assertIn("its program says: running", c[0].what)
+        self.assertEqual(dropped, [])
+
+    def test_record_goes_on_with_the_working_cameras(self):
+        st = stations.Status(True, installed=teleop_cli.this_checkout()[0] + " 2026")
+        found = {"rs_color": {"server": 28098, "frames": 5}, "left_wrist": {"device": False}}
+        with mock.patch.object(stations, "load", return_value=[NERO]), mock.patch.object(stations, "check", return_value=st), \
+             mock.patch.object(teleop_cli, "check_headset", return_value=[]), mock.patch.object(teleop_cli, "check_robot", return_value=[]), \
+             mock.patch.object(teleop_cli, "settings_vars", return_value={"NERO_RECORD_CAMS": "rs_color,left_wrist", "NERO_CAMERAS": "0"}), \
+             mock.patch.object(teleop_cli, "run_on", return_value=(True, json.dumps(found))), \
+             mock.patch.object(teleop_cli, "legacy", return_value=0) as leg, mock.patch("builtins.print"):
+            self.assertEqual(teleop_cli.main(["record", "nero-lab"]), 0)
+        self.assertEqual(leg.call_args[0][1], "record")
+        self.assertEqual(leg.call_args[0][3]["TELEOP_RECORD_CAMS"], "rs_color")
+
+    def test_the_probe_against_a_camera_server(self):
+        import json, subprocess, threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        class Cam(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):  # noqa: N802
+                if self.path == "/stats":
+                    body = json.dumps({"rs_color": {"note": "idle"}, "left_wrist": {"note": "no picture: gone"}}).encode()
+                    self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+                elif self.path == "/stream/rs_color":
+                    self.send_response(200); self.end_headers()
+                    for _ in range(6):
+                        self.wfile.write(b"--f\r\n\xff\xd8picture\xff\xd9\r\n"); self.wfile.flush()
+                else:  # left_wrist: the stream opens and stays empty
+                    self.send_response(200); self.end_headers()
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), Cam)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        port = srv.server_address[1]
+        want = {"rs_color": {"ports": [port], "device": ""}, "left_wrist": {"ports": [port], "device": "/nonexistent/cam"},
+                "right_wrist": {"ports": [port + 1 if port < 65535 else 1], "device": ""}}
+        try:
+            r = subprocess.run([sys.executable, "-c", teleop_cli.CAMS_PROBE, json.dumps(want), "look"], capture_output=True, text=True, timeout=30)
+        finally:
+            srv.shutdown()
+        out = json.loads(r.stdout)
+        self.assertGreaterEqual(out["rs_color"]["frames"], 3)
+        self.assertEqual((out["left_wrist"]["device"], out["left_wrist"]["frames"]), (False, 0))  # not connected: not opened
+        self.assertIsNone(out["right_wrist"]["server"])  # no program serves it
 
 
 class Commands(unittest.TestCase):
