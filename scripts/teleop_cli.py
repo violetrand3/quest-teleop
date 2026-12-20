@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import dataclasses
 import glob
+import argparse
 import json
 import os
 import shutil
@@ -578,6 +579,53 @@ def settings_vars(station: str = "") -> dict[str, str]:
     return v
 
 
+EXPORT_VENV = ".venv-lerobot"  # on the station's PC, in its installed copy: LeRobot and a CPU-only torch (about 1.5 GB)
+EXPORT_SETUP = ("command -v uv >/dev/null && {{ uv venv -q -p 3.12 {v} && VIRTUAL_ENV={v} uv pip install -q --index-strategy "
+                "unsafe-best-match --extra-index-url https://download.pytorch.org/whl/cpu torch torchvision 'lerobot[dataset]'; }} "
+                "|| {{ python3 -m venv {v} && {v}/bin/pip install -q --extra-index-url https://download.pytorch.org/whl/cpu "
+                "torch torchvision 'lerobot[dataset]'; }}")
+
+
+def export(argv: list[str]) -> int:
+    """scripts/teleop export <station> <session> ... --task "what the demos do" [--all] [--setup]: the session's accepted
+    demos as a LeRobot dataset, made on the station's PC (scripts/episodes_lerobot.py) in its exports/ folder"""
+    ap = argparse.ArgumentParser(prog="scripts/teleop export", description=export.__doc__)
+    ap.add_argument("station")
+    ap.add_argument("sessions", nargs="*")
+    ap.add_argument("--task", default="", help="what the demos do, in words (LeRobot's task)")
+    ap.add_argument("--all", action="store_true", help="every saved demo, not only those accepted on the demos page")
+    ap.add_argument("--cams", default="", help="cameras, with commas (default: those every chosen demo recorded)")
+    ap.add_argument("--setup", action="store_true", help=f"first make LeRobot's environment on the station's PC ({EXPORT_VENV}, about 1.5 GB)")
+    a = ap.parse_args(argv)
+    st = {s.name: s for s in stations.load()}.get(a.station)
+    if st is None or st.problem:
+        print(f"Station '{a.station}': {st.problem if st else 'there is none'} (scripts/teleop stations).", file=sys.stderr)
+        return 2
+    if not a.setup and (not a.sessions or not a.task):
+        print('usage: scripts/teleop export <station> <session> ... --task "what the demos do" [--all]', file=sys.stderr)
+        return 2
+    if st.robot not in ("nero", "yam"):
+        print(f"{st.name}: the export is for the two-arm robots (NERO, YAM); {stations.ROBOTS[st.robot]} records differently.", file=sys.stderr)
+        return 2
+    d = st.dir.rstrip("/")  # under the home folder (or absolute): the script starts there
+    venv = f"{d}/{EXPORT_VENV}"
+    q = stations._q
+    steps = ["cd ~"]
+    if a.setup:
+        steps.append(f"test -x {venv}/bin/python || {{ echo 'Making LeRobot\'s environment ({EXPORT_VENV}, about 1.5 GB) ...'; "
+                     f"( cd {d} && {EXPORT_SETUP.format(v=EXPORT_VENV)} ); }}")
+    if a.sessions:
+        steps.append(f"test -x {venv}/bin/python || {{ echo 'LeRobot is not set up on this PC yet: run it once with --setup'; exit 3; }}")
+        out = f"{d}/exports/{a.sessions[0]}{'_and_more' if len(a.sessions) > 1 else ''}_lerobot"
+        cmd = [f"{venv}/bin/python", f"{d}/scripts/episodes_lerobot.py", *[f"{d}/episodes/{x}" for x in a.sessions],
+               "--out", out, "--task", a.task, "--robot-type", f"{st.robot}_bimanual"] + (["--all"] if a.all else []) + \
+              (["--cams", a.cams] if a.cams else [])
+        steps.append(f"mkdir -p {d}/exports && nice -n 19 " + " ".join(q(x) for x in cmd) + " 2>&1 | grep --line-buffered -v 'Svt\\[\\|Warning\\|warn('")
+    script = " && ".join(steps)
+    argv2 = ["bash", "-c", script] if stations.is_local(st.host) else stations.SSH + [st.host, script]
+    return subprocess.call(argv2, stdin=subprocess.DEVNULL)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help", "help"):
@@ -585,6 +633,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args[0] == "stations":
         return stations.main(["list"])
+    if args[0] == "export":
+        return export(args[1:])
     if args[0] == "settings":
         rest = args[1:]
         mv = "--move-mine" in rest

@@ -183,6 +183,20 @@ address of its page on the station server, where every demo's videos play and do
 The session is no longer copied to your PC at its end (it was, until 2026-12-19): set `COPY_DEMOS=1` in your settings
 to have it copied as before, or download what you need from the page.
 
+### Demos as a LeRobot dataset
+
+`scripts/teleop export nero-lab <session> --task "hand the tube from one gripper to the other"` turns a session's
+**accepted** demos (see Reviewing demos below; `--all` for every saved demo) into a
+[LeRobot](https://huggingface.co/docs/lerobot) dataset, the format robot-learning code loads directly. It is made on
+the station's PC, in `~/nero-teleop/exports/<session>_lerobot/`; the recordings are not changed.
+
+- Each row is one picture of the first camera (15 a second for the overhead D415), with both arms' measured joints and
+  gripper at that moment (`observation.state`, 16 numbers: left joints 1-7, left gripper, right joints 1-7, right
+  gripper) and what the teleoperation commanded (`action`, the same 16), and the `--task` words.
+- It uses LeRobot's own code, in its own environment on the station's PC (about 1.5 GB). Make it once with
+  `scripts/teleop export nero-lab --setup`.
+- For the two-arm robots (NERO, YAM); `SOURCE.json` in the dataset lists the demos it came from.
+
 ### Reviewing demos on the page
 
 Each demo on a session's page has Accept and Reject buttons, a note ("dropped the tube at the printer") and the
