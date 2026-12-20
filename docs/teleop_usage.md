@@ -183,6 +183,14 @@ address of its page on the station server, where every demo's videos play and do
 The session is no longer copied to your PC at its end (it was, until 2026-12-19): set `COPY_DEMOS=1` in your settings
 to have it copied as before, or download what you need from the page.
 
+### The strip on the PC's screen (operator at the arms)
+
+An operator standing at the arms often works with the naked eye, the headset hung around the neck. With
+`NERO_PC_STRIP=on` (in `config/my_settings.conf`), a session also shows the headset's status strip big and full screen
+on the PC's own screen: each arm's state and what to do, the demo being recorded, the headset's battery and warnings.
+It only reads the session's own files and shows them (`scripts/pc_strip.py`, on `http://127.0.0.1:8795/`); it commands
+nothing. The window stays open between sessions. `NERO_PC_STRIP_SIZE` sets its text size (50 to 200 %).
+
 ### Demos as a LeRobot dataset
 
 `scripts/teleop export nero-lab <session> --task "hand the tube from one gripper to the other"` turns a session's
