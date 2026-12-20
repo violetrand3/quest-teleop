@@ -29,7 +29,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Mapping, Sequence
 
-from teleop_input import ACTIVE, ARMED, Engagement, InputView
+from teleop_input import ACTIVE, ARMED, WAIT_RELEASE, Engagement, InputView
 from teleop_rotation import mat_vec, q_conj, q_from_rotvec, q_mul, q_norm, q_to_rotvec
 from yam_control import BimanualControl, Request
 from yam_input import GRIP_HOLD_MIN, GRIP_PRESSED_MIN, GRIP_RELEASED_MAX
@@ -47,6 +47,20 @@ def world_from_local(operator_yaw_deg: float) -> tuple:
     ry_t = ((c, 0.0, -s), (0.0, 1.0, 0.0), (s, 0.0, c))
     return tuple(tuple(sum(R_WORLD_FROM_LOCAL[i][k] * ry_t[k][j] for k in range(3)) for j in range(3)) for i in range(3))
 
+
+
+def what_to_do(hand: str, blocked: str) -> str:
+    """an arm that is not following its hand: why, in plain words, from its input logic's reason (teleop_input.py)"""
+    b = blocked or ""
+    if b.startswith(("input_unavailable", "pose_missing", "grip_missing")):
+        return f"the headset does not see the {hand} controller: hold it in view (press a button to wake it)"
+    if b in ("source_stale", "input_stale", "source_down", "no_input", "transport_disconnected"):
+        return "no fresh input from the headset: is it on your head, with the teleop page in front?"
+    if b.startswith("grip held"):
+        return "release the side grip, then hold it to move this arm"
+    if b.startswith("released"):
+        return "hold the side grip to move this arm"
+    return ""
 
 class HandMap:
     def __init__(self, scale: float, R: Sequence[Sequence[float]]):
@@ -165,8 +179,10 @@ class YamTeleop:
             extra = []
             if self.eng[h].state == "FAULT_LATCHED":
                 extra = [f"latched ({self.eng[h].blocked.replace('acknowledgement required: ', '')}): after checking the headset's view, press Enter or hold X+Y (left controller) {ACK_HOLD_S:g} s"]
+            elif self.eng[h].state in (WAIT_RELEASE, ARMED) and self.stalled[h] is None:
+                extra = [what_to_do(h, self.eng[h].blocked)]
             clutch = "STALLED" if self.stalled[h] is not None else self.eng[h].state
-            out[h] = HandReport(clutch, r.state, grip_state[h], notes[h] + r.notes + extra)
+            out[h] = HandReport(clutch, r.state, grip_state[h], notes[h] + r.notes + [x for x in extra if x])
         return out
 
     def acknowledge(self) -> list[str]:

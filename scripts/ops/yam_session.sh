@@ -202,6 +202,12 @@ fi
 python3 -u "$P/scripts/controller_wait.py" "$D/yam_src_$N.jsonl" --need 2 --serial "$S" $([ "$WEB" = 1 ] && echo --web) || { msg "No controller. Ending."; finish; exit 3; }
 sleep 4; ssh "${SSHO[@]}" "$H" "kill -USR1 \$(cat ~/$L/yam_pid_$N)"   # the app's start-up reference notices, once (as on the xArm)
 msg "READY ($KIND). Cameras: http://127.0.0.1:${RELAY_LOCAL_PORT:-18091}/   3D view of what the arms are commanded to do: http://127.0.0.1:$VIEW_PORT/"
+if [ -z "$CONF" ]; then  # simulation: the arms move only in that 3D view, so it opens by itself and is said plainly
+  msg ""
+  msg "  >>> SIMULATION: the arms move only in the 3D view:  http://127.0.0.1:$VIEW_PORT/  (opening it in your browser) <<<"
+  msg ""
+  command -v xdg-open > /dev/null && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && ( setsid xdg-open "http://127.0.0.1:$VIEW_PORT/" > /dev/null 2>&1 < /dev/null & )
+fi
 msg "Each hand: hold the side grip (middle finger) to move its arm, release to stop; while the grip is held, the index trigger closes its gripper (as on the xArm)."
 msg "Left controller -> left arm, right controller -> right arm (switch the left controller on too). Ctrl-C ends; Enter acknowledges a latched problem."
 [ "$REC" = 1 ] && msg "Demos: right thumb A starts one and, pressed again, saves it; B discards the one in progress."
