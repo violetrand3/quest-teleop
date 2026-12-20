@@ -40,6 +40,7 @@ class Reach:
 
     start: Mapping[str, Sequence[float]]
     middle_y: float = 0.0  # the bench's middle between the arms: "toward the middle" offsets point there
+    operator_yaw: float = 0.0  # deg: the operator's forward turned from the arms' +x (yam_live --operator-yaw)
     targets: list = field(default_factory=list)
     t0: float | None = None
     done_s: float | None = None
@@ -91,6 +92,18 @@ class Reach:
             if self.current is None:
                 self.done_s = t.reached_s
 
+    def directions(self, tool: Mapping[str, Sequence[float]]) -> str:
+        """where the current ball is from the gripper tip, in the operator's words (world +x is the operator's forward,
+        +y their left, +z up, for an operator facing the arms: OPERATOR_YAW 0), largest first: "up 8 cm, left 3 cm" """
+        t = self.current
+        if t is None or t.arm not in tool:
+            return ""
+        d = [b - a for a, b in zip(tool[t.arm], t.p)]
+        c, s = math.cos(math.radians(self.operator_yaw)), math.sin(math.radians(self.operator_yaw))
+        fwd, left = c * d[0] + s * d[1], -s * d[0] + c * d[1]  # the world turned back by the operator's yaw
+        parts = [(abs(fwd), "forward" if fwd > 0 else "back"), (abs(left), "left" if left > 0 else "right"), (abs(d[2]), "up" if d[2] > 0 else "down")]
+        return ", ".join(f"{w} {v * 100:.0f} cm" for v, w in sorted(parts, reverse=True) if v >= 0.015)
+
     def distance(self, tool: Mapping[str, Sequence[float]]) -> float | None:
         t = self.current
         return None if t is None or t.arm not in tool else math.dist(tool[t.arm], t.p)
@@ -105,7 +118,8 @@ class Reach:
         t = self.current
         el = 0.0 if self.t0 is None else now_s - self.t0
         d = self.distance(tool)
-        where = "" if d is None else f", {d * 100:.0f} cm away" + (" - hold it there" if d <= TOL else "")
+        go = self.directions(tool)
+        where = "" if d is None else (" - HOLD IT THERE" if d <= TOL else f", {d * 100:.0f} cm away: move it {go}" if go else f", {d * 100:.0f} cm away")
         return f"reach target {n - sum(x.reached_s is None for x in self.targets) + 1}/{n} with the {t.arm} arm{where} | {el:.0f} s"
 
     @property
@@ -131,9 +145,9 @@ class Reach:
                 f"time(s): {'PASS' if r['passed'] else f'not passed (over {LIMIT:.0f} s)'}.")
 
 
-def make(name: str, start: Mapping[str, Sequence[float]], middle_y: float = 0.0) -> Reach:
+def make(name: str, start: Mapping[str, Sequence[float]], middle_y: float = 0.0, operator_yaw: float = 0.0) -> Reach:
     if name == "reach":
-        return Reach(start, middle_y)
+        return Reach(start, middle_y, operator_yaw)
     raise ValueError(f"no exercise '{name}' (there are: {', '.join(EXERCISES)})")
 
 

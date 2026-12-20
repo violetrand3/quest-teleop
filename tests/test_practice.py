@@ -95,6 +95,17 @@ class Reach(unittest.TestCase):
         self.assertIn("target 1/8 with the left arm", s)
         self.assertIn("cm away", s)
 
+    def test_directions_in_the_operators_words(self):
+        ex = practice.make("reach", START)
+        g = ex.current  # the left arm's first ball: 10 cm straight up
+        self.assertEqual(ex.directions(START), "up 10 cm")
+        tool = {"left": (g.p[0] - 0.05, g.p[1] + 0.03, g.p[2]), "right": START["right"]}
+        self.assertEqual(ex.directions(tool), "forward 5 cm, right 3 cm")
+        ex.update(0.0, START)
+        self.assertIn("move it up 10 cm", ex.status(1.0, START))
+        turned = practice.make("reach", START, operator_yaw=90.0)  # facing +y: world +y is forward
+        self.assertEqual(turned.directions({"left": (g.p[0], g.p[1] - 0.04, g.p[2])}), "forward 4 cm")
+
     def test_result_is_saved(self):
         ex = practice.make("reach", START)
         with tempfile.TemporaryDirectory() as d:

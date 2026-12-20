@@ -271,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"PRACTICE: no exercise without the 3D view of this robot's simulation (NERO only for now)", flush=True)
         else:
             start_tool = {n: tuple(pair.fk(n, control.q[n][:control.N])[0]) for n in pair.names}
-            ex = practice.make(a.exercise, start_tool, sum(p[1] for p in start_tool.values()) / len(start_tool))
+            ex = practice.make(a.exercise, start_tool, sum(p[1] for p in start_tool.values()) / len(start_tool), a.operator_yaw)
             print(f"PRACTICE {a.exercise}: touch each ball in the 3D view with that arm's gripper tip and hold it there "
                   f"{practice.HOLD:g} s; blue = left arm, orange = right arm. Pass: all {len(ex.targets)} within {practice.LIMIT:.0f} s.", flush=True)
     log = a.log.open("x", encoding="utf-8") if a.log else None
@@ -503,12 +503,12 @@ def main(argv: list[str] | None = None) -> int:
             if r is not None and phase[0] == "teleop":
                 hands = " | ".join(f"{h}: {x.clutch} {x.arm} grip={x.gripper}" + (f" [{'; '.join(x.notes)[:220]}]" if x.notes else "") for h, x in r.items())
                 ep = "" if episodes is None else f" | ep={episodes.status()}"
-                if ex is not None and view is not None:
-                    ep += f" | practice: {ex.status(time.monotonic_ns() / 1e9, view.tool)}"
+                # practice first: the headset shows the start of this line, and the exercise is what to look at
+                pr = f"PRACTICE {ex.status(time.monotonic_ns() / 1e9, view.tool)} | " if ex is not None and view is not None else ""
                 # the routes before the hands: the headset shows the first 600 characters of this line
                 st = "" if desk is None else desk.status(time.monotonic_ns())
                 rt = f"routes: {st} | " if st else ""
-                print(f"{t:7.1f}s {banner} | input={'CONNECTED' if last['connected'] else 'DISCONNECTED'} | {rt}{hands}{ep}", flush=True)
+                print(f"{t:7.1f}s {banner} | input={'CONNECTED' if last['connected'] else 'DISCONNECTED'} | {pr}{rt}{hands}{ep}", flush=True)
         if phase[0] in ("ending", "returning"):
             if ret_t0 is None:
                 ret_t0 = t
