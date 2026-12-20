@@ -120,11 +120,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--route-tool-speed", type=float, default=0.10, help="m/s: the tool's top speed during a route move")
     ap.add_argument("--go", metavar="ARM:WHERE", help="no headset: ARM (left/right) goes along its saved route to the spot WHERE "
                     "(from home), or WHERE=home back from a spot; then the program ends, both arms holding where they are (needs --routes-dir)")
+    ap.add_argument("--exercise", help="simulation only: a practice exercise with a goal in the 3D view and a score (practice.py: reach)")
+    ap.add_argument("--exercise-out", type=Path, help="with --exercise: its result here (JSON)")
     ap.add_argument("--log", type=Path, help="every control step (JSON lines)")
     ap.add_argument("--link-log", type=Path, help="the receiver's packet log")
     a = ap.parse_args(argv)
     real = a.arms == "real"
     nero = a.robot == "nero"
+    if a.exercise and (real or a.go):
+        ap.error("--exercise is for the simulation only (--arms sim), not with --go")
     arms_setup, speeds, limits_for = ARMS, SPEEDS, limits_at  # the YAM's, or the NERO's below
     if nero:
         if a.cell is None:
@@ -259,6 +263,17 @@ def main(argv: list[str] | None = None) -> int:
         view = SimView(pair, a.view_port)
     except Exception as e:  # the view is a convenience; the arms do not depend on it
         print(f"no browser view: {e}", flush=True)
+    ex = None
+    if a.exercise:
+        import practice
+
+        if view is None or not hasattr(view, "show_goal"):
+            print(f"PRACTICE: no exercise without the 3D view of this robot's simulation (NERO only for now)", flush=True)
+        else:
+            start_tool = {n: tuple(pair.fk(n, control.q[n][:control.N])[0]) for n in pair.names}
+            ex = practice.make(a.exercise, start_tool, sum(p[1] for p in start_tool.values()) / len(start_tool))
+            print(f"PRACTICE {a.exercise}: touch each ball in the 3D view with that arm's gripper tip and hold it there "
+                  f"{practice.HOLD:g} s; blue = left arm, orange = right arm. Pass: all {len(ex.targets)} within {practice.LIMIT:.0f} s.", flush=True)
     log = a.log.open("x", encoding="utf-8") if a.log else None
     episodes = None
     if a.record_dir:
@@ -416,10 +431,23 @@ def main(argv: list[str] | None = None) -> int:
                 closing.wait(delay)
 
     def viewer() -> None:
+        said = False
         while view is not None and not closing.wait(1 / 15):
             try:
                 view.show({n: list(q) for n, q in control.q.items()},
                           {n: (lm.target if control.engaged[n] else None) for n, lm in control.limiter.items()})
+                if ex is not None:  # the practice exercise looks at the tool points as shown
+                    r = last["reports"]
+                    ex.update(time.monotonic_ns() / 1e9, view.tool, {h: x.arm == "held" for h, x in r.items()} if r else None,
+                              active=bool(r) and any(x.clutch == "ACTIVE" for x in r.values()))
+                    g = ex.current
+                    d = ex.distance(view.tool)
+                    view.show_goal(None if g is None else g.p, "" if g is None else g.arm, practice.TOL, d is not None and d <= practice.TOL)
+                    if ex.done_s is not None and not said:
+                        said = True
+                        print(ex.summary(), flush=True)
+                        if a.exercise_out:
+                            practice.save(ex, a.exercise_out)
             except Exception:
                 traceback.print_exc()
                 return
@@ -475,6 +503,8 @@ def main(argv: list[str] | None = None) -> int:
             if r is not None and phase[0] == "teleop":
                 hands = " | ".join(f"{h}: {x.clutch} {x.arm} grip={x.gripper}" + (f" [{'; '.join(x.notes)[:220]}]" if x.notes else "") for h, x in r.items())
                 ep = "" if episodes is None else f" | ep={episodes.status()}"
+                if ex is not None and view is not None:
+                    ep += f" | practice: {ex.status(time.monotonic_ns() / 1e9, view.tool)}"
                 # the routes before the hands: the headset shows the first 600 characters of this line
                 st = "" if desk is None else desk.status(time.monotonic_ns())
                 rt = f"routes: {st} | " if st else ""
@@ -553,6 +583,10 @@ def main(argv: list[str] | None = None) -> int:
     for th in threads:
         th.join(timeout=2.0)
     server.stop()
+    if ex is not None and ex.done_s is None:  # ended before the last target: what was reached
+        print(ex.summary(), flush=True)
+        if a.exercise_out:
+            practice.save(ex, a.exercise_out)
     if view is not None:
         view.close()
     pair.close()

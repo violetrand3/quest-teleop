@@ -183,6 +183,18 @@ address of its page on the station server, where every demo's videos play and do
 The session is no longer copied to your PC at its end (it was, until 2026-12-19): set `COPY_DEMOS=1` in your settings
 to have it copied as before, or download what you need from the page.
 
+### Practice in the simulation (training level 0)
+
+`scripts/teleop practice nero-lab reach` starts a simulation (no arm moves) with an exercise: a ball appears in the
+3D view (it opens by itself), blue for the left arm, orange for the right; bring that arm's gripper tip into it and
+hold it there half a second, then the next one appears. Four balls per arm, around where each arm starts.
+
+- The clock starts the first time a hand holds its arm (not while the headset is put on).
+- The score: the time for each ball and in all, how often a safety rule held an arm (the edge of its working area,
+  keeping clear of the table or the other arm), and a pass when all 8 are reached within 3 minutes. It shows in the
+  status line while practising and at the end; it is kept on the station's PC in `logs/practice_<session>.json`.
+- `scripts/practice.py` holds the exercises; more can be added there.
+
 ### The strip on the PC's screen (operator at the arms)
 
 An operator standing at the arms often works with the naked eye, the headset hung around the neck. With

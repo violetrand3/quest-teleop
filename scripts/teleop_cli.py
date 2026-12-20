@@ -40,7 +40,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # What each mode is in the station's own commands (scripts/teleop), robot by robot. None: not there for that robot.
 # (from each robot's profile, config/robots/<robot>.conf)
 LEGACY = {name: r.commands for name, r in stations.PROFILES.items()}
-MODES = ("check", "sim", "try", "record", "install")
+MODES = ("check", "sim", "practice", "try", "record", "install")
 
 
 @dataclasses.dataclass
@@ -644,6 +644,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"usage: scripts/teleop {{{'|'.join(MODES)}}} <station>   (scripts/teleop stations lists them)", file=sys.stderr)
         return 2
     mode, name, rest = args[0], args[1], args[2:]
+    exercise = ""
+    if mode == "practice":  # a simulation with an exercise and a score (scripts/practice.py): no arm moves
+        import practice
+
+        exercise = rest[0] if rest else ""
+        if exercise not in practice.EXERCISES:
+            print(f"usage: scripts/teleop practice <station> <exercise>; the exercises: {', '.join(practice.EXERCISES)}", file=sys.stderr)
+            return 2
+        mode, rest = "sim", rest[1:]
     found = {s.name: s for s in stations.load()}
     st = found.get(name)
     if st is None:
@@ -688,6 +697,9 @@ def main(argv: list[str] | None = None) -> int:
         if rc != 0:
             print("Not started: the install did not finish (above).")
             return rc
+    if exercise:
+        env["TELEOP_PRACTICE"] = exercise
+        print(f"\nPractice: {exercise}, in the simulation (no arm moves). The goal and your score show in the 3D view's session.", flush=True)
     print(f"\nStarting: {LEGACY[st.robot][mode]} on {st.name}\n", flush=True)
     return legacy(st, mode, rest, env)
 

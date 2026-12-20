@@ -791,7 +791,10 @@ class DryRunIsolationTests(unittest.TestCase):
         for f in sorted((ROOT / "scripts").glob("teleop_*.py")):
             src = f.read_text()
             code = "\n".join(ln for ln in src.splitlines() if ln.lstrip().startswith(("import ", "from ")))
-            for bad in ("xarm", "dynamixel", "serial", "urllib", "requests", "http", "aiohttp", "rclpy", "rospy"):
+            # teleop_cli.py is the station front end, not an input source: it reads stations over the network (its
+            # snippets run on the station's PC use urllib), so only the hardware clients are forbidden there
+            net = ("urllib", "requests", "http", "aiohttp") if f.name != "teleop_cli.py" else ()
+            for bad in ("xarm", "dynamixel", "serial", "rclpy", "rospy") + net:
                 self.assertNotIn(bad, code, f"{f.name} imports {bad}")
             self.assertNotIn("XArmAPI(", src, f.name)
         dry = (ROOT / "scripts" / "teleop_dryrun.py").read_text()

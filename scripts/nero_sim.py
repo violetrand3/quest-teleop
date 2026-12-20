@@ -331,6 +331,19 @@ class SimView:
             sc.add_box(f"/boxes/{n}", dimensions=(x1 - x0, y1 - y0, z1 - z0), position=((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2),
                        color=(80, 160, 255) if n == "left" else (255, 160, 80), opacity=0.08)  # fmt: skip
         self.targets = {n: sc.add_frame(f"/targets/{n}", axes_length=0.05, axes_radius=0.003) for n in pair.names}
+        # practice (practice.py): each arm's tool point as shown, and the exercise's goal, a ball the tool must touch
+        self.tcp = {n: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, pair.site[n]) for n in pair.names}
+        self.tool: dict = {}
+        self.goal = None
+
+    def show_goal(self, p, arm: str, radius: float, touching: bool = False) -> None:
+        """the practice goal: a ball at p (None hides it), blue for the left arm, orange for the right, green when touched"""
+        if self.goal is None:
+            self.goal = self.server.scene.add_icosphere("/practice/goal", radius=radius, color=(60, 200, 90), opacity=0.55, visible=False)
+        self.goal.visible = p is not None
+        if p is not None:
+            self.goal.position = tuple(p)
+            self.goal.color = (60, 200, 90) if touching else ((80, 160, 255) if arm == "left" else (255, 160, 80))
 
     def show(self, q_by_name: Mapping[str, Sequence[float]], targets: Mapping[str, Sequence | None]) -> None:
         m, d, p = self.pair.model, self.vd, self.pair
@@ -339,6 +352,7 @@ class SimView:
             g = q[N_ARM] if len(q) > N_ARM else 0.0
             d.qpos[p.fadr[n]] = p.slide[0] + g * (p.slide[1] - p.slide[0])
         mujoco.mj_kinematics(m, d)
+        self.tool = {n: tuple(float(v) for v in d.site_xpos[i]) for n, i in self.tcp.items()}
         with self.server.atomic():
             for g, h in self.handles.items():
                 h.position = d.geom_xpos[g].copy()
