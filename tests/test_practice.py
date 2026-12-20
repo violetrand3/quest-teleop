@@ -106,6 +106,19 @@ class Reach(unittest.TestCase):
         turned = practice.make("reach", START, operator_yaw=90.0)  # facing +y: world +y is forward
         self.assertEqual(turned.directions({"left": (g.p[0], g.p[1] - 0.04, g.p[2])}), "forward 4 cm")
 
+    def test_the_ball_in_hand_space_maps_onto_the_target(self):
+        import yam_teleop
+        ex = practice.make("reach", START)
+        R, scale = yam_teleop.world_from_local(0.0), 0.667
+        hand0, tool0 = (0.1, -0.2, -0.3), START["left"]
+        hg = ex.hand_goal(R, scale, hand0, tool0)
+        m = yam_teleop.HandMap(scale, R)
+        m.anchor(hand0, (0, 0, 0, 1), (tool0, (0, 0, 0, 1)))
+        p, _ = m.target(hg, (0, 0, 0, 1))  # the controller at the ball puts the tool on the target
+        for a, b in zip(p, ex.current.p):
+            self.assertAlmostEqual(a, b, places=9)
+        self.assertIsNone(ex.hand_goal(R, scale, None, tool0))
+
     def test_result_is_saved(self):
         ex = practice.make("reach", START)
         with tempfile.TemporaryDirectory() as d:

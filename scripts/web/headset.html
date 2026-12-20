@@ -504,7 +504,7 @@ function connect() {
   replaced = false;
   ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws?v=2&p=" + sid);
   ws.onopen = () => { linkUp = true; statusDirty = true; $("link").textContent = "connected to the PC"; };
-  ws.onmessage = (e) => { try { statusText = JSON.parse(e.data).status || ""; statusDirty = true; feel(statusText); } catch (x) {} };
+  ws.onmessage = (e) => { try { statusText = takeBall(JSON.parse(e.data).status || ""); statusDirty = true; feel(statusText); } catch (x) {} };
   ws.onclose = (e) => {
     linkUp = false; statusDirty = true;
     if (e.code === 4001) {   // do not take it back by itself: the two tabs would pull it from each other for ever
@@ -517,6 +517,49 @@ function connect() {
 function send(text) {   // never a backlog: a record that cannot go now is dropped (the sender sees the gap and says so)
   if (ws && ws.readyState === 1 && ws.bufferedAmount < 65536) { ws.send(text); return true; }
   return false;
+}
+
+// ---- practice (scripts/practice.py): the ball the controller must reach, where the PC says, in this page's space --------
+// The status line carries "ball=<arm>,x,y,z,<inside 0|1>,<radius>" (the headset's LOCAL frame, as the poses this page
+// sends): drawn as a round ball facing the eye, blue for the left arm, orange for the right, green with the hand inside.
+let ball = null;
+function takeBall(text) {
+  const m = text.match(/ ?\| ?ball=(left|right),(-?[\d.]+),(-?[\d.]+),(-?[\d.]+),([01]),([\d.]+)/);
+  ball = m ? { arm: m[1], p: [+m[2], +m[3], +m[4]], inside: m[5] === "1", r: +m[6] } : null;
+  return m ? text.replace(m[0], "") : text;
+}
+const ballProg = (() => {
+  const mk = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+  const p = gl.createProgram();
+  gl.bindAttribLocation(p, aLoc, "a");   // the same quad as the panels: its attribute where theirs is
+  gl.attachShader(p, mk(gl.VERTEX_SHADER, `#version 300 es
+    in vec2 a; uniform mat4 vp; uniform vec3 c; uniform vec3 rt; uniform vec3 up; uniform float r; out vec2 q;
+    void main(){ q = a * 2.0; gl_Position = vp * vec4(c + (a.x * rt + a.y * up) * 2.0 * r, 1.0); }`));
+  gl.attachShader(p, mk(gl.FRAGMENT_SHADER, `#version 300 es
+    precision mediump float; in vec2 q; uniform vec3 col; out vec4 o;
+    void main(){ float d = dot(q, q); if (d > 1.0) discard; float z = sqrt(1.0 - d);
+      vec3 x = col * (0.35 + 0.65 * z) + vec3(0.35) * pow(max(dot(normalize(vec3(q, z)), normalize(vec3(-0.4, 0.5, 0.8))), 0.0), 24.0);
+      o = vec4(d > 0.86 ? vec3(1.0) : x, 0.7); }`));
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+})();
+const ballU = Object.fromEntries(["vp", "c", "rt", "up", "r", "col"].map((n) => [n, gl.getUniformLocation(ballProg, n)]));
+function drawBall(viewProj, viewMatrix) {   // viewMatrix: the eye's pose (its columns: right, up, back, place)
+  if (!ball) return;
+  gl.useProgram(ballProg);
+  gl.bindVertexArray(quad);
+  gl.uniformMatrix4fv(ballU.vp, false, viewProj);
+  gl.uniform3f(ballU.c, ball.p[0], ball.p[1], ball.p[2]);
+  gl.uniform3f(ballU.rt, viewMatrix[0], viewMatrix[1], viewMatrix[2]);
+  gl.uniform3f(ballU.up, viewMatrix[4], viewMatrix[5], viewMatrix[6]);
+  gl.uniform1f(ballU.r, ball.r);
+  const col = ball.inside ? [0.25, 0.85, 0.35] : ball.arm === "left" ? [0.3, 0.6, 1.0] : [1.0, 0.6, 0.25];
+  gl.uniform3f(ballU.col, col[0], col[1], col[2]);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  gl.disable(gl.BLEND);
 }
 
 // ---- the VR session ----------------------------------------------------------------------------------------------------
@@ -569,6 +612,7 @@ function onXRFrame(t, frame) {
     const viewProj = mul(view.projectionMatrix, view.transform.inverse.matrix);
     if (depthCam) drawScene(viewProj, anchor);
     drawPanels(viewProj, anchor, view.eye);
+    drawBall(viewProj, view.transform.matrix);
   }
 }
 

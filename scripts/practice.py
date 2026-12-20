@@ -104,6 +104,17 @@ class Reach:
         parts = [(abs(fwd), "forward" if fwd > 0 else "back"), (abs(left), "left" if left > 0 else "right"), (abs(d[2]), "up" if d[2] > 0 else "down")]
         return ", ".join(f"{w} {v * 100:.0f} cm" for v, w in sorted(parts, reverse=True) if v >= 0.015)
 
+    def hand_goal(self, R: Sequence[Sequence[float]], scale: float, p_hand0: Sequence[float] | None,
+                  tool0: Sequence[float] | None) -> tuple | None:
+        """where the operator's controller must be (the headset's LOCAL frame, m) for the current ball, with the hand
+        mapped as it is now: tool = tool0 + scale * R (hand - hand0), so hand = hand0 + R^T (ball - tool0) / scale.
+        None before that arm has been held once (no mapping yet)."""
+        t = self.current
+        if t is None or p_hand0 is None or tool0 is None:
+            return None
+        d = [b - a for a, b in zip(tool0, t.p)]
+        return tuple(h + sum(R[k][i] * d[k] for k in range(3)) / scale for i, h in enumerate(p_hand0))
+
     def distance(self, tool: Mapping[str, Sequence[float]]) -> float | None:
         t = self.current
         return None if t is None or t.arm not in tool else math.dist(tool[t.arm], t.p)

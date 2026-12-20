@@ -505,6 +505,12 @@ def main(argv: list[str] | None = None) -> int:
                 ep = "" if episodes is None else f" | ep={episodes.status()}"
                 # practice first: the headset shows the start of this line, and the exercise is what to look at
                 pr = f"PRACTICE {ex.status(time.monotonic_ns() / 1e9, view.tool)} | " if ex is not None and view is not None else ""
+                if pr and ex.current is not None:  # the ball in the headset, where this hand must go (headset.html draws it)
+                    hm, g = teleop.map[ex.current.arm], ex.current
+                    hg = ex.hand_goal(hm.R, hm.scale, hm.p_hand0, hm.tool0[0] if hm.tool0 else None)
+                    d = ex.distance(view.tool)
+                    if hg is not None:
+                        pr += f"ball={g.arm},{hg[0]:.4f},{hg[1]:.4f},{hg[2]:.4f},{int(d is not None and d <= practice.TOL)},{practice.TOL / hm.scale:.4f} | "
                 # the routes before the hands: the headset shows the first 600 characters of this line
                 st = "" if desk is None else desk.status(time.monotonic_ns())
                 rt = f"routes: {st} | " if st else ""
