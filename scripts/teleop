@@ -5,6 +5,7 @@
 #   scripts/teleop stations           every robot setup (config/stations/): online or not, busy or free, up to date or not
 #   scripts/teleop check|sim|try|record|install <station>   the same for every robot: plain-words checks first, then the
 #                                     station's own command below (scripts/teleop_cli.py; e.g. record nero-lab = nero-record)
+#   scripts/teleop reviewers <station> [list|add NAME|remove NAME]   who may accept and reject demos on its demos page
 #   scripts/teleop record [minutes]   demo recording: thumb button A starts a demo and, pressed again, saves it; B discards
 #   scripts/teleop try [minutes]      the same without recording
 #                                     Without minutes a session has no time limit: it runs until Ctrl-C.
@@ -52,7 +53,7 @@ fi
 . "$P/scripts/ops/settings.sh" || exit 2
 # stations: every robot setup in config/stations/, and whether it is online, busy and up to date (needs no headset)
 [ "${1:-}" = stations ] && exec python3 "$P/scripts/stations.py" list
-case "${1:-}" in settings|export) exec python3 "$P/scripts/teleop_cli.py" "$@";; esac
+case "${1:-}" in settings|export|reviewers) exec python3 "$P/scripts/teleop_cli.py" "$@";; esac
 # check | sim | try | record | install <station>: the same commands for every robot (scripts/teleop_cli.py checks
 # first, then comes back here with the station's own command, e.g. nero-record, and its address)
 case "${1:-}" in check|sim|practice|try|record|install) [ -n "${2:-}" ] && [ -f "$P/config/stations/$2.conf" ] && exec python3 "$P/scripts/teleop_cli.py" "$@";; esac

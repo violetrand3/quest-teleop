@@ -47,6 +47,8 @@ class Server(unittest.TestCase):
         (d / "by_operator" / "utsav").mkdir(parents=True)
         (d / "by_operator" / "utsav" / "nerorec_20261217-211557").symlink_to("../../episodes/nerorec_20261217-211557")
         cls.dir = d
+        rv = station_server.Reviewers(d)
+        cls.keys = {"Harshad": rv.add("Harshad"), "Shamir": rv.add("Shamir")}
         cls.servers = station_server.serve(station_server.Station("nero-lab", d), ["127.0.0.1"], 0)
         cls.base = f"http://127.0.0.1:{cls.servers[0].server_address[1]}"
 
@@ -104,8 +106,8 @@ class Server(unittest.TestCase):
 
     def test_reached_by_a_foreign_name_it_refuses(self):
         self.assertEqual(self.get("/", {"Host": "evil.example.com"})[0], 421)
-        self.assertEqual(self.post("/review/nerorec_20261217-211557/episode_0001", {"verdict": "accepted", "by": "X"},
-                                   {"Host": "evil.example.com:8800"})[0], 421)
+        self.assertEqual(self.post("/review/nerorec_20261217-211557/episode_0001", {"verdict": "accepted"},
+                                   self.as_("Harshad", {"Host": "evil.example.com:8800"}))[0], 421)
         for ok in ("127.0.0.1:8800", "100.82.177.53:8800", "nero-lab:8800", "nero-lab.tail1234.ts.net", "[::1]:8800"):
             self.assertEqual(self.get("/", {"Host": ok})[0], 200, ok)
 
@@ -120,18 +122,27 @@ class Server(unittest.TestCase):
             self.assertEqual(c.getresponse().status, 400, n)
             c.close()
 
+    def as_(self, name, headers=None):
+        return {**(headers or {}), "Cookie": f"other=1; {station_server.COOKIE}={self.keys[name]}"}
+
     def test_a_reviewer_accepts_and_rejects_demos(self):
         self.addCleanup(lambda: (self.dir / "reviews" / "nerorec_20261217-211557.json").unlink(missing_ok=True))
         s, e = "nerorec_20261217-211557", "episode_0001"
-        code, headers, _ = self.post(f"/review/{s}/{e}", {"verdict": "accepted", "note": "  clean grasp  ", "by": "Harshad"})
+        code, headers, _ = self.post(f"/review/{s}/{e}", {"verdict": "accepted", "note": "  clean grasp  ", "by": "Mallory"},
+                                     self.as_("Harshad"))  # a typed name is ignored: the key says who
         self.assertEqual((code, headers["Location"]), (303, f"/s/{s}/#{e}"))
-        self.post(f"/review/{s}/episode_0002", {"verdict": "rejected", "note": "dropped the tube", "by": "Harshad"})
-        self.post(f"/review/{s}/{e}", {"verdict": "rejected", "note": "on second look: hit the rack", "by": "Shamir"})  # changed
+        self.post(f"/review/{s}/episode_0002", {"verdict": "rejected", "note": "dropped the tube"}, self.as_("Harshad"))
+        self.post(f"/review/{s}/{e}", {"verdict": "rejected", "note": "on second look: hit the rack"}, self.as_("Shamir"))  # changed
         r = json.loads(self.get(f"/api/reviews/{s}")[2])
         self.assertEqual((r[e]["verdict"], r[e]["by"], r[e]["note"]), ("rejected", "Shamir", "on second look: hit the rack"))
         self.assertEqual([(h["verdict"], h["by"], h["note"]) for h in r[e]["history"]], [("accepted", "Harshad", "clean grasp")])
         text = self.get(f"/s/{s}/")[2].decode()
         self.assertIn("<span class='verdict rejected'>Rejected</span> by Shamir", text)
+        self.assertNotIn("<button name='verdict'", text)  # not signed in: the verdicts, no buttons
+        self.assertIn("reviewers: sign in to accept or reject", text)
+        mine = self.get(f"/s/{s}/", self.as_("Harshad"))[2].decode()
+        self.assertIn("<button name='verdict' value='accepted'>Accept</button>", mine)
+        self.assertIn("reviewing as <b>Harshad</b>", mine)
         self.assertIn("“dropped the tube”", text)
         self.assertIn("<span class='warn'>2 rejected</span>", self.get("/")[2].decode())
         with zipfile.ZipFile(io.BytesIO(self.get(f"/zip/{s}.zip")[2])) as z:
@@ -142,13 +153,35 @@ class Server(unittest.TestCase):
     def test_a_review_that_is_refused(self):
         self.addCleanup(lambda: (self.dir / "reviews" / "nerorec_20261217-211557.json").unlink(missing_ok=True))
         s = "nerorec_20261217-211557"
-        self.assertEqual(self.post(f"/review/{s}/episode_0001", {"verdict": "accepted", "by": ""})[0], 400)  # no name
-        self.assertEqual(self.post(f"/review/{s}/episode_0001", {"verdict": "maybe", "by": "Harshad"})[0], 400)
-        self.assertEqual(self.post(f"/review/{s}/episode_0009", {"verdict": "accepted", "by": "Harshad"})[0], 404)  # no such demo
-        self.assertEqual(self.post(f"/review/{s}/..", {"verdict": "accepted", "by": "Harshad"})[0], 404)
-        self.assertEqual(self.post(f"/review/{s}/episode_0001", {"verdict": "accepted", "by": "Harshad"},
-                                   {"Origin": "http://evil.example"})[0], 403)  # from another site's page
-        self.assertEqual(self.post(f"/review/{s}/episode_0001", {"verdict": "accepted", "by": "Harshad", "note": "x" * 5000})[0], 413)
+        H = self.as_("Harshad")
+        self.assertEqual(self.post(f"/review/{s}/episode_0001", {"verdict": "accepted", "by": "Harshad"})[0], 403)  # no key
+        self.assertEqual(self.post(f"/review/{s}/episode_0001", {"verdict": "accepted"},
+                                   {"Cookie": f"{station_server.COOKIE}=not-a-reviewers-key-at-all"})[0], 403)
+        self.assertEqual(self.post(f"/review/{s}/episode_0001", {"verdict": "maybe"}, H)[0], 400)
+        self.assertEqual(self.post(f"/review/{s}/episode_0009", {"verdict": "accepted"}, H)[0], 404)  # no such demo
+        self.assertEqual(self.post(f"/review/{s}/..", {"verdict": "accepted"}, H)[0], 404)
+        self.assertEqual(self.post(f"/review/{s}/episode_0001", {"verdict": "accepted"},
+                                   {**H, "Origin": "http://evil.example"})[0], 403)  # from another site's page
+        self.assertEqual(self.post(f"/review/{s}/episode_0001", {"verdict": "accepted", "note": "x" * 5000}, H)[0], 413)
+        self.assertFalse((self.dir / "reviews" / f"{s}.json").exists())  # nothing was saved
+
+    def test_signing_in_and_out(self):
+        s = "nerorec_20261217-211557"
+        self.assertIn("Reviewer sign-in", self.get(f"/reviewer?next=/s/{s}/")[2].decode())
+        code, _, body = self.post("/reviewer", {"key": "wrong-key-wrong-key-wrong", "next": f"/s/{s}/"})
+        self.assertEqual(code, 403)
+        self.assertIn("not a reviewer's key", body.decode())
+        code, h, _ = self.post("/reviewer", {"key": " " + self.keys["Shamir"] + " ", "next": f"/s/{s}/"})
+        self.assertEqual((code, h["Location"]), (303, f"/s/{s}/"))
+        self.assertIn(f"{station_server.COOKIE}={self.keys['Shamir']}; Path=/", h["Set-Cookie"])
+        self.assertIn("HttpOnly; SameSite=Strict", h["Set-Cookie"])
+        code, h, _ = self.post("/reviewer", {"key": self.keys["Shamir"], "next": "//evil.example/x"})
+        self.assertEqual(h["Location"], "/")  # only to this server's own pages
+        code, h, _ = self.post("/reviewer/out", {"next": f"/s/{s}/"}, self.as_("Shamir"))
+        self.assertEqual((code, h["Location"]), (303, f"/s/{s}/"))
+        self.assertIn("Max-Age=0", h["Set-Cookie"])
+        self.assertIn("reviewing as <b>Shamir</b>", self.get("/", self.as_("Shamir"))[2].decode())
+
 
     def test_who_recorded_each_session(self):
         text = self.get("/")[2].decode()
@@ -207,6 +240,35 @@ class Server(unittest.TestCase):
         self.assertEqual((code, st["station"], st["robot"], st["installed"]), (200, "nero-lab", "nero", "5852178 2026-12-17, installed by tirth@nero-lab"))
         self.assertIsInstance(st["sessions"], list)
         self.assertGreater(st["free_gb"], 0)
+
+
+class ReviewerList(unittest.TestCase):
+    def test_add_replace_remove(self):
+        d = Path(tempfile.mkdtemp())
+        rv = station_server.Reviewers(d)
+        k1 = rv.add("Harshad")
+        self.assertEqual(rv.who(k1), "Harshad")
+        self.assertNotIn(k1, (d / "reviewers.json").read_text())  # only its hash is kept
+        self.assertEqual((d / "reviewers.json").stat().st_mode & 0o777, 0o600)
+        k2 = rv.add("Harshad")  # a new key: the old one stops working
+        self.assertEqual((rv.who(k1), rv.who(k2)), (None, "Harshad"))
+        self.assertTrue(rv.remove("Harshad"))
+        self.assertIsNone(rv.who(k2))
+        self.assertFalse(rv.remove("Harshad"))
+        self.assertIsNone(rv.who(""))
+
+    def test_the_command(self):
+        import contextlib
+        d = Path(tempfile.mkdtemp())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(station_server.main(["--dir", str(d), "--add-reviewer", "Shamir"]), 0)
+        key = out.getvalue().split("\n\n")[1].strip()
+        self.assertEqual(station_server.Reviewers(d).who(key), "Shamir")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(station_server.main(["--dir", str(d), "--add-reviewer", "two words"]), 2)
+            self.assertEqual(station_server.main(["--dir", str(d), "--remove-reviewer", "Nobody"]), 1)
+            self.assertEqual(station_server.main(["--dir", str(d)]), 2)  # serving needs --station
 
 
 if __name__ == "__main__":

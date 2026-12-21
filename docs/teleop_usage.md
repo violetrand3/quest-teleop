@@ -233,12 +233,22 @@ the station's PC, in `~/nero-teleop/exports/<session>_lerobot/`; the recordings 
 
 ### Reviewing demos on the page
 
-Each demo on a session's page has Accept and Reject buttons, a note ("dropped the tube at the printer") and the
-reviewer's name (typed once; the browser remembers it). The session list says how many demos are accepted, rejected
+Anyone who can open the page watches and downloads the demos and sees the verdicts. Only a **reviewer** accepts or
+rejects them: a reviewer signs in once in their browser ("reviewers: sign in" at the top of the page) with a personal
+key, and then each demo has Accept and Reject buttons and a note ("dropped the tube at the printer"). The verdict
+carries the reviewer's name from the key, not a typed one. The session list says how many demos are accepted, rejected
 and still to review. A new verdict replaces the last one, which is kept in its history. Reviews are stored apart from
 the recordings, in `~/<installed copy>/reviews/<session>.json` on the lab PC (also in the session's .zip as
-`reviews.json`, and at `/api/reviews/<session>`); the recordings are never changed. Until operators have personal
-keys, a review carries the name typed, not a checked identity: anyone who can open the page can review.
+`reviews.json`, and at `/api/reviews/<session>`); the recordings are never changed.
+
+Who is a reviewer is kept on the station's PC only (`reviewers.json` in its installed copy, with a hash of each key,
+never in the repository):
+
+    scripts/teleop reviewers nero-lab                 # who they are
+    scripts/teleop reviewers nero-lab add harshad     # prints harshad's key once: send it to them privately
+    scripts/teleop reviewers nero-lab remove harshad  # their key stops working; their past verdicts stay
+
+`add` for someone who is already a reviewer gives them a new key (a lost or leaked one stops working).
 
 ### Who recorded what: a folder per person
 
