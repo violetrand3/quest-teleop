@@ -219,9 +219,11 @@ if [ "$WEB" = 1 ]; then
   adb -s "$S" reverse tcp:$WEB_PORT tcp:$WEB_PORT > /dev/null || { msg "The headset cannot reach this PC over USB (adb reverse). Ending."; finish; exit 3; }
   [ "$SCENE" = 1 ] && { adb -s "$S" reverse tcp:$SCENE_PORT tcp:$SCENE_PORT > /dev/null || msg "The headset cannot reach the simulated cell (adb reverse): it shows the cameras only."; }
   # the session's name in the address: the headset's browser otherwise brings back a tab left open by an earlier session,
-  # with that session's copy of the page (2026-12-20: the practice ball, new in the page, never showed)
-  adb -s "$S" shell am start -a android.intent.action.VIEW -d "http://localhost:$WEB_PORT/?s=$N$([ "$SCENE" = 1 ] && echo "&scene=$SCENE_PORT")" com.oculus.browser > /dev/null 2>&1 \
-    || adb -s "$S" shell am start -n com.oculus.vrshell/.MainActivity -d apk://com.oculus.browser -e uri "http://localhost:$WEB_PORT/?s=$N$([ "$SCENE" = 1 ] && echo "&scene=$SCENE_PORT")" > /dev/null 2>&1
+  # with that session's copy of the page (2026-12-20: the practice ball, new in the page, never showed). In single
+  # quotes: adb runs it through the headset's shell, where a bare & ends the command (the scene's part was cut off)
+  URL="http://localhost:$WEB_PORT/?s=$N$([ "$SCENE" = 1 ] && echo "&scene=$SCENE_PORT")"
+  adb -s "$S" shell am start -a android.intent.action.VIEW -d "'$URL'" com.oculus.browser > /dev/null 2>&1 \
+    || adb -s "$S" shell am start -n com.oculus.vrshell/.MainActivity -d apk://com.oculus.browser -e uri "'$URL'" > /dev/null 2>&1
   msg "PUT THE HEADSET ON. Its browser shows \"Teleop headset view\" (if not: open the Browser and go to localhost:$WEB_PORT)."
   msg "Point a controller at \"Start (see the room)\" and press its trigger. The cameras then float in front of you."
 else
