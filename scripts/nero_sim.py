@@ -63,8 +63,8 @@ def T_to_pose(T: np.ndarray) -> tuple:
     return (tuple(float(v) for v in T[:3, 3]), (float(q[1]), float(q[2]), float(q[3]), float(q[0])))
 
 
-def load_cell(cell: Path) -> mujoco.MjModel:
-    """RoboCore's compiled cell without its test blocks (bodies with a free joint)."""
+def cell_spec(cell: Path) -> mujoco.MjSpec:
+    """RoboCore's cell without its test blocks (bodies with a free joint), not compiled yet (nero_physics.py adds its own)"""
     xml = Path(cell) / "scene.xml"
     if not xml.is_file():
         raise FileNotFoundError(f"{xml} does not exist: --cell names RoboCore's compiled cell folder (build/cell/<hash>)")
@@ -72,7 +72,12 @@ def load_cell(cell: Path) -> mujoco.MjModel:
     for b in list(spec.bodies):
         if b.name and any(j.type == mujoco.mjtJoint.mjJNT_FREE for j in b.joints):
             spec.delete(b)
-    return spec.compile()
+    return spec
+
+
+def load_cell(cell: Path) -> mujoco.MjModel:
+    """RoboCore's compiled cell without its test blocks (bodies with a free joint)."""
+    return cell_spec(cell).compile()
 
 
 def _one_at_a_time(f):
@@ -98,6 +103,7 @@ class SimNeroPair:
         self.lim, self.ik_iters = lim, ik_iters
         self.arms = {a.name: a for a in arms}
         self.names = tuple(self.arms)
+        self.cell = Path(cell)
         self.model = load_cell(cell)
         m = self.model
         jid = lambda n: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_JOINT, n)  # noqa: E731

@@ -182,6 +182,89 @@ class Reach(unittest.TestCase):
             practice.make("juggle", START)
 
 
+class FakeWorld:
+    """stands in for nero_physics.BlockWorld: the block goes where the test says (fall), its speed as the test says"""
+
+    def __init__(self):
+        self.p, self.q, self.speed, self.no_touch, self.carried = (0, 0, 0), (0, 0, 0, 1), 0.0, set(), None
+
+    def grip_for(self, gap):
+        return gap / 0.1
+
+    def reset(self, p, q):
+        self.p, self.q, self.speed = tuple(p), tuple(q), 0.0
+
+    def step(self, now_s, carried=None, no_touch=()):
+        self.carried, self.no_touch = carried, set(no_touch)
+        if carried is not None:
+            self.p, self.q = carried
+        return self.p, self.q, self.speed
+
+
+class PickWithPhysics(unittest.TestCase):
+    START = {"left": (0.38, 0.45, 0.3), "right": (0.38, -0.45, 0.3)}
+
+    def grasped(self):
+        w = FakeWorld()
+        ex = practice.make("pick", self.START, physics=w)
+        self.assertAlmostEqual(ex.g_hold, 0.5)
+        r = ex.current
+        at = (r.block[0], r.block[1], practice.BLOCK / 2)
+        ex.update(1.0, {"left": at}, grip={"left": 1.0})
+        ex.update(1.1, {"left": at}, grip={"left": 0.5})
+        self.assertEqual(ex.holder, "left")
+        self.assertEqual(ex.grip_floor(), {"left": 0.5})  # the fingers are shown resting on the block
+        self.assertEqual(w.no_touch, {"left"})  # the holding gripper does not push it
+        return ex, w, r
+
+    def test_let_go_over_the_square_lands_then_counts(self):
+        ex, w, r = self.grasped()
+        over = (r.zone[0], r.zone[1], 0.1)
+        ex.update(2.0, {"left": over}, grip={"left": 0.5})
+        self.assertEqual(w.p[:2], over[:2])  # carried
+        w.speed = 0.5
+        ex.update(2.1, {"left": over}, grip={"left": 1.0})
+        self.assertIsNone(ex.holder)
+        self.assertIsNone(r.placed_s)  # still falling: not judged yet
+        self.assertIn("landing", ex.status(2.1, {"left": over}))
+        w.p, w.speed = (r.zone[0], r.zone[1], practice.BLOCK / 2), 0.0
+        ex.update(2.2, {"left": over}, grip={"left": 1.0})
+        self.assertIsNone(r.placed_s)  # still for less than SETTLED_S
+        ex.update(2.2 + practice.SETTLED_S + 0.01, {"left": over}, grip={"left": 1.0})
+        self.assertIsNotNone(r.placed_s)
+        self.assertEqual(ex.drops, 0)
+        self.assertEqual(ex.p[:2], ex.current.block)  # the next block was laid out
+        self.assertEqual(w.p[:2], ex.current.block)
+
+    def test_a_block_that_lands_on_its_edge_against_something_is_not_placed(self):
+        ex, w, r = self.grasped()
+        ex.update(2.0, {"left": (r.zone[0], r.zone[1], 0.1)}, grip={"left": 1.0})
+        w.p = (r.zone[0], r.zone[1], practice.BLOCK)  # resting high (on the gripper), not on the desk
+        ex.update(2.1, {}, grip={})
+        ex.update(2.5, {}, grip={})
+        self.assertIsNone(r.placed_s)
+        self.assertEqual(ex.drops, 1)
+
+    def test_the_gripper_that_let_go_touches_it_again_once_clear(self):
+        ex, w, r = self.grasped()
+        at = (r.block[0], r.block[1], practice.BLOCK / 2)
+        ex.update(2.0, {"left": at}, grip={"left": 1.0})
+        self.assertEqual(w.no_touch, {"left"})
+        ex.update(2.1, {"left": (at[0], at[1], 0.2)}, grip={"left": 1.0})
+        self.assertEqual(w.no_touch, set())
+
+    def test_knocked_off_the_desk_is_laid_out_again(self):
+        w = FakeWorld()
+        ex = practice.make("pick", self.START, physics=w)
+        r = ex.current
+        ex.update(1.0, {"left": (0.3, 0.45, 0.3)}, grip={"left": 1.0})
+        w.p, w.speed = (0.7, 0.45, -0.3), 1.0
+        ex.update(1.1, {"left": (0.3, 0.45, 0.3)}, grip={"left": 1.0})
+        self.assertEqual(ex.lost, 1)
+        self.assertEqual(ex.p[:2], r.block)
+        self.assertEqual(ex.result()["lost"], 1)
+
+
 class Command(unittest.TestCase):
     NERO = stations.Station("nero-lab", "NERO lab", "nero", "tirth@100.82.177.53", "nero-teleop")
 

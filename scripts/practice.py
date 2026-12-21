@@ -189,6 +189,11 @@ ZONE = 0.12  # m: the green square's side; the block's middle inside it counts a
 GRASP_XY, GRASP_Z = 0.03, 0.035  # m: the tool point this close to the block's middle (sideways, up/down) can grasp it
 GRIP_CLOSED, GRIP_OPEN = 0.5, 0.7  # the gripper command (1 open, 0 closed): closing below grasps, opening above lets go
 PICK_LIMIT = 300.0  # s for the whole exercise, to pass
+# With physics (nero_physics.py: the block falls, tips over and is pushed by the arms):
+SETTLED_SPEED, SETTLED_S = 0.03, 0.3  # m/s, s: slower than this for this long, a block that was let go has landed
+LYING_Z = 0.75  # its middle below DESK_Z + LYING_Z * BLOCK: it lies on the desk (on any side), not on a gripper
+LOST_M = 0.30  # m: a block that lies farther than this from its arm's start (sideways), or fell off the desk, is laid out again
+GRACE_S = 1.0  # s: a gripper that let go does not touch the block until it is BLOCK away from it, at most this long
 # Each round, from that arm's start (x forward, y toward the middle), m: where the block lies and where the square is
 PICK_ROUNDS = (((0.02, 0.0), (0.02, 0.16)), ((0.06, 0.12), (-0.06, -0.02)))  # all reached with the gripper down (2026-12-20)
 
@@ -237,14 +242,26 @@ class PickPlace:
     held_events: int = 0
     drops: int = 0  # let go outside the square
     grasps: int = 0
+    lost: int = 0  # with physics: knocked off the desk or out of reach, and laid out again
+    physics: object | None = None  # nero_physics.BlockWorld, or None: the block drops straight down when let go
     p: tuple = (0.0, 0.0, 0.0)  # the block's middle
     q: tuple = (0.0, 0.0, 0.0, 1.0)  # its turn (x, y, z, w)
     holder: str | None = None  # the arm whose gripper holds it
     _off: tuple = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0))  # the block in the holding tool's frame
     _was_held: dict = field(default_factory=dict)
     _open: dict = field(default_factory=dict)  # per arm: its gripper seen open since it last closed
+    _grace: dict = field(default_factory=dict)  # with physics, per arm: when its gripper let go (it does not touch the block yet)
+    _landing: bool = False  # with physics: let go, and not judged yet
+    _still: float | None = None  # with physics: since when it has been slow
+    g_grasp: float = GRIP_CLOSED  # the gripper command that grasps (closing to it around the block)
+    g_hold: float = GRIP_CLOSED  # with physics: the fingers are not shown closer than this while they hold it (they touch it)
+    g_open: float = GRIP_OPEN  # opening to this lets go
 
     def __post_init__(self):
+        if self.physics is not None:  # the pads touch the block's sides at g_hold; it grasps 2 mm a side before
+            self.g_hold = self.physics.grip_for(BLOCK)
+            self.g_grasp = self.physics.grip_for(BLOCK + 0.004)
+            self.g_open = self.physics.grip_for(BLOCK + 0.02)
         if not self.rounds:
             for arm in ("left", "right"):
                 if arm not in self.start:
@@ -257,6 +274,21 @@ class PickPlace:
 
     def _lay(self, xy) -> None:
         self.p, self.q, self.holder = (xy[0], xy[1], DESK_Z + BLOCK / 2), (0.0, 0.0, 0.0, 1.0), None
+        self._landing, self._still = False, None
+        if self.physics is not None:
+            self.physics.reset(self.p, self.q)
+
+    def grip_floor(self) -> dict:
+        """with physics, per arm: the lowest gripper command to show (a gripper that holds the block rests on it)"""
+        return {self.holder: self.g_hold} if self.physics is not None and self.holder is not None else {}
+
+    def _placed(self, now_s: float) -> None:
+        r = self.current
+        r.placed_s = now_s - self.t0
+        if self.current is None:
+            self.done_s = r.placed_s
+        else:
+            self._lay(self.current.block)
 
     @property
     def current(self) -> Round | None:
@@ -289,20 +321,18 @@ class PickPlace:
         for arm, g in grip.items():
             if g is None or arm not in tool:
                 continue
-            if g >= GRIP_OPEN:
-                if self.holder == arm:  # let go: it drops onto the desk, lying the way it was turned about the vertical
+            if g >= self.g_open:
+                if self.holder == arm and self.physics is not None:  # let go: it falls, and is judged once it lies still
+                    self.holder, self._landing, self._still = None, True, None
+                    self._grace[arm] = now_s
+                elif self.holder == arm:  # let go: it drops onto the desk, lying the way it was turned about the vertical
                     self.p, self.q, self.holder = (self.p[0], self.p[1], DESK_Z + BLOCK / 2), q_yaw(self.q), None
                     if self.in_zone():
-                        r = self.current
-                        r.placed_s = now_s - self.t0
-                        if self.current is None:
-                            self.done_s = r.placed_s
-                        else:
-                            self._lay(self.current.block)
+                        self._placed(now_s)
                     else:
                         self.drops += 1
                 self._open[arm] = True
-            elif g <= GRIP_CLOSED and self._open.get(arm) and self.holder is None:
+            elif g <= self.g_grasp and self._open.get(arm) and self.holder is None:
                 self._open[arm] = False  # closed: around the block, it holds it; elsewhere it only closed
                 tp, tq = tool[arm], tool_q.get(arm, (0.0, 0.0, 0.0, 1.0))
                 if math.dist(tp[:2], self.p[:2]) <= GRASP_XY and abs(tp[2] - self.p[2]) <= GRASP_Z:
@@ -310,8 +340,38 @@ class PickPlace:
                     self._off = (q_rot(inv, [b - a for a, b in zip(tp, self.p)]), q_mul(inv, self.q))
                     self.holder = arm
                     self.grasps += 1
-            elif g <= GRIP_CLOSED:
+                    self._landing = False
+            elif g <= self.g_grasp:
                 self._open[arm] = False
+        if self.physics is not None and self.done_s is None:
+            self._physics(now_s, tool)
+
+    def _physics(self, now_s: float, tool: Mapping[str, Sequence[float]]) -> None:
+        for arm, t in list(self._grace.items()):  # a gripper that let go touches the block again once clear of it
+            if now_s - t > GRACE_S or arm not in tool or math.dist(tool[arm], self.p) > BLOCK:
+                del self._grace[arm]
+        no_touch = set(self._grace) | ({self.holder} if self.holder is not None else set())
+        self.p, self.q, speed = self.physics.step(now_s, (self.p, self.q) if self.holder is not None else None, no_touch)
+        if self.holder is not None:
+            return
+        r = self.current
+        if self.p[2] < DESK_Z - BLOCK or (speed < SETTLED_SPEED and math.dist(self.p[:2], self.start[r.arm][:2]) > LOST_M):
+            self.lost += 1  # off the desk, or out of reach: a new one where this round's lay
+            self._lay(r.block)
+            return
+        if not self._landing:
+            return
+        if speed >= SETTLED_SPEED:
+            self._still = None
+            return
+        self._still = self._still if self._still is not None else now_s
+        if now_s - self._still < SETTLED_S:
+            return
+        self._landing = False  # landed: inside the square and lying on the desk, it is placed
+        if self.in_zone() and self.p[2] < DESK_Z + LYING_Z * BLOCK:
+            self._placed(now_s)
+        else:
+            self.drops += 1
 
     def objects(self, tool: Mapping[str, Sequence[float]] | None = None) -> list[dict]:
         """what the headset and the 3D view draw: the green square on the desk, and the block (world frame)"""
@@ -342,6 +402,8 @@ class PickPlace:
         if r.arm not in tool:
             return f"pick block {k}/{n} with the {r.arm} arm" + el
         tp = tool[r.arm]
+        if self._landing:
+            return f"pick block {k}/{n}: let go - landing" + el
         if math.dist(tp[:2], self.p[:2]) <= GRASP_XY and abs(tp[2] - self.p[2]) <= GRASP_Z:
             return f"pick block {k}/{n}: the gripper is around it - close it (press the trigger)" + el
         go = directions(tp, self.p, self.operator_yaw)
@@ -359,15 +421,17 @@ class PickPlace:
             prev = r.placed_s if r.placed_s is not None else prev
         return {"exercise": "pick", "passed": self.passed, "total_s": None if self.done_s is None else round(self.done_s, 2),
                 "placed": sum(r.placed_s is not None for r in self.rounds), "blocks": len(self.rounds),
-                "dropped_outside": self.drops, "grasps": self.grasps, "held_by_safety_rules": self.held_events,
+                "dropped_outside": self.drops, "lost": self.lost, "grasps": self.grasps, "held_by_safety_rules": self.held_events,
+                "physics": self.physics is not None,
                 "time_limit_s": PICK_LIMIT, "each": each, "written": time.strftime("%Y-%m-%d %H:%M:%S")}
 
     def summary(self) -> str:
         r = self.result()
         if r["total_s"] is None:
             return f"PRACTICE pick: {r['placed']} of {r['blocks']} blocks placed (not finished)."
+        lost = f", knocked off or out of reach {r['lost']} time(s)" if r["lost"] else ""
         return (f"PRACTICE pick: all {r['blocks']} blocks placed in {r['total_s']:.0f} s, dropped outside the square "
-                f"{r['dropped_outside']} time(s), held by a safety rule {r['held_by_safety_rules']} time(s): "
+                f"{r['dropped_outside']} time(s){lost}, held by a safety rule {r['held_by_safety_rules']} time(s): "
                 f"{'PASS' if r['passed'] else f'not passed (over {PICK_LIMIT:.0f} s)'}.")
 
     def intro(self) -> str:
@@ -375,11 +439,13 @@ class PickPlace:
                 f"green square and let go of the trigger. {len(self.rounds)} blocks; pass: all within {PICK_LIMIT:.0f} s.")
 
 
-def make(name: str, start: Mapping[str, Sequence[float]], middle_y: float = 0.0, operator_yaw: float = 0.0):
+def make(name: str, start: Mapping[str, Sequence[float]], middle_y: float = 0.0, operator_yaw: float = 0.0,
+         physics=None):
+    """physics: for pick, a nero_physics.BlockWorld (or None: the block drops straight down when let go)"""
     if name == "reach":
         return Reach(start, middle_y, operator_yaw)
     if name == "pick":
-        return PickPlace(start, middle_y, operator_yaw)
+        return PickPlace(start, middle_y, operator_yaw, physics=physics)
     raise ValueError(f"no exercise '{name}' (there are: {', '.join(EXERCISES)})")
 
 

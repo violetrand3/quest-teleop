@@ -273,7 +273,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"PRACTICE: no exercise without the 3D view of this robot's simulation (NERO only for now)", flush=True)
         else:
             start_tool = {n: tuple(pair.fk(n, control.q[n][:control.N])[0]) for n in pair.names}
-            ex = practice.make(a.exercise, start_tool, sum(p[1] for p in start_tool.values()) / len(start_tool), a.operator_yaw)
+            world = None
+            if a.exercise == "pick" and hasattr(pair, "cell"):  # the block with physics (nero_physics.py); without it, the rule alone
+                try:
+                    from nero_physics import BlockWorld
+
+                    world = BlockWorld(pair.cell, pair.names, practice.BLOCK)
+                except Exception as e:
+                    print(f"PRACTICE: the block without physics ({e})", flush=True)
+            ex = practice.make(a.exercise, start_tool, sum(p[1] for p in start_tool.values()) / len(start_tool), a.operator_yaw,
+                               physics=world)
             print(ex.intro(), flush=True)
     scene = None
     if a.scene_port and view is not None and not real:
@@ -444,10 +453,16 @@ def main(argv: list[str] | None = None) -> int:
         said = False
         while view is not None and not closing.wait(1 / 30):  # 30 a second: the headset draws the simulated arms from it
             try:
-                view.show({n: list(q) for n, q in control.q.items()},
-                          {n: (lm.target if control.engaged[n] else None) for n, lm in control.limiter.items()})
+                qs = {n: list(q) for n, q in control.q.items()}
+                floor = ex.grip_floor() if ex is not None and hasattr(ex, "grip_floor") else {}
+                for n, g in floor.items():  # a gripper that holds the block is shown resting on it, not closed through it
+                    if n in qs and len(qs[n]) > control.N:
+                        qs[n][control.N] = max(qs[n][control.N], g)
+                view.show(qs, {n: (lm.target if control.engaged[n] else None) for n, lm in control.limiter.items()})
                 objs = []
                 if ex is not None:  # the practice exercise looks at the tool points as shown, and the grippers' commands
+                    if getattr(ex, "physics", None) is not None:
+                        ex.physics.set_arms(qs)
                     r = last["reports"]
                     ex.update(time.monotonic_ns() / 1e9, view.tool, {h: x.arm == "held" for h, x in r.items()} if r else None,
                               active=bool(r) and any(x.clutch == "ACTIVE" for x in r.values()), tool_q=view.tool_q,
@@ -456,11 +471,11 @@ def main(argv: list[str] | None = None) -> int:
                     view.show_objects(objs)
                 if scene is not None:
                     scene.publish(view.vd, objs)
-                    if ex.done_s is not None and not said:
-                        said = True
-                        print(ex.summary(), flush=True)
-                        if a.exercise_out:
-                            practice.save(ex, a.exercise_out)
+                if ex is not None and ex.done_s is not None and not said:
+                    said = True
+                    print(ex.summary(), flush=True)
+                    if a.exercise_out:
+                        practice.save(ex, a.exercise_out)
             except Exception:
                 traceback.print_exc()
                 return

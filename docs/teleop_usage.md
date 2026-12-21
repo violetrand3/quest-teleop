@@ -192,9 +192,12 @@ larger; pressing a thumbstick brings it back in front of you. The laptop's 3D vi
 
 - `pick` (pick and place): a yellow block lies on the desk. Bring the open gripper around it, press the trigger to
   close it, carry the block to the green square and let go of the trigger over it. Two blocks per arm; pass: all four
-  within 5 minutes. The simulation moves only the arms, so the grasp is a rule: the block goes with a gripper that
-  closed around it (its tool point within 3 cm sideways and 3.5 cm up or down of the block's middle), and drops
-  straight onto the desk when the gripper opens. Let go outside the square, it lies there: pick it up again.
+  within 5 minutes. The block has physics (`scripts/nero_physics.py`): the arms and fingers push it, it falls when let
+  go, and it can tip over or slide. The grasp itself is a rule: the block goes with a gripper that closes around it
+  (its tool point within 3 cm sideways and 3.5 cm up or down of the block's middle; the fingers then rest on its
+  sides), and the gripper lets go when opened 1 cm a side. A block counts once it has landed and lies still on the
+  desk with its middle inside the square; let go elsewhere, it lies where it lands: pick it up again. Knocked off the
+  desk or pushed out of reach, a new one is laid out (counted as "lost").
 - `reach`: a ball appears, blue for the left arm, orange for the right; bring that arm's gripper tip into it and hold
   it there half a second, then the next one appears. Four balls per arm, around where each arm starts. A warm-up.
 
