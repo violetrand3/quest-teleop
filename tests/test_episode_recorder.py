@@ -216,6 +216,28 @@ class EpisodeRecorderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             er.EpisodeRecorder(Path(self.tmp.name) / "other", {}, {"x": "http://10.0.0.1:80/cam"}, None)
 
+    def test_a_camera_without_picture_is_left_out_and_the_others_are_recorded(self) -> None:
+        with socket.socket() as s0:  # a loopback port with nothing listening: a camera that gives no picture
+            s0.bind(("127.0.0.1", 0))
+            dead = f"http://127.0.0.1:{s0.getsockname()[1]}/cam/none"
+        self.make(cams={"fixed": self.cam.cams["fixed"], "wrist": dead})
+        self.assertTrue(self.wait("idle nopic=wrist").startswith("idle nopic=wrist"), self.rec.status())
+        self.ticks(2)
+        self.press("a")
+        self.assertTrue(self.wait("rec#1").startswith("rec#1"), (self.rec.status(), self.logs))
+        self.assertIn("nopic=wrist", self.rec.status())
+        self.assertTrue(any("WITHOUT wrist" in m for m in self.logs), self.logs)
+        self.ticks(30)
+        self.rec.request("stop")
+        self.assertIn("saved=1", self.wait("idle"))
+        ep = Path(self.tmp.name) / "sess" / "episode_0001"
+        meta = json.loads((ep / "meta.json").read_text())
+        self.assertEqual(meta["cameras_without_picture_at_start"], ["wrist"])
+        self.assertGreater(meta["cameras"]["fixed"]["frames"], 10)
+        self.assertEqual(meta["cameras"]["wrist"]["frames"], 0)
+        self.assertIn("camera wrist: no frames", meta["problems"])
+        self.assertGreater((ep / "cam_fixed.mjpeg").stat().st_size, 0)
+
     def test_an_episode_ends_by_itself_at_the_time_limit_and_at_session_end(self) -> None:
         self.make(max_episode_s=0.5)
         self.ticks(2)

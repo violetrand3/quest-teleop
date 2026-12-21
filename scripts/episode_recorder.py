@@ -139,10 +139,15 @@ class EpisodeRecorder:
             # In its last 30 s the demo says so: it is saved and closed by itself at the time limit, and on 2026-11-25
             # an operator went on working for 5 minutes without noticing that nothing was recorded any more.
             left = (self.max_episode_ns - (self.clock() - ep["t0"])) / 1e9
-            return f"rec#{ep['n']}:{(self.clock() - ep['t0']) / 1e9:.0f}s {f'ENDS-IN-{max(0.0, left):.0f}s ' if left <= 30 else ''}{tail}"
+            down = self._cams_down()
+            return (f"rec#{ep['n']}:{(self.clock() - ep['t0']) / 1e9:.0f}s {f'ENDS-IN-{max(0.0, left):.0f}s ' if left <= 30 else ''}"
+                    + (f"nopic={','.join(down)} " if down else "") + tail)
         if self._finishing is not None:  # files are still being closed: not idle yet, and not counted as saved yet
             return f"saving#{self._finishing} {tail}"
-        return ("idle " if self._cams_problem() is None else "nocam ") + tail
+        if self._cams_problem() is not None:
+            return "nocam " + tail
+        down = self._cams_down()
+        return "idle " + (f"nopic={','.join(down)} " if down else "") + tail
 
     # -- camera child ------------------------------------------------------------------------------------
     def _read_child(self) -> None:
@@ -157,15 +162,25 @@ class EpisodeRecorder:
             else:
                 self._cam_ev.put(ev)
 
+    def _cams_down(self) -> list[str]:
+        """the cameras giving no picture right now (no frame in the last second); every camera while no status came"""
+        st = self._cam_status
+        if st is None:
+            return sorted(self.cams)
+        return [n for n, c in st["cams"].items() if c.get("age_ms") is None or c["age_ms"] > 1000]
+
     def _cams_problem(self) -> str | None:
+        """why no episode can start: only when NO camera gives a picture. A camera that stops in the middle of a session
+        is left out of the episodes until it comes back (its thread reconnects by itself): the others are still recorded
+        (2026-12-22, the lab: a wrist camera dropping out blocked every demo until a restart)."""
         if self.child.poll() is not None:
             return "the camera recorder is not running"
         st = self._cam_status
         if st is None or time.monotonic() - self._cam_status_at > 3.0:
             return "no status from the camera recorder"
-        for name, c in st["cams"].items():
-            if c.get("age_ms") is None or c["age_ms"] > 1000:
-                return f"camera {name} is not delivering frames ({c.get('error') or 'no frame yet'})"
+        down = self._cams_down()
+        if len(down) == len(st["cams"]):
+            return "; ".join(f"camera {n} is not delivering frames ({st['cams'][n].get('error') or 'no frame yet'})" for n in down)
         return None
 
     def _tell(self, **cmd: Any) -> bool:
@@ -321,11 +336,13 @@ class EpisodeRecorder:
             self.refused, self.last_refusal = self.refused + 1, "the camera recorder did not start the episode"
             self.log(f"episode NOT started: {self.last_refusal}")
             return
+        down = self._cams_down()
         steps: TextIO = (d / "steps.jsonl").open("x", encoding="utf-8")
         events: TextIO = (d / "events.jsonl").open("x", encoding="utf-8")
         self._ep = {"n": n, "dir": d, "t0": t, "steps_f": steps, "events_f": events, "steps": 0, "active_ns": 0, "engagements": 0,
-                    "faults": [], "travel_mm": 0.0, "last_p": None, "rows_without_pose": 0, "grip_min": math.inf, "grip_max": -math.inf}  # fmt: skip
-        self.log(f"episode {n} started")
+                    "faults": [], "travel_mm": 0.0, "last_p": None, "rows_without_pose": 0, "grip_min": math.inf, "grip_max": -math.inf,
+                    "cams_down_at_start": down}  # fmt: skip
+        self.log(f"episode {n} started" + (f" WITHOUT {', '.join(down)} (no picture; the other cameras are recorded)" if down else ""))
 
     def _close_files(self) -> dict:
         ep = self._ep
@@ -352,7 +369,8 @@ class EpisodeRecorder:
                 "arm_following_s": round(ep["active_ns"] / 1e9, 2), "engagements_started": ep["engagements"],
                 "tcp_travel_mm": round(ep["travel_mm"], 1),
                 "grip_range_pct": None if ep["grip_min"] > ep["grip_max"] else [ep["grip_min"], ep["grip_max"]],
-                "faults": ep["faults"], "cameras": None if cam is None else cam["cams"], "problems": problems}  # fmt: skip
+                "faults": ep["faults"], "cameras": None if cam is None else cam["cams"],
+                "cameras_without_picture_at_start": ep["cams_down_at_start"], "problems": problems}  # fmt: skip
         with (ep["dir"] / "meta.json").open("x", encoding="utf-8") as f:
             json.dump(meta, f, indent=1)
         final = self.dir / f"episode_{ep['n']:04d}"

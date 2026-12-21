@@ -29,6 +29,9 @@ class Parse(unittest.TestCase):
         self.assertEqual(pc_strip.parse_ep("idle saved=3 disc=1 ref=0")["saved"], 3)
         self.assertEqual(pc_strip.parse_ep("rec#4:299s ENDS-IN-1s saved=0")["ends_in"], 1)
         self.assertEqual(pc_strip.parse_ep("saving#4 saved=3")["kind"], "saving")
+        ep = pc_strip.parse_ep("rec#5:12s nopic=left_wrist,right_wrist saved=4 disc=0 ref=0")
+        self.assertEqual((ep["kind"], ep["n"], ep["nopic"], ep["saved"]), ("rec", 5, ["left_wrist", "right_wrist"], 4))
+        self.assertEqual(pc_strip.parse_ep("idle saved=3")["nopic"], [])
 
 
 # Utsav's own tests of the strip (written with it at the lab, 19 Dec)
@@ -69,6 +72,12 @@ class PcStripTest(unittest.TestCase):
         self.assertEqual(s["status"]["ep"]["kind"], "nocam")
         self.assertEqual(s["warnings"][0], "HEADSET BATTERY 25%")
         self.assertTrue(any("CAMERA" in w for w in s["warnings"]))
+
+    def test_a_camera_without_picture_is_a_warning_not_a_block(self):
+        with TemporaryDirectory() as t:
+            s = self.strip(Path(t), REC.replace("ep=rec#2:271s ENDS-IN-29s", "ep=rec#2:271s ENDS-IN-29s nopic=left_wrist") + "\n")
+        self.assertEqual(s["status"]["ep"]["kind"], "rec")
+        self.assertIn("NO PICTURE FROM LEFT_WRIST: demos are recorded without it", s["warnings"])
 
     def test_phases(self):
         with TemporaryDirectory() as t:

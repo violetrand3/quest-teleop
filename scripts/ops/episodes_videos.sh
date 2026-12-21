@@ -25,6 +25,8 @@ set -u
 cd ~/"$1/episodes/$2" || exit 2
 one() {   # <episode dir>/cam_<camera>.mjpeg -> <episode dir>/view_<camera>.mp4 (written aside, then renamed)
   f=$1; e=$(dirname "$f"); c=$(basename "$f" .mjpeg); c=${c#cam_}; out=$e/view_$c.mp4; tmp=$e/.view_$c.mp4.part
+  # a camera that gave no picture during the whole demo leaves an empty recording (the others are still recorded): no video
+  [ -s "$f" ] || { echo "$f: no pictures (the camera sent none in this demo): no video"; return 0; }
   # The camera's own rate, from the episode's meta.json (frames received per second, rounded to a usual rate). Until
   # 2026-11-25 this was 30 for every camera: the RealSense through lab_rgbd.py (YAM_STEREO=depth) gives 15, so those
   # videos ran at double speed (a 5 min demo played in 2.5 min). A view made at another rate is made again.

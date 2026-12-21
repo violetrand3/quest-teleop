@@ -144,7 +144,10 @@ def main(argv: list[str] | None = None) -> int:
     if not eps:
         print("No demo to export: none is accepted on the station's page yet (or use --all for every saved demo).")
         return 1
-    have = [set(json.loads((e / "meta.json").read_text()).get("cameras", {})) & {p.name.removeprefix("cam_").removesuffix(".frames.jsonl") for p in e.glob("cam_*.frames.jsonl")}
+    # a camera counts only where it gave pictures: one that gave none in a demo (left out while it had no picture,
+    # episode_recorder.py) is not in that demo
+    have = [{c for c, v in (json.loads((e / "meta.json").read_text()).get("cameras") or {}).items() if (v or {}).get("frames")}
+            & {p.name.removeprefix("cam_").removesuffix(".frames.jsonl") for p in e.glob("cam_*.frames.jsonl")}
             for e in eps]
     cams = [c for c in a.cams.split(",") if c] or sorted(set.intersection(*have))
     missing = [str(e) for e, h in zip(eps, have) if not set(cams) <= h]

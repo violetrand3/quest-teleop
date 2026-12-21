@@ -45,6 +45,8 @@ def parse_ep(text: str) -> dict:
     """idle / nocam / rec#N:Ts [ENDS-IN-Xs] / saving#N / error, then saved= disc= ref=."""
     counts = {k: int(v) for k, v in re.findall(r"\b(saved|disc|ref)=(\d+)", text)}
     ep = {"kind": "idle", "n": None, "secs": None, "ends_in": None, **{k: counts.get(k, 0) for k in ("saved", "disc", "ref")}}
+    nopic = re.search(r"\bnopic=([\w,]+)", text)
+    ep["nopic"] = nopic.group(1).split(",") if nopic else []  # cameras giving no picture: demos are recorded without them
     if m := re.match(r"rec#(\d+):(\d+)s", text):
         ep.update(kind="rec", n=int(m.group(1)), secs=int(m.group(2)))
         if e := re.search(r"ENDS-IN-(\d+)s", text):
@@ -125,7 +127,9 @@ class Strip:
         if status and status["input"] and status["input"] != "CONNECTED":
             warnings.append(f"HEADSET INPUT {status['input']}")
         if status and status["ep"] and status["ep"]["kind"] == "nocam":
-            warnings.append("A CAMERA SENDS NO PICTURE: a demo cannot start")
+            warnings.append("NO CAMERA SENDS A PICTURE: a demo cannot start")
+        elif status and status["ep"] and status["ep"].get("nopic"):
+            warnings.append(f"NO PICTURE FROM {', '.join(status['ep']['nopic']).upper()}: demos are recorded without it")
         ended = ""
         if phase == "ended":
             ended = ("Both arms are parked at rest and switched off." if '"parked_off": true' in end else
