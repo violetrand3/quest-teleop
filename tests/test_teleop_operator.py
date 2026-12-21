@@ -14,8 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def functions(*names: str) -> str:
-    """the launcher's own definitions of these functions, as text"""
-    lines, out, keep = (ROOT / "scripts" / "teleop").read_text().splitlines(), [], False
+    """the launcher's own definitions of these functions, as text (ask_operator is in scripts/ops/ask_operator.sh)"""
+    lines = ((ROOT / "scripts" / "teleop").read_text() + "\n" + (ROOT / "scripts" / "ops" / "ask_operator.sh").read_text()).splitlines()
+    out, keep = [], False
     for line in lines:
         if any(line.startswith(f"{n}() ") for n in names):
             keep = True
@@ -38,7 +39,8 @@ class Operator(unittest.TestCase):
         script = ("die() { echo \"STOP: $*\"; exit 2; }\n"
                   "lab() { HOME=\"$FAKE_HOME\" bash -c \"$*\"; }\n"  # the lab host: this PC, with a fake home
                   + functions("ask_operator", "operator_link") + "\n" + body)
-        e = dict(os.environ, R=str(self.d / "run"), FAKE_HOME=str(self.home), LAB_DIR="nero-teleop", LAB_HOST="nero-lab", **env)
+        e = dict(os.environ, R=str(self.d / "run"), FAKE_HOME=str(self.home), LAB_DIR="nero-teleop", LAB_HOST="nero-lab", OPERATOR="")
+        e.update(env)
         return subprocess.run(["bash", "-c", script], input=typed, capture_output=True, text=True, env=e)
 
     def test_the_name_is_asked_cleaned_and_remembered(self):
@@ -48,6 +50,15 @@ class Operator(unittest.TestCase):
         r = self.run_bash('ask_operator; echo "NAME=$OPERATOR_NAME"', "\n")  # Enter: the last name typed on this PC
         self.assertIn("[Enter: utsav_k]", r.stdout)
         self.assertIn("NAME=utsav_k", r.stdout)
+
+    def test_at_the_station_pc_a_name_is_typed_each_time(self):
+        # several people record at the station PC itself (LOCAL=1): Enter does not take the last name (issue #28)
+        self.run_bash('ask_operator', "utsav\n", LOCAL="0")
+        r = self.run_bash('ask_operator; echo "NAME=$OPERATOR_NAME"', "\nShamir\n", LOCAL="1")
+        self.assertNotIn("utsav", r.stdout)
+        self.assertIn("A name, please", r.stdout)
+        self.assertIn("NAME=shamir", r.stdout)
+        self.assertIn("STOP: no name given", self.run_bash('ask_operator', "\n\n\n", LOCAL="1").stdout)
 
     def test_no_name_no_session(self):
         r = self.run_bash('ask_operator; echo "NAME=$OPERATOR_NAME"', "\n\n\n")

@@ -21,6 +21,12 @@ SHA-256 of a random key, which only that person has. Everyone else watches and d
     python3 scripts/station_server.py --dir ~/nero-teleop --remove-reviewer NAME
     python3 scripts/station_server.py --dir ~/nero-teleop --list-reviewers
     (from an operator's PC: scripts/teleop reviewers <station> [add|remove NAME])
+
+Who recorded a session is the link by_operator/<name>/<session> (scripts/teleop asks the name). One filed under the
+wrong person is moved with:
+
+    python3 scripts/station_server.py --dir ~/nero-teleop --recorded-by SESSION NAME
+    (from an operator's PC: scripts/teleop recorded-by <station> <session> <name>)
     /api/status            the station's state as JSON (scripts/teleop stations reads it)
 
     python3 scripts/station_server.py --station nero-lab --dir ~/nero-teleop [--bind ADDRESS ...] [--port 8800]
@@ -622,6 +628,30 @@ def serve(station: Station, binds: list[str], port: int) -> list[ThreadingHTTPSe
     return servers
 
 
+OPERATOR = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")  # as scripts/teleop files a name: lower case, letters, digits, _ -
+
+
+def set_operator(d: Path, session: str, name: str) -> tuple[str, str]:
+    """file SESSION under NAME: by_operator/NAME/SESSION -> ../../episodes/SESSION, and any other person's link to it
+    removed. Returns (who it was under before, or "", an error or "")."""
+    name = name.lower()
+    if not NAME.match(session) or not (d / "episodes" / session).is_dir():
+        return "", f"there is no session {session} in {d / 'episodes'}"
+    if not OPERATOR.match(name):
+        return "", "a name is one word: lower-case letters and digits, _ or -, at most 32"
+    before = ""
+    root = d / "by_operator"
+    if root.is_dir():
+        for who in root.iterdir():
+            link = who / session
+            if who.is_dir() and link.is_symlink():
+                before = who.name if who.name != name else before
+                link.unlink()
+    (root / name).mkdir(parents=True, exist_ok=True)
+    (root / name / session).symlink_to(Path("..") / ".." / "episodes" / session)
+    return before, ""
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--station", help="its name: config/stations/<name>.conf in --dir (needed to serve)")
@@ -632,11 +662,20 @@ def main(argv: list[str] | None = None) -> int:
     who.add_argument("--add-reviewer", metavar="NAME", help="make NAME a reviewer (or give them a new key): prints the key once")
     who.add_argument("--remove-reviewer", metavar="NAME", help="NAME is no longer a reviewer (their key stops working)")
     who.add_argument("--list-reviewers", action="store_true", help="who may accept and reject demos here")
+    who.add_argument("--recorded-by", nargs=2, metavar=("SESSION", "NAME"), help="file SESSION under NAME (who recorded it)")
     a = ap.parse_args(argv)
     d = a.dir.expanduser().resolve()
     if not d.is_dir():
         print(f"error: {d} is not a folder", file=sys.stderr)
         return 2
+    if a.recorded_by is not None:
+        session, name = a.recorded_by
+        before, err = set_operator(d, session, name)
+        if err:
+            print(f"error: {err}", file=sys.stderr)
+            return 2
+        print(f"{session}: recorded by {name.lower()}" + (f" (it was filed under {before})" if before else "") + ".")
+        return 0
     rv = Reviewers(d)
     if a.add_reviewer is not None:
         if not REVIEWER.match(a.add_reviewer):

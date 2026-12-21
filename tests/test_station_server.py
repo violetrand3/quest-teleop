@@ -271,5 +271,48 @@ class ReviewerList(unittest.TestCase):
             self.assertEqual(station_server.main(["--dir", str(d)]), 2)  # serving needs --station
 
 
+class RecordedBy(unittest.TestCase):
+    """a session filed under the wrong person is moved (issue #28)"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = Path(self.tmp.name)
+        (self.d / "episodes" / "nerorec_1").mkdir(parents=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def links(self) -> dict:
+        root = self.d / "by_operator"
+        return {f"{w.name}/{l.name}": l.resolve() for w in root.iterdir() for l in w.iterdir()} if root.is_dir() else {}
+
+    def test_filed_then_moved_to_the_right_person(self):
+        self.assertEqual(station_server.set_operator(self.d, "nerorec_1", "Utsav"), ("", ""))
+        target = (self.d / "episodes" / "nerorec_1").resolve()
+        self.assertEqual(self.links(), {"utsav/nerorec_1": target})
+        self.assertEqual(station_server.set_operator(self.d, "nerorec_1", "shamir"), ("utsav", ""))
+        self.assertEqual(self.links(), {"shamir/nerorec_1": target})
+        self.assertEqual(station_server.set_operator(self.d, "nerorec_1", "shamir"), ("", ""))  # again: nothing changes
+        self.assertEqual(self.links(), {"shamir/nerorec_1": target})
+        self.assertTrue((self.d / "episodes" / "nerorec_1").is_dir())  # the session itself is never moved
+
+    def test_refused(self):
+        for session, name in (("nerorec_2", "utsav"), ("../episodes", "utsav"), ("nerorec_1", "two words"), ("nerorec_1", "../x"),
+                              ("nerorec_1", "")):
+            with self.subTest(session=session, name=name):
+                self.assertNotEqual(station_server.set_operator(self.d, session, name)[1], "")
+        self.assertEqual(self.links(), {})
+
+    def test_the_command(self):
+        import contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            station_server.main(["--dir", str(self.d), "--recorded-by", "nerorec_1", "utsav"])
+            self.assertEqual(station_server.main(["--dir", str(self.d), "--recorded-by", "nerorec_1", "Harshad"]), 0)
+        self.assertIn("nerorec_1: recorded by harshad (it was filed under utsav).", out.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(station_server.main(["--dir", str(self.d), "--recorded-by", "nope", "harshad"]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
