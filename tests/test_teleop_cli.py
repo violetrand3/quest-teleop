@@ -6,13 +6,15 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
 import stations  # noqa: E402
 import teleop_cli  # noqa: E402
 
@@ -233,6 +235,52 @@ class Commands(unittest.TestCase):
         self.assertEqual(teleop_cli.LEGACY["nero"]["record"], "nero-record")
         self.assertEqual(teleop_cli.LEGACY["yam"]["try"], "yam-try")
         self.assertEqual(teleop_cli.LEGACY["xarm6"]["record"], "record")
+
+
+@unittest.skipIf(os.name == "nt", "bash")
+class Routing(unittest.TestCase):
+    """scripts/teleop hands every station command to teleop_cli.py, so a mistyped station name is reported as such;
+    only the xArm's own "try|record [minutes]" stays in the bash script (issue #29). Runs scripts/teleop with a PATH
+    where python3 only records a call to teleop_cli.py, and adb, ssh and rsync are missing: the old commands then stop
+    at their first check ("'adb' is not installed"), before they touch anything."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        b = Path(cls.tmp.name)
+        for d in os.environ.get("PATH", "").split(os.pathsep):
+            if not os.path.isdir(d):
+                continue
+            for f in os.listdir(d):
+                src, dst = os.path.join(d, f), b / f
+                if f in ("adb", "ssh", "rsync", "python3") or dst.exists() or not os.access(src, os.X_OK):
+                    continue
+                dst.symlink_to(src)
+        py = b / "python3"
+        py.write_text(f'#!/bin/sh\ncase "$1" in *teleop_cli.py) shift; echo "CLI $*"; exit 0;; esac\nexec "{sys.executable}" "$@"\n')
+        py.chmod(0o755)
+        cls.env = dict(os.environ, PATH=str(b), HOME=cls.tmp.name)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_teleop(self, *args: str) -> str:
+        r = subprocess.run(["bash", str(ROOT / "scripts" / "teleop"), *args], env=self.env, capture_output=True, text=True, timeout=60)
+        return r.stdout + r.stderr
+
+    def test_station_commands_go_to_the_front_end_whatever_follows(self):
+        for args in (["record", "nero-lb"], ["try", "xarm"], ["record", "10x"], ["record", "../x"], ["check", "nero-lb"],
+                     ["sim"], ["install"], ["practice", "nero-lb", "reach"], ["record", "nero-lab"]):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_teleop(*args).strip(), "CLI " + " ".join(args))
+
+    def test_only_the_xarms_try_and_record_with_minutes_or_nothing_stay_here(self):
+        for args in (["record"], ["try"], ["record", "10"], ["try", "5"]):
+            with self.subTest(args=args):
+                out = self.run_teleop(*args)
+                self.assertNotIn("CLI", out)
+                self.assertIn("'adb' is not installed", out)
 
 
 @unittest.skipIf(os.name == "nt", "bash")
