@@ -165,6 +165,29 @@ class EpisodeRecorderTests(unittest.TestCase):
         e.delete()
         self.assertEqual(list(d.iterdir()), [])
 
+    def test_frames_taken_after_the_end_are_taken_out_when_the_stop_command_comes(self) -> None:
+        import episode_cameras as ec
+
+        d = Path(self.tmp.name) / "late_ep"
+        d.mkdir()
+        e = ec.Episode(d, 0, ["wrist", "fixed", "silent"])
+        for t, n in ((10, 1), (20, 2), (30, 3), (31, 4)):  # 30 and 31 came in before the stop command, for t1 = 25
+            e.add("wrist", t, b"\xff\xd8" + bytes([n]) * n + b"\xff\xd9")
+        e.add("fixed", 15, b"\xff\xd8f\xff\xd9")
+        e.add("fixed", 40, b"\xff\xd8g\xff\xd9")
+        e.end_at(25)
+        e.add("wrist", 41, b"\xff\xd8late\xff\xd9")  # after the command: never written
+        stats = e.close()
+        fr = ei.rows(d / "cam_wrist.frames.jsonl")
+        self.assertEqual([f["t"] for f in fr], [10, 20])
+        video = (d / "cam_wrist.mjpeg").read_bytes()
+        self.assertEqual(video, b"\xff\xd8\x01\xff\xd9\xff\xd8\x02\x02\xff\xd9")
+        self.assertEqual(sum(f["len"] for f in fr), len(video))
+        self.assertEqual((stats["wrist"]["frames"], stats["wrist"]["bytes"], stats["wrist"]["last_t"], stats["wrist"]["max_gap_ms"]),
+                         (2, len(video), 20, 0.0))
+        self.assertEqual(([f["t"] for f in ei.rows(d / "cam_fixed.frames.jsonl")], stats["fixed"]["frames"]), ([15], 1))
+        self.assertEqual(stats["silent"]["frames"], 0)
+
     def test_a_held_or_missing_button_never_starts_an_episode(self) -> None:
         self.make()
         self.ticks(10, a=True)  # held from the start: no release was seen

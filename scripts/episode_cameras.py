@@ -108,6 +108,9 @@ class Episode:
         self.files: dict[str, tuple[BinaryIO, TextIO]] = {}
         self.stats = {c: {"frames": 0, "bytes": 0, "first_t": None, "last_t": None, "max_gap_ms": 0.0} for c in cams}
         self.past_end: set = set()
+        # each camera's last frames, as (t, index file position, video offset, max gap and last t before it): what
+        # end_at() needs to take out frames that came in before the stop command but were taken after its t1
+        self.recent: dict[str, collections.deque] = {c: collections.deque(maxlen=64) for c in cams}
         self.video: dict[str, Path] = {}  # named at the camera's first frame: .mjpeg, or .pngs for a camera that sends PNG
         for c in cams:
             self.files[c] = (None, (directory / f"cam_{c}.frames.jsonl").open("x", encoding="utf-8"))  # type: ignore[assignment]
@@ -123,12 +126,38 @@ class Episode:
             self.video[cam] = self.dir / f"cam_{cam}.{'pngs' if jpeg[:8] == PNG else 'mjpeg'}"
             fv = self.video[cam].open("xb")
             self.files[cam] = (fv, fi)
+        self.recent[cam].append((t, fi.tell(), s["bytes"], s["max_gap_ms"], s["last_t"]))
         fi.write(json.dumps({"i": s["frames"], "t": t, "off": s["bytes"], "len": len(jpeg)}, separators=(",", ":")) + "\n")
         fv.write(jpeg)
         if s["last_t"] is not None:
             s["max_gap_ms"] = max(s["max_gap_ms"], round((t - s["last_t"]) / 1e6, 1))
         s["first_t"] = t if s["first_t"] is None else s["first_t"]
         s["frames"], s["bytes"], s["last_t"] = s["frames"] + 1, s["bytes"] + len(jpeg), t
+
+    def end_at(self, t1: int) -> None:
+        """The stop command came, for t1. A frame taken just after t1 can be here before the command (the camera
+        threads and the command race by a fraction of a millisecond): it is taken out again, so every frame of the
+        episode lies within t0..t1."""
+        self.t1 = t1
+        for c, recent in self.recent.items():
+            cut, n = None, 0
+            while recent and recent[-1][0] > t1:
+                cut, n = recent.pop(), n + 1
+            if cut is None:
+                continue
+            _, pos, off, gap, last = cut
+            fv, fi = self.files[c]
+            fi.flush()
+            fi.seek(pos)
+            fi.truncate()
+            fv.flush()
+            fv.seek(off)
+            fv.truncate()
+            s = self.stats[c]
+            s["frames"], s["bytes"], s["max_gap_ms"], s["last_t"] = s["frames"] - n, off, gap, last
+            if s["frames"] == 0:
+                s["first_t"] = None
+            self.past_end.add(c)
 
     def close(self) -> dict:
         for c, (fv, fi) in self.files.items():
@@ -216,7 +245,8 @@ def main(argv: list[str] | None = None) -> int:
                     ep = None
                     emit("error", what="start", error=f"{type(e).__name__}: {e}"[:200])
             elif cmd == "stop" and ep is not None:
-                ep.t1, ep.stop_deadline = int(c["t1"]), now + STOP_GRACE_S
+                ep.end_at(int(c["t1"]))
+                ep.stop_deadline = now + STOP_GRACE_S
             elif cmd == "discard" and ep is not None:
                 d = ep.dir
                 ep.delete()
