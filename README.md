@@ -87,3 +87,7 @@ python3 -m unittest discover -s tests
 Tests that replay saved recordings are skipped when `data/` is absent, and the YAM simulation tests off the lab host
 (on it: `/home/dev/yam/i2rt/.venv/bin/python -m unittest tests.test_yam_sim`). The SDK loopback tests need the xArm
 Python SDK (or `XARM_SDK_SRC` pointing at a copy of its source).
+
+GitHub runs the same suite on every pull request (`.github/workflows/tests.yml`), on Python 3.12 (the NERO PC's) and
+3.10 (the xArm PC's), with numpy and the xArm SDK installed; the result shows on the pull request. Tests that need lab
+hardware or lab-only files skip themselves there.
