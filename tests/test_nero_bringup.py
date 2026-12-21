@@ -16,8 +16,9 @@ sys.path.insert(0, str(ROOT / "scripts"))
 try:
     import nero_real
     from nero_setup import READY
-except ImportError:  # MuJoCo / mink missing
+except ImportError:  # MuJoCo / mink missing: the tests below are skipped, but their class body still needs READY
     nero_real = None
+    READY = [0.0] * 7
 
 
 class StandInHelper:

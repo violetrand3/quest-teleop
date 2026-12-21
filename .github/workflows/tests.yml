@@ -1,0 +1,42 @@
+# Runs the test suite on every pull request (and on pushes to nero/main), so a reviewer sees on the pull request
+# whether the change passes before reviewing it. Issue #27.
+#
+# What runs here: everything that needs no lab hardware and no lab-only files. numpy and the xArm Python SDK (the
+# version installed on the xArm PC) are installed, so the xArm loopback tests run against a stand-in controller.
+# Skipped here, by the tests themselves: the NERO simulation tests (they need the compiled NERO cell, which is not in
+# this repo), the YAM simulation tests (i2rt), replays of saved recordings (data/ is not in the repo) and the headset
+# app's C++ checks (its source is not in the repo).
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [nero, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unittest:
+    name: unittest (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.12: the NERO PC's environment. 3.10: the xArm PC's.
+        python: ["3.12", "3.10"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install what the tests use
+        run: python -m pip install --quiet numpy xarm-python-sdk==1.18.4
+      - name: Run the tests
+        run: python -m unittest discover -s tests
