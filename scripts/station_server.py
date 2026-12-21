@@ -12,6 +12,15 @@ in a browser instead of copying them with the launcher:
     /zip/small/<session>.zip   the same with the small copies (scripts/episodes_previews.py) instead of the videos
     POST /review/<session>/<episode>   a reviewer accepts or rejects a demo, with a note (reviews/<session>.json; the
                            only thing this server writes, never the recordings); /api/reviews/<session> reads them
+    /reviewer              a reviewer signs in with their key (once a browser): only they see Accept and Reject
+
+Reviewers are kept on the station PC only, in reviewers.json of --dir (never in the repository): a name and the
+SHA-256 of a random key, which only that person has. Everyone else watches and downloads, and sees the verdicts.
+
+    python3 scripts/station_server.py --dir ~/nero-teleop --add-reviewer NAME      prints NAME's new key, once
+    python3 scripts/station_server.py --dir ~/nero-teleop --remove-reviewer NAME
+    python3 scripts/station_server.py --dir ~/nero-teleop --list-reviewers
+    (from an operator's PC: scripts/teleop reviewers <station> [add|remove NAME])
     /api/status            the station's state as JSON (scripts/teleop stations reads it)
 
     python3 scripts/station_server.py --station nero-lab --dir ~/nero-teleop [--bind ADDRESS ...] [--port 8800]
@@ -23,10 +32,13 @@ Tailscale network reach it. It needs only Python's standard library (the station
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import html
 import ipaddress
 import json
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -48,7 +60,57 @@ CHUNK = 1 << 20
 
 REVIEW_LOCK = threading.Lock()
 VERDICTS = {"accepted": "Accepted", "rejected": "Rejected", "": "To review"}
-REVIEWER = re.compile(r"^[A-Za-z][A-Za-z0-9 ._-]{0,39}$")
+REVIEWER = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,39}$")  # a reviewer's name in reviewers.json
+COOKIE = "teleop_reviewer"
+KEY = re.compile(r"^[A-Za-z0-9_-]{20,100}$")
+
+
+def _key_hash(key: str) -> str:
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+class Reviewers:
+    """reviewers.json in the installed copy: {name: {"key_sha256", "added"}}. Only on the station PC: the install
+    (scripts/teleop sync) never copies, moves or removes it."""
+
+    def __init__(self, d: Path):
+        self.file = d / "reviewers.json"
+
+    def all(self) -> dict:
+        return _read_json(self.file)
+
+    def who(self, key: str) -> str | None:
+        """the reviewer whose key this is, or None"""
+        if not key or not KEY.match(key):
+            return None
+        h = _key_hash(key)
+        found = None
+        for name, r in self.all().items():
+            if isinstance(r, dict) and hmac.compare_digest(str(r.get("key_sha256", "")), h):
+                found = name
+        return found
+
+    def _save(self, all_: dict) -> None:
+        tmp = self.file.with_name(".reviewers.json.part")
+        tmp.write_text(json.dumps(all_, indent=1))
+        tmp.chmod(0o600)
+        tmp.replace(self.file)
+
+    def add(self, name: str) -> str:
+        """a new key for name (replacing an earlier one): returned once, only its hash is kept"""
+        key = secrets.token_urlsafe(24)
+        all_ = self.all()
+        all_[name] = {"key_sha256": _key_hash(key), "added": time.strftime("%Y-%m-%d %H:%M:%S %z")}
+        self._save(all_)
+        return key
+
+    def remove(self, name: str) -> bool:
+        all_ = self.all()
+        if name not in all_:
+            return False
+        del all_[name]
+        self._save(all_)
+        return True
 
 
 class Station:
@@ -58,6 +120,7 @@ class Station:
         self.name, self.dir = name, d.expanduser().resolve()
         self.episodes = self.dir / "episodes"
         self.reviews_dir = self.dir / "reviews"  # reviews/<session>.json: kept apart from the recordings, never changed by them
+        self.reviewers = Reviewers(self.dir)
         self.title, self.robot = name, ""
         f = self.dir / "config" / "stations" / f"{name}.conf"
         if not f.exists():  # a copy installed before stations existed: this program's own checkout
@@ -191,7 +254,7 @@ a{color:#1a5fb4}.demo{background:#fff;border:1px solid #ddd;border-radius:8px;pa
 .vids{display:flex;flex-wrap:wrap;gap:12px;margin-top:8px}.vid{width:480px;max-width:100%}
 video{width:100%;background:#000;border-radius:4px}.muted{color:#777}.warn{color:#a4471b}.ok{color:#1f7a3a}
 form.rv{margin:8px 0 2px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}form.rv input{padding:4px 6px;border:1px solid #ccc;border-radius:4px}
-form.rv input[name=note]{flex:1;min-width:200px}form.rv input.by{width:110px}form.rv button{padding:4px 10px;border:1px solid #bbb;border-radius:4px;background:#fafafa;cursor:pointer}
+form.rv input[name=note]{flex:1;min-width:200px}div.rv{margin:8px 0 2px}form.inline{display:inline}form.inline button{padding:1px 8px}form.rv button{padding:4px 10px;border:1px solid #bbb;border-radius:4px;background:#fafafa;cursor:pointer}
 .verdict{font-weight:600;padding:2px 8px;border-radius:10px}.verdict.accepted{background:#e3f4e8;color:#1f7a3a}
 .verdict.rejected{background:#fbe9e2;color:#a4471b}.verdict.none{background:#eee;color:#666}"""
 
@@ -212,7 +275,7 @@ def state_html(st: dict) -> str:
             f"<span class='muted'>({html.escape(st['time'])})</span></div>")
 
 
-def home(stn: Station, who: str | None = None) -> bytes:
+def home(stn: Station, who: str | None = None, reviewer: str | None = None) -> bytes:
     st = stn.status()
     rows = "".join(
         f"<tr><td><a href='/s/{quote(s['name'])}/'>{html.escape(s['name'])}</a></td>"
@@ -227,7 +290,8 @@ def home(stn: Station, who: str | None = None) -> bytes:
                                      + [f"<b>{html.escape(p)}</b>" if p == who else _who_link(p) for p in people]) + "</p>") if people else ""
     heading = f"Recorded sessions by {html.escape(who)}" if who else "Recorded sessions"
     return page(stn.title, f"<h1>{html.escape(stn.title)}</h1><div class='sub'>Station <b>{html.escape(stn.name)}</b>"
-                f"{' · robot ' + html.escape(stations.ROBOTS.get(stn.robot, stn.robot)) if stn.robot else ''}</div>"
+                f"{' · robot ' + html.escape(stations.ROBOTS.get(stn.robot, stn.robot)) if stn.robot else ''}"
+                f" · {reviewer_line(reviewer, '/o/' + quote(who) + '/' if who else '/')}</div>"
                 f"{state_html(st)}<h2>{heading}</h2>{pick}{table}")
 
 
@@ -245,7 +309,7 @@ def _who_link(name: str) -> str:
     return f"<a href='/o/{quote(name)}/'>{html.escape(name)}</a>"
 
 
-def session_page(stn: Station, s: str, sdir: Path) -> bytes:
+def session_page(stn: Station, s: str, sdir: Path, reviewer: str | None = None) -> bytes:
     eps = stn.episodes_of(sdir)
     reviews = stn.reviews(s)
     parts = []
@@ -271,11 +335,11 @@ def session_page(stn: Station, s: str, sdir: Path) -> bytes:
         v = r.get("verdict", "")
         said = (f" by {html.escape(r.get('by', '?'))}, {html.escape(r.get('at', '')[:16])}" if v else "") + \
                (f": “{html.escape(r.get('note', ''))}”" if r.get("note") else "")
-        form = (f"<form class='rv' method='post' action='/review/{quote(s)}/{quote(e['name'])}'>"
-                f"<span class='verdict {v or 'none'}'>{VERDICTS.get(v, v)}</span>{said} "
+        verdict = f"<span class='verdict {v or 'none'}'>{VERDICTS.get(v, v)}</span>{said}"
+        form = (f"<form class='rv' method='post' action='/review/{quote(s)}/{quote(e['name'])}'>{verdict} "
                 f"<input name='note' placeholder='note (what was good or wrong)' maxlength='300' value='{html.escape(r.get('note', ''), quote=True)}'>"
-                f"<input name='by' class='by' placeholder='your name' maxlength='40' required>"
-                f"<button name='verdict' value='accepted'>Accept</button><button name='verdict' value='rejected'>Reject</button></form>")
+                f"<button name='verdict' value='accepted'>Accept</button><button name='verdict' value='rejected'>Reject</button></form>"
+                if reviewer else f"<div class='rv'>{verdict}</div>")
         parts.append(f"<div class='demo' id='{html.escape(e['name'])}'><b>{html.escape(e['name'].replace('_', ' '))}</b> · {' · '.join(info)}"
                      f"{form}<div class='vids'>{vids}</div></div>")
     n_vids = sum(len(e["videos"]) for e in eps)
@@ -286,16 +350,31 @@ def session_page(stn: Station, s: str, sdir: Path) -> bytes:
              f"<span class='muted'>({_size(sum(v['preview_bytes'] for e in eps for v in e['videos']))}, one .zip, 480 high)</span>"
              if n_small else "") + "</p>") if n_vids else ""
     return page(f"{s} · {stn.title}", f"<p><a href='/'>← {html.escape(stn.title)}</a></p><h1>{html.escape(s)}</h1>"
-                f"<div class='sub'>{len(eps)} demos</div>{dl}{''.join(parts) or '<p class=muted>No demos in this session.</p>'}"
-                + REMEMBER_NAME)
+                f"<div class='sub'>{len(eps)} demos · {reviewer_line(reviewer, f'/s/{quote(s)}/')}</div>"
+                f"{dl}{''.join(parts) or '<p class=muted>No demos in this session.</p>'}")
 
 
-# the reviewer's name, typed once in this browser
-REMEMBER_NAME = """<script>
-const k = "teleop_reviewer", n = localStorage.getItem(k) || "";
-document.querySelectorAll("input.by").forEach(i => { i.value = n; i.addEventListener("change", () => localStorage.setItem(k, i.value)); });
-document.querySelectorAll("form.rv").forEach(f => f.addEventListener("submit", () => localStorage.setItem(k, f.querySelector("input.by").value)));
-</script>"""
+def reviewer_line(reviewer: str | None, here: str) -> str:
+    if reviewer:
+        return (f"reviewing as <b>{html.escape(reviewer)}</b> "
+                f"<form class='inline' method='post' action='/reviewer/out'><input type='hidden' name='next' value='{html.escape(here, quote=True)}'>"
+                f"<button>sign out</button></form>")
+    return f"<a href='/reviewer?next={quote(here)}'>reviewers: sign in to accept or reject</a>"
+
+
+def signin_page(nxt: str, wrong: bool = False) -> bytes:
+    return page("Reviewer sign-in", "<h1>Reviewer sign-in</h1>"
+                + ("<p class='warn'>That key is not a reviewer's key here.</p>" if wrong else "")
+                + "<p>Paste the reviewer key you were given (once a browser: this browser then remembers it).</p>"
+                f"<form method='post' action='/reviewer'><input type='hidden' name='next' value='{html.escape(nxt, quote=True)}'>"
+                "<input name='key' type='password' autocomplete='current-password' size='40' required> <button>Sign in</button></form>"
+                "<p class='muted'>No key? Ask whoever runs this station to add you as a reviewer "
+                "(scripts/teleop reviewers &lt;station&gt; add &lt;name&gt;).</p>")
+
+
+def _next(v: str) -> str:
+    """where to go after signing in: a page of this server only"""
+    return v if v.startswith("/") and not v.startswith("//") and "\\" not in v else "/"
 
 
 # -- the server --------------------------------------------------------------------------------------------------------
@@ -342,10 +421,13 @@ class Handler(BaseHTTPRequestHandler):
         stn = self.station
         try:
             if path == "/":
-                return self.send(200, home(stn))
+                return self.send(200, home(stn, reviewer=self.reviewer()))
+            if path == "/reviewer":
+                q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+                return self.send(200, signin_page(_next(q.get("next", ["/"])[0])))
             m = re.fullmatch(r"/o/([^/]+)/?", path)
             if m:
-                return self.send(200, home(stn, m.group(1))) if NAME.match(m.group(1)) else self.not_found()
+                return self.send(200, home(stn, m.group(1), self.reviewer())) if NAME.match(m.group(1)) else self.not_found()
             m = re.fullmatch(r"/api/reviews/([^/]+)", path)
             if m:
                 return self.send(200, json.dumps(stn.reviews(m.group(1))).encode(), "application/json") \
@@ -355,7 +437,7 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/s/([^/]+)/?", path)
             if m:
                 sdir = stn.session_dir(m.group(1))
-                return self.send(200, session_page(stn, m.group(1), sdir)) if sdir else self.not_found()
+                return self.send(200, session_page(stn, m.group(1), sdir, self.reviewer())) if sdir else self.not_found()
             m = re.fullmatch(r"/v/([^/]+)/([^/]+)/([^/]+)", path)
             if m:
                 f = stn.video(*m.groups())
@@ -368,38 +450,78 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return None  # the viewer closed the page or stopped a download
 
-    def do_POST(self):  # noqa: N802
-        """POST /review/<session>/<episode>: verdict (accepted | rejected), note, by (the reviewer's name). The only
-        thing this server writes: reviews/<session>.json, never the recordings."""
-        if not self.host_ok():
-            return self.refuse_host()
-        path = unquote(self.path.split("?", 1)[0])
-        m = re.fullmatch(r"/review/([^/]+)/([^/]+)", path)
-        stn = self.station
-        if not m or stn.session_dir(m.group(1)) is None or not NAME.match(m.group(2)) \
-                or not (stn.session_dir(m.group(1)) / m.group(2)).is_dir():
-            return self.not_found()
+    def reviewer(self) -> str | None:
+        """the signed-in reviewer: the key in this browser's cookie, checked against reviewers.json"""
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == COOKIE:
+                return self.station.reviewers.who(v)
+        return None
+
+    def see_other(self, where: str, cookie: str | None = None) -> None:
+        self.send_response(303)
+        self.send_header("Location", where)
+        if cookie is not None:
+            self.send_header("Set-Cookie", cookie)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def read_form(self) -> dict[str, str] | None:
+        """the posted form, or None after refusing it (another site's page, a bad or too long body)"""
         # from this server's own page only (a page elsewhere cannot make a browser post here)
         origin = self.headers.get("Origin")
         if origin and origin.split("://", 1)[-1] != (self.headers.get("Host") or ""):
-            return self.send(403, page("Refused", "<h1>Refused</h1><p>Reviews are made from this station's own page.</p>"))
+            self.send(403, page("Refused", "<h1>Refused</h1><p>Reviews are made from this station's own page.</p>"))
+            return None
         n = self.headers.get("Content-Length") or "0"
         n = int(n) if n.isdigit() else -1  # not a plain number (or below 0): refused, not read
         if n < 0:
-            return self.send(400, page("Not saved", "<h1>Not saved</h1>"))
+            self.send(400, page("Not saved", "<h1>Not saved</h1>"))
+            return None
         if n > 4096:
-            return self.send(413, page("Too long", "<h1>Too long</h1>"))
-        form = {k: v[0] for k, v in parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items()}
-        verdict, by = form.get("verdict", ""), " ".join(form.get("by", "").split())
+            self.send(413, page("Too long", "<h1>Too long</h1>"))
+            return None
+        return {k: v[0] for k, v in parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items()}
+
+    def do_POST(self):  # noqa: N802
+        """POST /review/<session>/<episode>: verdict (accepted | rejected) and note, from a signed-in reviewer. The only
+        thing this server writes: reviews/<session>.json, never the recordings. POST /reviewer: sign in with a key
+        (a cookie for a year, sent only by this server's own pages); /reviewer/out: sign out."""
+        if not self.host_ok():
+            return self.refuse_host()
+        path = unquote(self.path.split("?", 1)[0])
+        stn = self.station
+        if path == "/reviewer":
+            form = self.read_form()
+            if form is None:
+                return None
+            key, nxt = form.get("key", "").strip(), _next(form.get("next", "/"))
+            if stn.reviewers.who(key) is None:
+                return self.send(403, signin_page(nxt, wrong=True))
+            return self.see_other(nxt, f"{COOKIE}={key}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
+        if path == "/reviewer/out":
+            form = self.read_form()
+            if form is None:
+                return None
+            return self.see_other(_next(form.get("next", "/")), f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
+        m = re.fullmatch(r"/review/([^/]+)/([^/]+)", path)
+        if not m or stn.session_dir(m.group(1)) is None or not NAME.match(m.group(2)) \
+                or not (stn.session_dir(m.group(1)) / m.group(2)).is_dir():
+            return self.not_found()
+        form = self.read_form()
+        if form is None:
+            return None
+        by = self.reviewer()
+        if by is None:
+            return self.send(403, page("Not saved", "<h1>Not saved: reviewers only</h1><p>Only a reviewer accepts or rejects demos. "
+                                       f"<a href='/reviewer?next={quote('/s/' + m.group(1) + '/')}'>Sign in</a> with your reviewer key.</p>"))
+        verdict = form.get("verdict", "")
         note = " ".join(form.get("note", "").split())[:300]
-        if verdict not in ("accepted", "rejected") or not REVIEWER.match(by):
-            return self.send(400, page("Not saved", "<h1>Not saved</h1><p>Give your name (letters first) and press Accept or Reject.</p>"
+        if verdict not in ("accepted", "rejected"):
+            return self.send(400, page("Not saved", "<h1>Not saved</h1><p>Press Accept or Reject.</p>"
                                        f"<p><a href='/s/{quote(m.group(1))}/'>Back</a></p>"))
         stn.review(m.group(1), m.group(2), verdict, note, by)
-        self.send_response(303)
-        self.send_header("Location", f"/s/{quote(m.group(1))}/#{quote(m.group(2))}")
-        self.send_header("Content-Length", "0")
-        self.end_headers()
+        self.see_other(f"/s/{quote(m.group(1))}/#{quote(m.group(2))}")
 
     def file(self, f: Path) -> None:
         """the file, or the part asked for (Range: bytes=a-b), so a video can be watched from any point"""
@@ -502,15 +624,44 @@ def serve(station: Station, binds: list[str], port: int) -> list[ThreadingHTTPSe
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--station", required=True, help="its name: config/stations/<name>.conf in --dir")
+    ap.add_argument("--station", help="its name: config/stations/<name>.conf in --dir (needed to serve)")
     ap.add_argument("--dir", required=True, type=Path, help="the installed copy on this PC (its episodes/ are shown)")
     ap.add_argument("--bind", action="append", help="an address to listen on (repeatable; default: 127.0.0.1 and the Tailscale address)")
     ap.add_argument("--port", type=int, default=PORT)
+    who = ap.add_mutually_exclusive_group()
+    who.add_argument("--add-reviewer", metavar="NAME", help="make NAME a reviewer (or give them a new key): prints the key once")
+    who.add_argument("--remove-reviewer", metavar="NAME", help="NAME is no longer a reviewer (their key stops working)")
+    who.add_argument("--list-reviewers", action="store_true", help="who may accept and reject demos here")
     a = ap.parse_args(argv)
-    stn = Station(a.station, a.dir)
-    if not stn.dir.is_dir():
-        print(f"error: {stn.dir} is not a folder", file=sys.stderr)
+    d = a.dir.expanduser().resolve()
+    if not d.is_dir():
+        print(f"error: {d} is not a folder", file=sys.stderr)
         return 2
+    rv = Reviewers(d)
+    if a.add_reviewer is not None:
+        if not REVIEWER.match(a.add_reviewer):
+            print("error: a reviewer's name is one word: letters first, then letters, digits, . _ -", file=sys.stderr)
+            return 2
+        again = a.add_reviewer in rv.all()
+        key = rv.add(a.add_reviewer)
+        print(f"{a.add_reviewer} is {'given a new key (the old one no longer works)' if again else 'now a reviewer'}. "
+              f"Their key (shown only this once; send it to them privately):\n\n    {key}\n\n"
+              "They open the demos page, click 'reviewers: sign in' and paste it (once a browser).")
+        return 0
+    if a.remove_reviewer is not None:
+        if rv.remove(a.remove_reviewer):
+            print(f"{a.remove_reviewer} is no longer a reviewer (their key no longer works; their past verdicts stay).")
+            return 0
+        print(f"{a.remove_reviewer} is not a reviewer here.", file=sys.stderr)
+        return 1
+    if a.list_reviewers:
+        all_ = rv.all()
+        print("Reviewers: " + (", ".join(f"{n} (since {r.get('added', '?')[:10]})" for n, r in sorted(all_.items())) if all_ else "none yet"))
+        return 0
+    if not a.station:
+        print("error: --station is needed to serve the demos page", file=sys.stderr)
+        return 2
+    stn = Station(a.station, d)
     binds = a.bind or ["127.0.0.1"]
     try:
         serve(stn, binds, a.port)

@@ -7,6 +7,8 @@
     scripts/teleop try     <station> [min]  the REAL arms, without recording: THEY MOVE (min: xArm6 only)
     scripts/teleop record  <station> [min]  the real arms, recording demos: THEY MOVE (min: xArm6 only)
     scripts/teleop install <station>        install this checkout's programs on the station's PC
+    scripts/teleop reviewers <station> [list | add NAME | remove NAME]
+                                            who may accept and reject demos on the station's demos page
 
 (python3 scripts/teleop_cli.py ... is the same, also where there is no bash: Windows.)
 
@@ -626,6 +628,31 @@ def export(argv: list[str]) -> int:
     return subprocess.call(argv2, stdin=subprocess.DEVNULL)
 
 
+def reviewers(args: list[str]) -> int:
+    """scripts/teleop reviewers <station> [list | add NAME | remove NAME]: who may accept and reject demos on the
+    station's demos page. Kept on the station PC only (reviewers.json in its installed copy), never in the repository."""
+    if not args or (args[1:2] and args[1] not in ("list", "add", "remove")) or (args[1:2] in (["add"], ["remove"]) and len(args) != 3):
+        print("usage: scripts/teleop reviewers <station> [list | add NAME | remove NAME]", file=sys.stderr)
+        return 2
+    st = {s.name: s for s in stations.load()}.get(args[0])
+    if st is None or st.problem:
+        print(f"There is no usable station '{args[0]}' (scripts/teleop stations).", file=sys.stderr)
+        return 2
+    what = args[1] if len(args) > 1 else "list"
+    flag = {"list": ["--list-reviewers"], "add": ["--add-reviewer", args[-1]], "remove": ["--remove-reviewer", args[-1]]}[what]
+    d = st.dir if st.dir.startswith("/") else f"$HOME/{st.dir}"
+    script = f'python3 "{d}/scripts/station_server.py" --dir "{d}" ' + " ".join(stations._q(a) for a in flag)
+    cmd = ["bash", "-c", script] if stations.is_local(st.host) else stations.SSH + [st.host, "bash -c " + stations._q(script)]
+    try:
+        r = subprocess.run(cmd, timeout=60, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"{st.name}: {e}", file=sys.stderr)
+        return 1
+    if r.returncode == 2:
+        print(f"(If {st.name}'s programs predate reviewers, install first: scripts/teleop install {st.name}.)", file=sys.stderr)
+    return r.returncode
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help", "help"):
@@ -635,6 +662,8 @@ def main(argv: list[str] | None = None) -> int:
         return stations.main(["list"])
     if args[0] == "export":
         return export(args[1:])
+    if args[0] == "reviewers":
+        return reviewers(args[1:])
     if args[0] == "settings":
         rest = args[1:]
         mv = "--move-mine" in rest
