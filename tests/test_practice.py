@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import sys
 import tempfile
 import unittest
@@ -118,6 +119,57 @@ class Reach(unittest.TestCase):
         for a, b in zip(p, ex.current.p):
             self.assertAlmostEqual(a, b, places=9)
         self.assertIsNone(ex.hand_goal(R, scale, None, tool0))
+
+    def test_pick_and_place_a_block(self):
+        ex = practice.make("pick", START)
+        r = ex.current
+        bp = ex.p
+        up = (bp[0], bp[1], bp[2] + 0.15)
+        down = (0.0, 0.0, 0.0, 1.0)
+        ex.update(0.0, {"left": up}, active=False, grip={"left": 1.0})
+        self.assertIsNone(ex.t0)  # not started before a hand holds an arm
+        ex.update(1.0, {"left": up}, active=True, grip={"left": 1.0})
+        ex.update(2.0, {"left": up}, grip={"left": 0.2}, tool_q={"left": down})  # closed in the air: nothing held
+        self.assertIsNone(ex.holder)
+        ex.update(3.0, {"left": bp}, grip={"left": 0.2}, tool_q={"left": down})  # still closed: it must open first
+        self.assertIsNone(ex.holder)
+        ex.update(4.0, {"left": bp}, grip={"left": 1.0}, tool_q={"left": down})
+        ex.update(5.0, {"left": bp}, grip={"left": 0.3}, tool_q={"left": down})  # closed around it
+        self.assertEqual(ex.holder, "left")
+        self.assertIn("carry it to the green square", ex.status(5.0, {"left": bp}))
+        above = (r.zone[0], r.zone[1], 0.2)
+        ex.update(6.0, {"left": above}, grip={"left": 0.3}, tool_q={"left": down})  # carried
+        self.assertAlmostEqual(ex.p[2], 0.2, places=9)
+        ex.update(7.0, {"left": above}, grip={"left": 0.9}, tool_q={"left": down})  # let go over the square
+        self.assertIsNotNone(r.placed_s)
+        self.assertAlmostEqual(r.placed_s, 6.0)
+        self.assertEqual(ex.drops, 0)
+        nxt = ex.current
+        self.assertEqual(ex.p[:2], nxt.block)  # the next block lies at its place
+
+    def test_pick_a_block_let_go_outside_the_square_lies_there(self):
+        ex = practice.make("pick", START)
+        bp = ex.p
+        turned = (0.0, 0.0, math.sin(0.3), math.cos(0.3))
+        ex.update(0.0, {"left": bp}, active=True, grip={"left": 1.0})
+        ex.update(1.0, {"left": bp}, grip={"left": 0.0}, tool_q={"left": turned})
+        away = (bp[0] - 0.2, bp[1], 0.3)
+        ex.update(2.0, {"left": away}, grip={"left": 1.0}, tool_q={"left": turned})
+        self.assertIsNone(ex.holder)
+        self.assertEqual(ex.drops, 1)
+        self.assertAlmostEqual(ex.p[2], practice.BLOCK / 2)
+        self.assertAlmostEqual(ex.p[0], bp[0] - 0.2)
+        self.assertIsNone(ex.current.placed_s)
+        kinds = {o["id"] for o in ex.objects()}
+        self.assertEqual(kinds, {"zone", "block"})
+
+    def test_pick_rounds_are_on_each_arms_side_and_on_the_desk(self):
+        ex = practice.make("pick", START)
+        self.assertEqual([r.arm for r in ex.rounds], ["left", "left", "right", "right"])
+        for r in ex.rounds:
+            self.assertEqual(r.block[1] > 0, START[r.arm][1] > 0)
+            self.assertEqual(r.zone[1] > 0, START[r.arm][1] > 0)
+            self.assertGreater(math.dist(r.block, r.zone), practice.ZONE)
 
     def test_result_is_saved(self):
         ex = practice.make("reach", START)

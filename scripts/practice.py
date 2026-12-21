@@ -4,6 +4,10 @@ Simulation only: yam_live.py --arms sim --exercise NAME runs one; scripts/teleop
     reach   touch targets that appear one at a time, left arm then right arm: bring the gripper's tip (the tool
             point) within TOL of the target and hold it there HOLD s. The targets are around where each arm starts
             (its ready pose), so they are within reach and inside its working area.
+    pick    pick and place: a block lies on the desk; pick it up (gripper around it, then close the gripper with the
+            trigger), carry it and let it go (open the gripper) over the green square. Two rounds per arm. The
+            simulation moves only the arms, so the grasp is a rule: the block goes with the gripper that closed
+            around it, and when the gripper opens it drops straight down onto the desk.
 
 The score: the time for each target and in all, how often a safety rule held an arm (its report "held": the edge of
 its working area, keeping clear of the table or the other arm, a joint at its limit), and a pass when every target is
@@ -18,7 +22,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Mapping, Sequence
 
-EXERCISES = ("reach",)
+EXERCISES = ("reach", "pick")
 TOL = 0.03  # m: the tool point this close to the target counts as touching it
 HOLD = 0.5  # s held there
 LIMIT = 180.0  # s for the whole exercise, to pass
@@ -63,7 +67,7 @@ class Reach:
         return next((t for t in self.targets if t.reached_s is None), None)
 
     def update(self, now_s: float, tool: Mapping[str, Sequence[float]], held: Mapping[str, bool] | None = None,
-               active: bool = True) -> None:
+               active: bool = True, **_) -> None:
         """one look at the arms: each arm's tool position, whether a safety rule holds it now, and whether a hand holds
         its arm (the clock starts the first time one does: not while the headset is put on)"""
         if self.done_s is not None:
@@ -98,11 +102,16 @@ class Reach:
         t = self.current
         if t is None or t.arm not in tool:
             return ""
-        d = [b - a for a, b in zip(tool[t.arm], t.p)]
-        c, s = math.cos(math.radians(self.operator_yaw)), math.sin(math.radians(self.operator_yaw))
-        fwd, left = c * d[0] + s * d[1], -s * d[0] + c * d[1]  # the world turned back by the operator's yaw
-        parts = [(abs(fwd), "forward" if fwd > 0 else "back"), (abs(left), "left" if left > 0 else "right"), (abs(d[2]), "up" if d[2] > 0 else "down")]
-        return ", ".join(f"{w} {v * 100:.0f} cm" for v, w in sorted(parts, reverse=True) if v >= 0.015)
+        return directions(tool[t.arm], t.p, self.operator_yaw)
+
+    def objects(self, tool: Mapping[str, Sequence[float]] | None = None) -> list[dict]:
+        """what the headset and the 3D view draw: the current ball (world frame), green with the tool point in it"""
+        t = self.current
+        if t is None:
+            return []
+        d = self.distance(tool or {})
+        return [{"kind": "ball", "id": "ball", "p": list(t.p), "r": TOL,
+                 "rgba": GREEN if d is not None and d <= TOL else BLUE if t.arm == "left" else ORANGE}]
 
     def hand_goal(self, R: Sequence[Sequence[float]], scale: float, p_hand0: Sequence[float] | None,
                   tool0: Sequence[float] | None) -> tuple | None:
@@ -148,6 +157,10 @@ class Reach:
                 "held_by_safety_rules": self.held_events, "time_limit_s": LIMIT, "tolerance_m": TOL, "hold_s": HOLD,
                 "each": each, "written": time.strftime("%Y-%m-%d %H:%M:%S")}
 
+    def intro(self) -> str:
+        return (f"PRACTICE reach: touch each ball with that arm's gripper tip and hold it there {HOLD:g} s; blue = left arm, "
+                f"orange = right arm. Pass: all {len(self.targets)} within {LIMIT:.0f} s.")
+
     def summary(self) -> str:
         r = self.result()
         if r["total_s"] is None:
@@ -156,12 +169,220 @@ class Reach:
                 f"time(s): {'PASS' if r['passed'] else f'not passed (over {LIMIT:.0f} s)'}.")
 
 
-def make(name: str, start: Mapping[str, Sequence[float]], middle_y: float = 0.0, operator_yaw: float = 0.0) -> Reach:
+BLUE, ORANGE, GREEN, YELLOW = (0.3, 0.6, 1.0, 0.75), (1.0, 0.6, 0.25, 0.75), (0.25, 0.85, 0.35, 0.55), (0.95, 0.8, 0.2, 1.0)
+
+
+def directions(frm: Sequence[float], to: Sequence[float], operator_yaw: float = 0.0) -> str:
+    """where `to` is from `frm`, in the operator's words, largest first: "up 8 cm, left 3 cm" (world +x is the
+    operator's forward, +y their left, +z up, for an operator facing the arms: OPERATOR_YAW 0)"""
+    d = [b - a for a, b in zip(frm, to)]
+    c, s = math.cos(math.radians(operator_yaw)), math.sin(math.radians(operator_yaw))
+    fwd, left = c * d[0] + s * d[1], -s * d[0] + c * d[1]  # the world turned back by the operator's yaw
+    parts = [(abs(fwd), "forward" if fwd > 0 else "back"), (abs(left), "left" if left > 0 else "right"), (abs(d[2]), "up" if d[2] > 0 else "down")]
+    return ", ".join(f"{w} {v * 100:.0f} cm" for v, w in sorted(parts, reverse=True) if v >= 0.015)
+
+
+# ---- pick and place ------------------------------------------------------------------------------------------------
+BLOCK = 0.05  # m: the block's edge (a cube lying on the desk, the desk's top at z = DESK_Z)
+DESK_Z = 0.0
+ZONE = 0.12  # m: the green square's side; the block's middle inside it counts as placed
+GRASP_XY, GRASP_Z = 0.03, 0.035  # m: the tool point this close to the block's middle (sideways, up/down) can grasp it
+GRIP_CLOSED, GRIP_OPEN = 0.5, 0.7  # the gripper command (1 open, 0 closed): closing below grasps, opening above lets go
+PICK_LIMIT = 300.0  # s for the whole exercise, to pass
+# Each round, from that arm's start (x forward, y toward the middle), m: where the block lies and where the square is
+PICK_ROUNDS = (((0.02, 0.0), (0.02, 0.16)), ((0.06, 0.12), (-0.06, -0.02)))  # all reached with the gripper down (2026-12-20)
+
+
+def q_mul(a, b):  # quaternions (x, y, z, w)
+    ax, ay, az, aw = a
+    bx, by, bz, bw = b
+    return (aw * bx + ax * bw + ay * bz - az * by, aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw, aw * bw - ax * bx - ay * by - az * bz)
+
+
+def q_conj(q):
+    return (-q[0], -q[1], -q[2], q[3])
+
+
+def q_rot(q, v):
+    x, y, z, _ = q_mul(q_mul(q, (v[0], v[1], v[2], 0.0)), q_conj(q))
+    return (x, y, z)
+
+
+def q_yaw(q) -> tuple:
+    """only the turn about the vertical of q (x, y, z, w): how a block that was turned any way lies once it drops"""
+    x, y, z, w = q
+    yaw = math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
+    return (0.0, 0.0, math.sin(yaw / 2), math.cos(yaw / 2))
+
+
+@dataclass
+class Round:
+    arm: str
+    block: tuple  # where the block lies at the round's start (x, y)
+    zone: tuple  # the green square's middle (x, y)
+    placed_s: float | None = None
+
+
+@dataclass
+class PickPlace:
+    """pick and place for the given arms, from each arm's starting tool position (world frame, m)"""
+
+    start: Mapping[str, Sequence[float]]
+    middle_y: float = 0.0
+    operator_yaw: float = 0.0
+    rounds: list = field(default_factory=list)
+    t0: float | None = None
+    done_s: float | None = None
+    held_events: int = 0
+    drops: int = 0  # let go outside the square
+    grasps: int = 0
+    p: tuple = (0.0, 0.0, 0.0)  # the block's middle
+    q: tuple = (0.0, 0.0, 0.0, 1.0)  # its turn (x, y, z, w)
+    holder: str | None = None  # the arm whose gripper holds it
+    _off: tuple = ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0))  # the block in the holding tool's frame
+    _was_held: dict = field(default_factory=dict)
+    _open: dict = field(default_factory=dict)  # per arm: its gripper seen open since it last closed
+
+    def __post_init__(self):
+        if not self.rounds:
+            for arm in ("left", "right"):
+                if arm not in self.start:
+                    continue
+                x, y, _ = self.start[arm]
+                inward = 1.0 if y < self.middle_y else -1.0
+                for (bx, by), (zx, zy) in PICK_ROUNDS:
+                    self.rounds.append(Round(arm, (x + bx, y + inward * by), (x + zx, y + inward * zy)))
+        self._lay(self.rounds[0].block)
+
+    def _lay(self, xy) -> None:
+        self.p, self.q, self.holder = (xy[0], xy[1], DESK_Z + BLOCK / 2), (0.0, 0.0, 0.0, 1.0), None
+
+    @property
+    def current(self) -> Round | None:
+        return next((r for r in self.rounds if r.placed_s is None), None)
+
+    def in_zone(self) -> bool:
+        r = self.current
+        return r is not None and self.holder is None and all(abs(a - b) <= ZONE / 2 for a, b in zip(self.p[:2], r.zone))
+
+    def update(self, now_s: float, tool: Mapping[str, Sequence[float]], held: Mapping[str, bool] | None = None,
+               active: bool = True, tool_q: Mapping[str, Sequence[float]] | None = None,
+               grip: Mapping[str, float] | None = None) -> None:
+        """one look at the arms: each arm's tool position and turn (x, y, z, w), its gripper command (1 open, 0
+        closed), whether a safety rule holds it, and whether a hand holds its arm (the clock starts then)"""
+        if self.done_s is not None:
+            return
+        if self.t0 is None:
+            if not active:
+                return
+            self.t0 = now_s
+        for arm, h in (held or {}).items():
+            if h and not self._was_held.get(arm):
+                self.held_events += 1
+            self._was_held[arm] = bool(h)
+        tool_q, grip = tool_q or {}, grip or {}
+        if self.holder is not None and self.holder in tool:  # carried: it goes with the gripper (first: a gripper that opens now lets go here)
+            tp, tq = tool[self.holder], tool_q.get(self.holder, (0.0, 0.0, 0.0, 1.0))
+            o = q_rot(tq, self._off[0])
+            self.p, self.q = tuple(a + b for a, b in zip(tp, o)), q_mul(tq, self._off[1])
+        for arm, g in grip.items():
+            if g is None or arm not in tool:
+                continue
+            if g >= GRIP_OPEN:
+                if self.holder == arm:  # let go: it drops onto the desk, lying the way it was turned about the vertical
+                    self.p, self.q, self.holder = (self.p[0], self.p[1], DESK_Z + BLOCK / 2), q_yaw(self.q), None
+                    if self.in_zone():
+                        r = self.current
+                        r.placed_s = now_s - self.t0
+                        if self.current is None:
+                            self.done_s = r.placed_s
+                        else:
+                            self._lay(self.current.block)
+                    else:
+                        self.drops += 1
+                self._open[arm] = True
+            elif g <= GRIP_CLOSED and self._open.get(arm) and self.holder is None:
+                self._open[arm] = False  # closed: around the block, it holds it; elsewhere it only closed
+                tp, tq = tool[arm], tool_q.get(arm, (0.0, 0.0, 0.0, 1.0))
+                if math.dist(tp[:2], self.p[:2]) <= GRASP_XY and abs(tp[2] - self.p[2]) <= GRASP_Z:
+                    inv = q_conj(tq)
+                    self._off = (q_rot(inv, [b - a for a, b in zip(tp, self.p)]), q_mul(inv, self.q))
+                    self.holder = arm
+                    self.grasps += 1
+            elif g <= GRIP_CLOSED:
+                self._open[arm] = False
+
+    def objects(self, tool: Mapping[str, Sequence[float]] | None = None) -> list[dict]:
+        """what the headset and the 3D view draw: the green square on the desk, and the block (world frame)"""
+        r = self.current
+        out = []
+        if r is not None:
+            out.append({"kind": "box", "id": "zone", "p": [r.zone[0], r.zone[1], DESK_Z + 0.001], "q": [0, 0, 0, 1],
+                        "size": [ZONE, ZONE, 0.002], "rgba": GREEN})
+        out.append({"kind": "box", "id": "block", "p": list(self.p), "q": list(self.q), "size": [BLOCK] * 3, "rgba": YELLOW})
+        return out
+
+    def distance(self, tool: Mapping[str, Sequence[float]]) -> float | None:
+        r = self.current
+        return None if r is None or r.arm not in tool else math.dist(tool[r.arm], self.p)
+
+    def status(self, now_s: float, tool: Mapping[str, Sequence[float]]) -> str:
+        n = len(self.rounds)
+        if self.t0 is None:
+            return f"pick: hold a side grip to start; the first block is for the {self.current.arm} arm"
+        if self.done_s is not None:
+            return f"pick DONE in {self.done_s:.0f} s ({'PASS' if self.passed else 'over the time'}): Ctrl-C ends"
+        r = self.current
+        k = n - sum(x.placed_s is None for x in self.rounds) + 1
+        el = f" | {now_s - self.t0:.0f} s"
+        if self.holder is not None:
+            go = directions(self.p, (r.zone[0], r.zone[1], self.p[2]), self.operator_yaw)
+            return (f"pick block {k}/{n}: carry it to the green square" + (f": move it {go}" if go else ": open the gripper (let go of the trigger)") + el)
+        if r.arm not in tool:
+            return f"pick block {k}/{n} with the {r.arm} arm" + el
+        tp = tool[r.arm]
+        if math.dist(tp[:2], self.p[:2]) <= GRASP_XY and abs(tp[2] - self.p[2]) <= GRASP_Z:
+            return f"pick block {k}/{n}: the gripper is around it - close it (press the trigger)" + el
+        go = directions(tp, self.p, self.operator_yaw)
+        return f"pick block {k}/{n} with the {r.arm} arm, open gripper around it: move it {go}" + el
+
+    @property
+    def passed(self) -> bool:
+        return self.done_s is not None and self.done_s <= PICK_LIMIT
+
+    def result(self) -> dict:
+        prev, each = 0.0, []
+        for r in self.rounds:
+            each.append({"arm": r.arm, "block_m": [round(v, 4) for v in r.block], "square_m": [round(v, 4) for v in r.zone],
+                         "time_s": None if r.placed_s is None else round(r.placed_s - prev, 2)})
+            prev = r.placed_s if r.placed_s is not None else prev
+        return {"exercise": "pick", "passed": self.passed, "total_s": None if self.done_s is None else round(self.done_s, 2),
+                "placed": sum(r.placed_s is not None for r in self.rounds), "blocks": len(self.rounds),
+                "dropped_outside": self.drops, "grasps": self.grasps, "held_by_safety_rules": self.held_events,
+                "time_limit_s": PICK_LIMIT, "each": each, "written": time.strftime("%Y-%m-%d %H:%M:%S")}
+
+    def summary(self) -> str:
+        r = self.result()
+        if r["total_s"] is None:
+            return f"PRACTICE pick: {r['placed']} of {r['blocks']} blocks placed (not finished)."
+        return (f"PRACTICE pick: all {r['blocks']} blocks placed in {r['total_s']:.0f} s, dropped outside the square "
+                f"{r['dropped_outside']} time(s), held by a safety rule {r['held_by_safety_rules']} time(s): "
+                f"{'PASS' if r['passed'] else f'not passed (over {PICK_LIMIT:.0f} s)'}.")
+
+    def intro(self) -> str:
+        return (f"PRACTICE pick: pick up the yellow block (open gripper around it, then press the trigger), carry it to the "
+                f"green square and let go of the trigger. {len(self.rounds)} blocks; pass: all within {PICK_LIMIT:.0f} s.")
+
+
+def make(name: str, start: Mapping[str, Sequence[float]], middle_y: float = 0.0, operator_yaw: float = 0.0):
     if name == "reach":
         return Reach(start, middle_y, operator_yaw)
+    if name == "pick":
+        return PickPlace(start, middle_y, operator_yaw)
     raise ValueError(f"no exercise '{name}' (there are: {', '.join(EXERCISES)})")
 
 
-def save(ex: Reach, path) -> None:
+def save(ex, path) -> None:
     with open(path, "w") as f:
         json.dump(ex.result(), f, indent=1)

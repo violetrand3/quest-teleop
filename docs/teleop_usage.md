@@ -185,14 +185,25 @@ to have it copied as before, or download what you need from the page.
 
 ### Practice in the simulation (training level 0)
 
-`scripts/teleop practice nero-lab reach` starts a simulation (no arm moves) with an exercise: a ball appears in the
-3D view (it opens by itself), blue for the left arm, orange for the right; bring that arm's gripper tip into it and
-hold it there half a second, then the next one appears. Four balls per arm, around where each arm starts.
+`scripts/teleop practice nero-lab <exercise>` starts a simulation (no arm moves) with an exercise. In the headset,
+the simulated cell (the desk, both arms, the exercise's objects) is drawn in front of you, as if you stood behind the
+robot, instead of the lab's camera pictures; the status strip stays. The right thumbstick sideways makes it smaller or
+larger; pressing a thumbstick brings it back in front of you. The laptop's 3D view shows the same.
+
+- `pick` (pick and place): a yellow block lies on the desk. Bring the open gripper around it, press the trigger to
+  close it, carry the block to the green square and let go of the trigger over it. Two blocks per arm; pass: all four
+  within 5 minutes. The simulation moves only the arms, so the grasp is a rule: the block goes with a gripper that
+  closed around it (its tool point within 3 cm sideways and 3.5 cm up or down of the block's middle), and drops
+  straight onto the desk when the gripper opens. Let go outside the square, it lies there: pick it up again.
+- `reach`: a ball appears, blue for the left arm, orange for the right; bring that arm's gripper tip into it and hold
+  it there half a second, then the next one appears. Four balls per arm, around where each arm starts. A warm-up.
 
 - The clock starts the first time a hand holds its arm (not while the headset is put on).
-- The score: the time for each ball and in all, how often a safety rule held an arm (the edge of its working area,
-  keeping clear of the table or the other arm), and a pass when all 8 are reached within 3 minutes. It shows in the
+- The score: the time for each block or ball and in all, blocks dropped outside the square, how often a safety rule
+  held an arm (the edge of its working area, keeping clear of the table or the other arm), and a pass. It shows in the
   status line while practising and at the end; it is kept on the station's PC in `logs/practice_<session>.json`.
+- The headset draws the cell from `scripts/sim_scene.py` (the lab program serves it on port 28768; the session tunnels
+  it to the laptop's 18768 and adb to the headset). Only in NERO simulations with the headset page.
 - `scripts/practice.py` holds the exercises; more can be added there.
 
 ### The strip on the PC's screen (operator at the arms)

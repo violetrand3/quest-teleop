@@ -40,6 +40,10 @@ LINK_PORT=18766; VIEW_PORT=18767                               # this PC; the la
 # cable, and that page reads the controllers in place of the headset app (scripts/quest_web_source.py). app: as before.
 case "${YAM_HEADSET:-app}" in app|web) ;; *) echo "YAM_HEADSET must be app or web (config/teleop_session.conf)"; exit 2;; esac
 WEB=$([ "${YAM_HEADSET:-app}" = web ] && echo 1 || echo 0); WEB_PORT=${YAM_WEB_PORT:-8791}
+# A NERO simulation with the headset page: the simulated cell drawn IN the headset (scripts/sim_scene.py): the lab
+# program serves it on 28768, the tunnel brings it to this PC's 18768 and adb to the headset's (the page asks for it)
+SCENE=0; SCENE_PORT=18768
+[ "$WEB" = 1 ] && [ -z "$CONF" ] && [ "${YAM_ROBOT:-yam}" = nero ] && { SCENE=1; ARMS="$ARMS --scene-port 28768"; }
 # Hand records sent to the lab host a second. The arm program steps 50 times a second; at 30 records some steps had
 # no new hand position and each record was up to 33 ms old. The headset gives about 72.
 CMD_HZ=${YAM_CMD_HZ:-60}; case "$CMD_HZ" in 30|50|60|72|90) ;; *) echo "YAM_CMD_HZ must be 30, 50, 60, 72 or 90 (config/teleop_session.conf)"; exit 2;; esac
@@ -51,7 +55,7 @@ S=$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"{print $1}'); [ "$(echo 
 msg() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$1"; }
 listening() {   # is something on this PC listening on 127.0.0.1:$1?  (ss on Linux; lsof where there is no ss: macOS)
   if command -v ss > /dev/null; then ss -ltn | grep -q "127.0.0.1:$1 "; else lsof -nP -iTCP:"$1" -sTCP:LISTEN 2> /dev/null | grep -q "127.0.0.1:$1 "; fi; }
-for p in $LINK_PORT $VIEW_PORT $([ "$WEB" = 1 ] && echo $WEB_PORT); do listening $p && { msg "Port $p on this PC is in use (another session?). Ending."; exit 2; }; done
+for p in $LINK_PORT $VIEW_PORT $([ "$WEB" = 1 ] && echo $WEB_PORT) $([ "$SCENE" = 1 ] && echo $SCENE_PORT); do listening $p && { msg "Port $p on this PC is in use (another session?). Ending."; exit 2; }; done
 
 BATT="$R/yam_battery_$N.txt"   # what the battery watch puts in front of the headset's status strip (empty: nothing)
 finish() {   # $1 = notstarted: the lab program exited at start-up, so there is nothing to lower
@@ -67,6 +71,7 @@ finish() {   # $1 = notstarted: the lab program exited at start-up, so there is 
       && msg "WARNING: the $ROBOT program is still running on $H; look at the arms" || msg "The $ROBOT program is not running; nothing was commanded."
     T=$(cat "$R/yam_tail.pid" 2>/dev/null); kill "$T" 2>/dev/null; adb -s "$S" shell am force-stop org.questxarm.reader > /dev/null 2>&1
     [ "$WEB" = 1 ] && adb -s "$S" reverse --remove tcp:$WEB_PORT > /dev/null 2>&1
+    [ "$SCENE" = 1 ] && adb -s "$S" reverse --remove tcp:$SCENE_PORT > /dev/null 2>&1
     python3 "$P/scripts/headset_power.py" release --serial "$S"
     return
   fi
@@ -92,6 +97,7 @@ finish() {   # $1 = notstarted: the lab program exited at start-up, so there is 
   T=$(cat "$R/yam_tail.pid" 2>/dev/null); kill "$T" 2>/dev/null
   adb -s "$S" shell am force-stop org.questxarm.reader > /dev/null 2>&1
   [ "$WEB" = 1 ] && adb -s "$S" reverse --remove tcp:$WEB_PORT > /dev/null 2>&1
+  [ "$SCENE" = 1 ] && adb -s "$S" reverse --remove tcp:$SCENE_PORT > /dev/null 2>&1
   python3 "$P/scripts/headset_power.py" release --serial "$S"   # controller_wait.py or the app's start kept it awake (prox_close)
   if [ "$REC" = 1 ]; then
     msg "$(grep -m1 '^demos:' "$D/yam_end_$N.txt" 2>/dev/null || ssh "${SSHO[@]}" "$H" "grep -m1 '^demos:' ~/$L/yam_$N.console.txt")"
@@ -182,7 +188,7 @@ trap on_stop INT TERM HUP PIPE
 # connection): the arms got each command about 95 ms late, on top of the network (measured 2026-11-26: round trip
 # 228 ms over -N, 136 ms over -tt, the network itself 133 ms; in every session since 2026-11-17).
 ssh "${SSHO[@]:1}" -tt -o ExitOnForwardFailure=yes -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
-  -L 127.0.0.1:$LINK_PORT:127.0.0.1:28766 -L 127.0.0.1:$VIEW_PORT:127.0.0.1:28767 "$H" "sleep infinity" > "$R/yam_tunnel.txt" 2>&1 < /dev/null &
+  -L 127.0.0.1:$LINK_PORT:127.0.0.1:28766 -L 127.0.0.1:$VIEW_PORT:127.0.0.1:28767 $([ "$SCENE" = 1 ] && echo "-L 127.0.0.1:$SCENE_PORT:127.0.0.1:28768") "$H" "sleep infinity" > "$R/yam_tunnel.txt" 2>&1 < /dev/null &
 echo $! > "$R/yam_tunnel.pid"; for i in $(seq 1 40); do listening $LINK_PORT && break; sleep 0.25; done
 SRC=(--serial "$S"); STATUS="$R/yam_status_$N.txt"; echo "starting" > "$STATUS"
 # NERO_PC_STRIP=on (settings): the headset's strip, big and full screen on this PC's screen, for an operator who works
@@ -211,10 +217,11 @@ adb -s "$S" shell am force-stop org.questxarm.reader; sleep 1
 if [ "$WEB" = 1 ]; then
   msg "Opening the headset's browser ..."
   adb -s "$S" reverse tcp:$WEB_PORT tcp:$WEB_PORT > /dev/null || { msg "The headset cannot reach this PC over USB (adb reverse). Ending."; finish; exit 3; }
+  [ "$SCENE" = 1 ] && { adb -s "$S" reverse tcp:$SCENE_PORT tcp:$SCENE_PORT > /dev/null || msg "The headset cannot reach the simulated cell (adb reverse): it shows the cameras only."; }
   # the session's name in the address: the headset's browser otherwise brings back a tab left open by an earlier session,
   # with that session's copy of the page (2026-12-20: the practice ball, new in the page, never showed)
-  adb -s "$S" shell am start -a android.intent.action.VIEW -d "http://localhost:$WEB_PORT/?s=$N" com.oculus.browser > /dev/null 2>&1 \
-    || adb -s "$S" shell am start -n com.oculus.vrshell/.MainActivity -d apk://com.oculus.browser -e uri "http://localhost:$WEB_PORT/?s=$N" > /dev/null 2>&1
+  adb -s "$S" shell am start -a android.intent.action.VIEW -d "http://localhost:$WEB_PORT/?s=$N$([ "$SCENE" = 1 ] && echo "&scene=$SCENE_PORT")" com.oculus.browser > /dev/null 2>&1 \
+    || adb -s "$S" shell am start -n com.oculus.vrshell/.MainActivity -d apk://com.oculus.browser -e uri "http://localhost:$WEB_PORT/?s=$N$([ "$SCENE" = 1 ] && echo "&scene=$SCENE_PORT")" > /dev/null 2>&1
   msg "PUT THE HEADSET ON. Its browser shows \"Teleop headset view\" (if not: open the Browser and go to localhost:$WEB_PORT)."
   msg "Point a controller at \"Start (see the room)\" and press its trigger. The cameras then float in front of you."
 else

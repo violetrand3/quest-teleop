@@ -120,7 +120,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--route-tool-speed", type=float, default=0.10, help="m/s: the tool's top speed during a route move")
     ap.add_argument("--go", metavar="ARM:WHERE", help="no headset: ARM (left/right) goes along its saved route to the spot WHERE "
                     "(from home), or WHERE=home back from a spot; then the program ends, both arms holding where they are (needs --routes-dir)")
-    ap.add_argument("--exercise", help="simulation only: a practice exercise with a goal in the 3D view and a score (practice.py: reach)")
+    ap.add_argument("--exercise", help="simulation only: a practice exercise with a goal in the 3D view and a score (practice.py: reach, pick)")
+    ap.add_argument("--scene-port", type=int, help="NERO simulation: the simulated cell for the headset page on this loopback port "
+                    "(sim_scene.py: the arms, the desk and an exercise's objects, drawn in front of the operator)")
     ap.add_argument("--exercise-out", type=Path, help="with --exercise: its result here (JSON)")
     ap.add_argument("--log", type=Path, help="every control step (JSON lines)")
     ap.add_argument("--link-log", type=Path, help="the receiver's packet log")
@@ -267,13 +269,21 @@ def main(argv: list[str] | None = None) -> int:
     if a.exercise:
         import practice
 
-        if view is None or not hasattr(view, "show_goal"):
+        if view is None or not hasattr(view, "show_objects"):
             print(f"PRACTICE: no exercise without the 3D view of this robot's simulation (NERO only for now)", flush=True)
         else:
             start_tool = {n: tuple(pair.fk(n, control.q[n][:control.N])[0]) for n in pair.names}
             ex = practice.make(a.exercise, start_tool, sum(p[1] for p in start_tool.values()) / len(start_tool), a.operator_yaw)
-            print(f"PRACTICE {a.exercise}: touch each ball in the 3D view with that arm's gripper tip and hold it there "
-                  f"{practice.HOLD:g} s; blue = left arm, orange = right arm. Pass: all {len(ex.targets)} within {practice.LIMIT:.0f} s.", flush=True)
+            print(ex.intro(), flush=True)
+    scene = None
+    if a.scene_port and view is not None and not real:
+        try:
+            from sim_scene import SceneServer
+
+            scene = SceneServer(pair.model, a.scene_port)
+            print(f"headset scene: the simulated cell on port {a.scene_port} ({len(scene.ids)} shapes)", flush=True)
+        except Exception as e:  # a convenience, as the view
+            print(f"no headset scene: {e}", flush=True)
     log = a.log.open("x", encoding="utf-8") if a.log else None
     episodes = None
     if a.record_dir:
@@ -432,17 +442,20 @@ def main(argv: list[str] | None = None) -> int:
 
     def viewer() -> None:
         said = False
-        while view is not None and not closing.wait(1 / 15):
+        while view is not None and not closing.wait(1 / 30):  # 30 a second: the headset draws the simulated arms from it
             try:
                 view.show({n: list(q) for n, q in control.q.items()},
                           {n: (lm.target if control.engaged[n] else None) for n, lm in control.limiter.items()})
-                if ex is not None:  # the practice exercise looks at the tool points as shown
+                objs = []
+                if ex is not None:  # the practice exercise looks at the tool points as shown, and the grippers' commands
                     r = last["reports"]
                     ex.update(time.monotonic_ns() / 1e9, view.tool, {h: x.arm == "held" for h, x in r.items()} if r else None,
-                              active=bool(r) and any(x.clutch == "ACTIVE" for x in r.values()))
-                    g = ex.current
-                    d = ex.distance(view.tool)
-                    view.show_goal(None if g is None else g.p, "" if g is None else g.arm, practice.TOL, d is not None and d <= practice.TOL)
+                              active=bool(r) and any(x.clutch == "ACTIVE" for x in r.values()), tool_q=view.tool_q,
+                              grip={n: (q[control.N] if len(q) > control.N else None) for n, q in control.q.items()})
+                    objs = ex.objects(view.tool)
+                    view.show_objects(objs)
+                if scene is not None:
+                    scene.publish(view.vd, objs)
                     if ex.done_s is not None and not said:
                         said = True
                         print(ex.summary(), flush=True)
@@ -505,7 +518,7 @@ def main(argv: list[str] | None = None) -> int:
                 ep = "" if episodes is None else f" | ep={episodes.status()}"
                 # practice first: the headset shows the start of this line, and the exercise is what to look at
                 pr = f"PRACTICE {ex.status(time.monotonic_ns() / 1e9, view.tool)} | " if ex is not None and view is not None else ""
-                if pr and ex.current is not None:  # the ball in the headset, where this hand must go (headset.html draws it)
+                if pr and scene is None and hasattr(ex, "hand_goal") and ex.current is not None:  # no simulated cell in the headset: the ball where this hand must go
                     hm, g = teleop.map[ex.current.arm], ex.current
                     hg = ex.hand_goal(hm.R, hm.scale, hm.p_hand0, hm.tool0[0] if hm.tool0 else None)
                     d = ex.distance(view.tool)
@@ -593,6 +606,8 @@ def main(argv: list[str] | None = None) -> int:
         print(ex.summary(), flush=True)
         if a.exercise_out:
             practice.save(ex, a.exercise_out)
+    if scene is not None:
+        scene.close()
     if view is not None:
         view.close()
     pair.close()

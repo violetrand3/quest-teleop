@@ -333,17 +333,32 @@ class SimView:
         self.targets = {n: sc.add_frame(f"/targets/{n}", axes_length=0.05, axes_radius=0.003) for n in pair.names}
         # practice (practice.py): each arm's tool point as shown, and the exercise's goal, a ball the tool must touch
         self.tcp = {n: mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_SITE, pair.site[n]) for n in pair.names}
-        self.tool: dict = {}
-        self.goal = None
+        self.tool: dict = {}  # per arm: the tool point (world, m)
+        self.tool_q: dict = {}  # per arm: the tool's turn (x, y, z, w)
+        self.objects: dict = {}  # the exercise's objects drawn: id -> (what was drawn, its handle)
 
-    def show_goal(self, p, arm: str, radius: float, touching: bool = False) -> None:
-        """the practice goal: a ball at p (None hides it), blue for the left arm, orange for the right, green when touched"""
-        if self.goal is None:
-            self.goal = self.server.scene.add_icosphere("/practice/goal", radius=radius, color=(60, 200, 90), opacity=0.55, visible=False)
-        self.goal.visible = p is not None
-        if p is not None:
-            self.goal.position = tuple(p)
-            self.goal.color = (60, 200, 90) if touching else ((80, 160, 255) if arm == "left" else (255, 160, 80))
+    def show_objects(self, objs: list[dict]) -> None:
+        """a practice exercise's objects (practice.py objects(): balls and boxes, world frame); each is drawn anew when its
+        size or colour changes (viser 1.1 cannot change a shape's colour), and moved otherwise"""
+        sc, seen = self.server.scene, set()
+        for o in objs:
+            k = o.get("id", o["kind"])
+            seen.add(k)
+            look = (o["kind"], tuple(o.get("size", ())), o.get("r"), tuple(o["rgba"]))
+            old = self.objects.get(k)
+            if old is None or old[0] != look:
+                if old is not None:
+                    old[1].remove()
+                col, op = tuple(int(c * 255) for c in o["rgba"][:3]), float(o["rgba"][3])
+                h = (sc.add_icosphere(f"/practice/{k}", radius=o["r"], color=col, opacity=op) if o["kind"] == "ball"
+                     else sc.add_box(f"/practice/{k}", dimensions=tuple(o["size"]), color=col, opacity=op))
+                self.objects[k] = old = (look, h)
+            old[1].position = tuple(o["p"])
+            if "q" in o:
+                x, y, z, w = o["q"]
+                old[1].wxyz = (w, x, y, z)
+        for k in [k for k in self.objects if k not in seen]:
+            self.objects.pop(k)[1].remove()
 
     def show(self, q_by_name: Mapping[str, Sequence[float]], targets: Mapping[str, Sequence | None]) -> None:
         m, d, p = self.pair.model, self.vd, self.pair
@@ -353,6 +368,10 @@ class SimView:
             d.qpos[p.fadr[n]] = p.slide[0] + g * (p.slide[1] - p.slide[0])
         mujoco.mj_kinematics(m, d)
         self.tool = {n: tuple(float(v) for v in d.site_xpos[i]) for n, i in self.tcp.items()}
+        w = np.empty(4)
+        for n, i in self.tcp.items():
+            mujoco.mju_mat2Quat(w, d.site_xmat[i])
+            self.tool_q[n] = (float(w[1]), float(w[2]), float(w[3]), float(w[0]))
         with self.server.atomic():
             for g, h in self.handles.items():
                 h.position = d.geom_xpos[g].copy()
