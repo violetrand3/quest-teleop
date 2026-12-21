@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import ipaddress
 import json
 import re
 import shutil
@@ -317,10 +318,26 @@ class Handler(BaseHTTPRequestHandler):
     def not_found(self) -> None:
         self.send(404, page("Not found", "<h1>Not found</h1><p><a href='/'>Back to the station</a></p>"))
 
+    def host_ok(self) -> bool:
+        """reached by an address, a name without dots (this PC's, Tailscale's short one) or a Tailscale name: not by
+        some web site's name that leads here (DNS rebinding: that site's page could then read and post as a visitor)"""
+        h = (self.headers.get("Host") or "").strip()
+        h = h[1:h.index("]")] if h.startswith("[") and "]" in h else h.rsplit(":", 1)[0] if h.count(":") == 1 else h
+        try:
+            ipaddress.ip_address(h)
+            return True
+        except ValueError:
+            return bool(h) and ("." not in h or h.lower().endswith(".ts.net"))
+
+    def refuse_host(self) -> None:
+        self.send(421, page("Refused", "<h1>Refused</h1><p>Open this page by the station PC's address or Tailscale name.</p>"))
+
     def do_HEAD(self):  # noqa: N802
         self.do_GET()
 
     def do_GET(self):  # noqa: N802
+        if not self.host_ok():
+            return self.refuse_host()
         path = unquote(self.path.split("?", 1)[0])
         stn = self.station
         try:
@@ -354,6 +371,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         """POST /review/<session>/<episode>: verdict (accepted | rejected), note, by (the reviewer's name). The only
         thing this server writes: reviews/<session>.json, never the recordings."""
+        if not self.host_ok():
+            return self.refuse_host()
         path = unquote(self.path.split("?", 1)[0])
         m = re.fullmatch(r"/review/([^/]+)/([^/]+)", path)
         stn = self.station
@@ -364,7 +383,10 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         if origin and origin.split("://", 1)[-1] != (self.headers.get("Host") or ""):
             return self.send(403, page("Refused", "<h1>Refused</h1><p>Reviews are made from this station's own page.</p>"))
-        n = int(self.headers.get("Content-Length") or 0)
+        n = self.headers.get("Content-Length") or "0"
+        n = int(n) if n.isdigit() else -1  # not a plain number (or below 0): refused, not read
+        if n < 0:
+            return self.send(400, page("Not saved", "<h1>Not saved</h1>"))
         if n > 4096:
             return self.send(413, page("Too long", "<h1>Too long</h1>"))
         form = {k: v[0] for k, v in parse_qs(self.rfile.read(n).decode("utf-8", "replace")).items()}

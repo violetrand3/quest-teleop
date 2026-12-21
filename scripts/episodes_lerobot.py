@@ -28,11 +28,16 @@ import sys
 from pathlib import Path
 
 ARMS = ("left", "right")
-JOINTS = 7
+JOINTS = 7  # the NERO's; a demo's own steps say how many (joints_of: the YAM has 6)
 
 
-def names() -> list[str]:
-    return [f"{a}_{n}" for a in ARMS for n in [f"joint_{i}" for i in range(1, JOINTS + 1)] + ["gripper"]]
+def names(joints: int = JOINTS) -> list[str]:
+    return [f"{a}_{n}" for a in ARMS for n in [f"joint_{i}" for i in range(1, joints + 1)] + ["gripper"]]
+
+
+def joints_of(step: dict) -> int:
+    """the arm's joints in a recorded step: its commanded values less the gripper"""
+    return len(step[ARMS[0]]["q_cmd"]) - 1
 
 
 def read_steps(ep: Path) -> list[dict]:
@@ -59,13 +64,13 @@ def nearest(ts: list[int], t: int) -> int:
     return i if ts[i] - t < t - ts[i - 1] else i - 1
 
 
-def vec(step: dict, key: str) -> list[float]:
+def vec(step: dict, key: str, joints: int = JOINTS) -> list[float]:
     v = []
     for a in ARMS:
         q = step[a][key]
-        if len(q) < JOINTS + 1:
-            raise ValueError(f"{key} of the {a} arm has {len(q)} values, not {JOINTS + 1}")
-        v += [float(x) for x in q[:JOINTS + 1]]
+        if len(q) < joints + 1:
+            raise ValueError(f"{key} of the {a} arm has {len(q)} values, not {joints + 1}")
+        v += [float(x) for x in q[:joints + 1]]
     return v
 
 
@@ -154,14 +159,15 @@ def main(argv: list[str] | None = None) -> int:
     from lerobot.datasets.lerobot_dataset import LeRobotDataset  # here: the rest runs without LeRobot (its tests)
     import numpy as np
 
-    n = names()
+    joints = joints_of(read_steps(eps[0])[0])
+    n = names(joints)
     features = {"observation.state": {"dtype": "float32", "shape": (len(n),), "names": n},
                 "action": {"dtype": "float32", "shape": (len(n),), "names": n}}
     for c in cams:
         features[f"observation.images.{c}"] = {"dtype": "video", "shape": camera_shape(eps[0], c), "names": ["height", "width", "channels"]}
     ds = LeRobotDataset.create(repo_id=a.repo_id or f"local/{a.out.name}", fps=fps, features=features, root=a.out,
                                robot_type=a.robot_type, use_videos=True)
-    made = []
+    made, ok = [], False
     try:
         for ep in eps:
             rows, steps = plan_episode(ep, cams)
@@ -171,8 +177,8 @@ def main(argv: list[str] | None = None) -> int:
             cache: dict = {}
             for r in rows:
                 s = steps[r["step"]]
-                frame = {"observation.state": np.asarray(vec(s, "q_meas"), dtype=np.float32),
-                         "action": np.asarray(vec(s, "q_cmd"), dtype=np.float32), "task": a.task}
+                frame = {"observation.state": np.asarray(vec(s, "q_meas", joints), dtype=np.float32),
+                         "action": np.asarray(vec(s, "q_cmd", joints), dtype=np.float32), "task": a.task}
                 for c in cams:
                     frame[f"observation.images.{c}"] = picture(ep, c, r["frames"][c], cache)
                 ds.add_frame(frame)
@@ -181,8 +187,12 @@ def main(argv: list[str] | None = None) -> int:
                 f.close()
             made.append((ep, len(rows)))
             print(f"{ep.parent.name}/{ep.name}: {len(rows)} rows ({len(rows) / fps:.1f} s)", flush=True)
+        ok = True
     finally:
         ds.finalize()
+        if not ok:  # a half-made dataset would only block the next try ("exists already")
+            shutil.rmtree(a.out, ignore_errors=True)
+            print(f"The export stopped: {a.out} removed.", file=sys.stderr)
     (a.out / "SOURCE.json").write_text(json.dumps({"from": [f"{e.parent.name}/{e.name}" for e, _ in made], "task": a.task,
                                                    "cameras": cams, "fps": fps, "state_names": n,
                                                    "chosen": "every saved demo" if a.all else "demos accepted on the station's page"}, indent=1))

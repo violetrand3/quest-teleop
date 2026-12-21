@@ -4,8 +4,8 @@
     scripts/teleop stations                 every station: online, busy, up to date
     scripts/teleop check   <station>        the checks below, nothing started (read-only)
     scripts/teleop sim     <station>        practice: the controllers drive SIMULATED arms (nothing moves; NERO, YAM)
-    scripts/teleop try     <station> [min]  the REAL arms, without recording: THEY MOVE
-    scripts/teleop record  <station> [min]  the real arms, recording demos: THEY MOVE
+    scripts/teleop try     <station> [min]  the REAL arms, without recording: THEY MOVE (min: xArm6 only)
+    scripts/teleop record  <station> [min]  the real arms, recording demos: THEY MOVE (min: xArm6 only)
     scripts/teleop install <station>        install this checkout's programs on the station's PC
 
 (python3 scripts/teleop_cli.py ... is the same, also where there is no bash: Windows.)
@@ -612,7 +612,7 @@ def export(argv: list[str]) -> int:
     q = stations._q
     steps = ["cd ~"]
     if a.setup:
-        steps.append(f"test -x {venv}/bin/python || {{ echo 'Making LeRobot\'s environment ({EXPORT_VENV}, about 1.5 GB) ...'; "
+        steps.append(f"test -x {venv}/bin/python || {{ echo 'Making the LeRobot environment ({EXPORT_VENV}, about 1.5 GB) ...'; "
                      f"( cd {d} && {EXPORT_SETUP.format(v=EXPORT_VENV)} ); }}")
     if a.sessions:
         steps.append(f"test -x {venv}/bin/python || {{ echo 'LeRobot is not set up on this PC yet: run it once with --setup'; exit 3; }}")
@@ -620,9 +620,9 @@ def export(argv: list[str]) -> int:
         cmd = [f"{venv}/bin/python", f"{d}/scripts/episodes_lerobot.py", *[f"{d}/episodes/{x}" for x in a.sessions],
                "--out", out, "--task", a.task, "--robot-type", f"{st.robot}_bimanual"] + (["--all"] if a.all else []) + \
               (["--cams", a.cams] if a.cams else [])
-        steps.append(f"mkdir -p {d}/exports && nice -n 19 " + " ".join(q(x) for x in cmd) + " 2>&1 | grep --line-buffered -v 'Svt\\[\\|Warning\\|warn('")
-    script = " && ".join(steps)
-    argv2 = ["bash", "-c", script] if stations.is_local(st.host) else stations.SSH + [st.host, script]
+        steps.append(f"mkdir -p {d}/exports && nice -n 19 " + " ".join(q(x) for x in cmd) + " 2>&1 | { grep --line-buffered -v 'Svt\\[\\|Warning\\|warn(' || true; }")
+    script = "set -o pipefail; " + " && ".join(steps)  # the export's own exit status, not the filter's
+    argv2 = ["bash", "-c", script] if stations.is_local(st.host) else stations.SSH + [st.host, "bash -c " + q(script)]
     return subprocess.call(argv2, stdin=subprocess.DEVNULL)
 
 
@@ -657,6 +657,10 @@ def main(argv: list[str] | None = None) -> int:
     st = found.get(name)
     if st is None:
         print(f"There is no station '{name}'. The stations: {', '.join(sorted(found)) or 'none'} (scripts/teleop stations).", file=sys.stderr)
+        return 2
+    if rest and st.robot != "xarm6":  # the NERO and YAM sessions have no session time limit (each demo has DEMO_MAX_MIN)
+        print(f"{st.name}: a {stations.ROBOTS[st.robot]} session has no time limit; leave out '{' '.join(rest)}' "
+              f"(Ctrl-C ends it; each demo is closed after DEMO_MAX_MIN minutes).", file=sys.stderr)
         return 2
     if not st.problem and LEGACY[st.robot].get(mode, "") is None:
         print(f"{st.name} ({stations.ROBOTS[st.robot]}) has no '{mode}'. It has: "

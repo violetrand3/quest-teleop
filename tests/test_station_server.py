@@ -102,6 +102,24 @@ class Server(unittest.TestCase):
         except urllib.error.HTTPError as e:
             return e.code, dict(e.headers), e.read()
 
+    def test_reached_by_a_foreign_name_it_refuses(self):
+        self.assertEqual(self.get("/", {"Host": "evil.example.com"})[0], 421)
+        self.assertEqual(self.post("/review/nerorec_20261217-211557/episode_0001", {"verdict": "accepted", "by": "X"},
+                                   {"Host": "evil.example.com:8800"})[0], 421)
+        for ok in ("127.0.0.1:8800", "100.82.177.53:8800", "nero-lab:8800", "nero-lab.tail1234.ts.net", "[::1]:8800"):
+            self.assertEqual(self.get("/", {"Host": ok})[0], 200, ok)
+
+    def test_a_bad_length_is_refused_not_waited_for(self):
+        import http.client
+        host, port = self.base.split("//")[1].split(":")
+        for n in ("-5", "abc"):
+            c = http.client.HTTPConnection(host, int(port), timeout=5)
+            c.putrequest("POST", "/review/nerorec_20261217-211557/episode_0001")
+            c.putheader("Content-Length", n)
+            c.endheaders()
+            self.assertEqual(c.getresponse().status, 400, n)
+            c.close()
+
     def test_a_reviewer_accepts_and_rejects_demos(self):
         self.addCleanup(lambda: (self.dir / "reviews" / "nerorec_20261217-211557.json").unlink(missing_ok=True))
         s, e = "nerorec_20261217-211557", "episode_0001"

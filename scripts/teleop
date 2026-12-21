@@ -42,6 +42,7 @@ P=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)   # this checkout, wherever
 # exactly one station of it (config/stations/); the station front end (scripts/teleop_cli.py) sets it itself
 if [ -z "${TELEOP_STATION:-}" ]; then
   case "${1:-}" in nero-*) _robot=nero;; yam-*) _robot=yam;; try|record|sync) _robot=xarm6;; *) _robot=;; esac
+  case "${1:-}" in stop) case "$(cat "$P/run/current_yam_session" 2>/dev/null)" in nero*) _robot=nero;; yam*) _robot=yam;; esac;; esac
   if [ -n "$_robot" ]; then
     _st=$(grep -lE "^ROBOT=\"?$_robot\"?([[:space:]]|#|\$)" "$P"/config/stations/*.conf 2>/dev/null)
     [ "$(printf '%s\n' "$_st" | grep -c .)" = 1 ] && export TELEOP_STATION=$(basename "$_st" .conf)
@@ -331,6 +332,8 @@ $(echo "$c" | head -8)"
   lab_readme "$(version_here | tr -d '\n')" | ssh "${SSHO[@]}" "$LAB_HOST" "cat > ~/$LAB_DIR/README.txt"
   [ -z "$(lab_differs)$(sync_differs)$(lab_stale)" ] || die "the lab host's copy still differs after copying"
   echo "The lab host now runs this checkout ($(version_here | tr -d '\n'))."
+  # the demos page (scripts/ops/station_service.sh) runs the station server from this copy: restarted, it runs the new one
+  lab "systemctl --user is-active --quiet teleop-station 2>/dev/null && systemctl --user cat teleop-station 2>/dev/null | grep -q \"/$LAB_DIR/scripts/station_server.py\" && systemctl --user restart teleop-station && echo 'The demos page was restarted with it.'" || true
   nero_routes_install
 }
 nero_routes_install() {   # the saved routes in this checkout's routes/nero that the NERO PC does not have yet; its own are kept

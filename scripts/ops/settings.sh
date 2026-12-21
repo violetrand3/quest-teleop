@@ -8,15 +8,29 @@
 # then the station the front end chose replaces the old per-robot address settings (NERO_LAB_HOST / LAB_HOST, DIRs).
 # The caller has set P (the checkout).
 . "$P/config/teleop_session.conf" || return 2
-_teleop_station_layer() {   # the station file's settings; its own TITLE, ROBOT, HOST, DIR, PORT stay inside
+_teleop_station_layer() {   # the station file's settings; its own TITLE, ROBOT, HOST, DIR, PORT stay inside (but noted)
   local TITLE ROBOT HOST DIR PORT
   . "$1" || return 2
+  _TS_ROBOT=${ROBOT:-}; _TS_HOST=${HOST:-}; _TS_DIR=${DIR:-}
 }
+_TS_ROBOT=; _TS_HOST=; _TS_DIR=
 if [ -n "${TELEOP_STATION:-}" ] && [ -f "$P/config/stations/$TELEOP_STATION.conf" ]; then
   _teleop_station_layer "$P/config/stations/$TELEOP_STATION.conf" || return 2
 fi
 unset -f _teleop_station_layer
 if [ -f "$P/config/my_settings.conf" ]; then . "$P/config/my_settings.conf" || return 2; fi
+# The robot's own commands (nero-record, stop, ... without the front end): the station's address as the front end
+# would use it, the operator's own line in config/my_stations.conf first (scripts/stations.py my_addresses)
+if [ -z "${TELEOP_STATION_HOST:-}" ] && [ -n "${TELEOP_STATION:-}" ] && [ -n "$_TS_ROBOT" ]; then
+  _h=
+  if [ -f "$P/config/my_stations.conf" ]; then
+    _h=$(sed -e 's/#.*//' "$P/config/my_stations.conf" | awk -F= -v n="$TELEOP_STATION" '{k=$1; gsub(/^[ \t]+|[ \t]+$/, "", k)} k==n {v=substr($0, index($0, "=") + 1); gsub(/^[ \t]+|[ \t]+$/, "", v); h=v} END {print h}')
+  fi
+  _h=${_h:-$_TS_HOST}
+  if [ -n "$_h" ]; then TELEOP_STATION_HOST=$_h; TELEOP_STATION_ROBOT=$_TS_ROBOT; TELEOP_STATION_DIR=$_TS_DIR; fi
+  unset _h
+fi
+unset _TS_ROBOT _TS_HOST _TS_DIR
 if [ -n "${TELEOP_STATION_HOST:-}" ]; then
   case "${TELEOP_STATION_ROBOT:-}" in
     nero) NERO_LAB_HOST=$TELEOP_STATION_HOST; NERO_LAB_DIR=${TELEOP_STATION_DIR:-$NERO_LAB_DIR};;

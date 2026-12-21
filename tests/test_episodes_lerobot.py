@@ -94,6 +94,9 @@ class Rows(unittest.TestCase):
     def test_state_and_action_both_arms_in_order(self):
         s = step(0, 2)
         self.assertEqual(el.vec(s, "q_meas"), s["left"]["q_meas"] + s["right"]["q_meas"])
+        self.assertEqual(len(el.names(6)), 14)  # the YAM: 6 joints and the gripper per arm
+        self.assertEqual(el.joints_of({"left": {"q_cmd": [0] * 7}, "right": {"q_cmd": [0] * 7}}), 6)
+        self.assertEqual(len(el.vec({"left": {"q": [0] * 7}, "right": {"q": [1] * 7}}, "q", 6)), 14)
         self.assertEqual(len(el.names()), 16)
         self.assertEqual(el.names()[7], "left_gripper")
         self.assertEqual(el.names()[8], "right_joint_1")

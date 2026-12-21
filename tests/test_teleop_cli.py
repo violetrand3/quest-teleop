@@ -176,7 +176,32 @@ class Cameras(unittest.TestCase):
         self.assertIsNone(out["right_wrist"]["server"])  # no program serves it
 
 
+class Export(unittest.TestCase):
+    def run_export(self, *args):
+        with mock.patch.object(stations, "load", return_value=[NERO]), \
+             mock.patch.object(teleop_cli.subprocess, "call", return_value=0) as call:
+            self.assertEqual(teleop_cli.export(["nero-lab", *args]), 0)
+        argv = call.call_args[0][0]
+        self.assertEqual(argv[-2], NERO.host)
+        self.assertTrue(argv[-1].startswith("bash -c "))
+        import shlex
+        return shlex.split(argv[-1])[2]  # the script that runs on the station's PC
+
+    def test_the_script_is_valid_bash_and_keeps_the_exports_exit_status(self):
+        import subprocess
+        script = self.run_export("nerorec_20261217-211557", "--task", "it's a test", "--setup")
+        self.assertTrue(script.startswith("set -o pipefail; "))
+        self.assertEqual(subprocess.run(["bash", "-n", "-c", script]).returncode, 0)
+        # the filter after the export never decides the exit status
+        self.assertEqual(subprocess.run(["bash", "-c", "set -o pipefail; false 2>&1 | { grep -v x || true; }"]).returncode, 1)
+
+
 class Commands(unittest.TestCase):
+    def test_minutes_are_refused_where_a_session_has_no_time_limit(self):
+        with mock.patch.object(stations, "load", return_value=[NERO]), mock.patch("sys.stderr") as err:
+            self.assertEqual(teleop_cli.main(["record", "nero-lab", "10"]), 2)
+        self.assertIn("no time limit", "".join(c.args[0] for c in err.write.call_args_list))
+
     def test_an_unknown_station_lists_the_others(self):
         with mock.patch.object(stations, "load", return_value=[NERO, XARM]), mock.patch("sys.stderr") as err:
             self.assertEqual(teleop_cli.main(["record", "mars-lab"]), 2)
@@ -201,13 +226,41 @@ class Commands(unittest.TestCase):
              mock.patch.object(teleop_cli, "check_headset", return_value=[]), mock.patch.object(teleop_cli, "check_robot", return_value=[]), \
              mock.patch.object(teleop_cli, "this_checkout", return_value=("a8b88dc", False)), \
              mock.patch.object(teleop_cli, "legacy", return_value=0) as leg, mock.patch("builtins.print"):
-            self.assertEqual(teleop_cli.main(["record", "nero-lab", "30"]), 0)
-        self.assertEqual([c.args[1:3] for c in leg.call_args_list], [("install", []), ("record", ["30"])])
+            self.assertEqual(teleop_cli.main(["record", "nero-lab"]), 0)
+        self.assertEqual([c.args[1:3] for c in leg.call_args_list], [("install", []), ("record", [])])
 
     def test_each_robot_has_its_own_commands(self):
         self.assertEqual(teleop_cli.LEGACY["nero"]["record"], "nero-record")
         self.assertEqual(teleop_cli.LEGACY["yam"]["try"], "yam-try")
         self.assertEqual(teleop_cli.LEGACY["xarm6"]["record"], "record")
+
+
+@unittest.skipIf(os.name == "nt", "bash")
+class SettingsAddress(unittest.TestCase):
+    """the robot's own commands (nero-record, stop) without the front end find the station's address as it would"""
+
+    def address(self, mine: str | None) -> str:
+        import shutil
+        import subprocess
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t)
+            (p / "config" / "stations").mkdir(parents=True)
+            (p / "scripts" / "ops").mkdir(parents=True)
+            shutil.copy(Path(__file__).resolve().parents[1] / "scripts" / "ops" / "settings.sh", p / "scripts" / "ops")
+            (p / "config" / "teleop_session.conf").write_text("NERO_LAB_HOST=old@shared\nNERO_LAB_DIR=nero-teleop\n")
+            (p / "config" / "stations" / "lab-a.conf").write_text("ROBOT=nero\nHOST=${NERO_LAB_HOST:-}\nDIR=nero-teleop\n")
+            if mine is not None:
+                (p / "config" / "my_stations.conf").write_text(mine)
+            out = subprocess.run(["bash", "-c", '. "$P/scripts/ops/settings.sh" && echo "$NERO_LAB_HOST"'],
+                                 env={**os.environ, "P": str(p), "TELEOP_STATION": "lab-a"}, capture_output=True, text=True)
+            return out.stdout.strip()
+
+    def test_the_operators_own_line_comes_first(self):
+        self.assertEqual(self.address("# mine\nother = x@y\n lab-a = me@100.1.2.3   # the lab\n"), "me@100.1.2.3")
+
+    def test_without_one_the_station_files_address(self):
+        self.assertEqual(self.address(None), "old@shared")
+        self.assertEqual(self.address("other=x@y\n"), "old@shared")
 
 
 class SettingsWithoutBash(unittest.TestCase):
