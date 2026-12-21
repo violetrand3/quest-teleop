@@ -245,7 +245,10 @@ class LiveTeleopProgramTests(unittest.TestCase):
         rc, res, ticks, text, notes = self.run_live(ctl, drive)
         self.assertNotIn("drive_error", notes, notes)
         self.assertEqual(res["halts"], 1)
-        self.assertTrue(res["faults"][0]["reason"].startswith("feedback_failed:controller error 31"), res["faults"])
+        # the error is seen either in the controller's report or as the next move refused for it (code 1): which comes
+        # first is a race between the report and the command threads; both halt the same way
+        self.assertTrue(res["faults"][0]["reason"].startswith(("feedback_failed:controller error 31",
+                                                                "command_failed:move refused (code 1) controller has an error")), res["faults"])
         self.assertIn("re-arm refused", text)
         self.assertEqual(res["engagements"], 1)  # never engaged again
         regs = [r for r, _ in self.writes(ctl)]
