@@ -559,5 +559,58 @@ class Regrip(unittest.TestCase):
         self.assertIsNotNone(t.reached_s)
 
 
+class Smoothness(unittest.TestCase):
+    def run_path(self, speeds, clutch=None, dt=1 / 15):
+        """the left tool moving along x at these speeds (m/s), one per look"""
+        sm, x, t = practice.Smoothness(), 0.0, 0.0
+        for i, v in enumerate(speeds):
+            x += v * dt
+            t += dt
+            sm.look(t, {"left": (x, 0.0, 0.2)}, None if clutch is None else {"left": clutch[i]})
+        return sm
+
+    def test_a_steady_movement_has_no_stop_and_go(self):
+        sm = self.run_path([0.06] * 45)
+        self.assertEqual(sm.hesitations, 0)
+        self.assertAlmostEqual(sum(sm.path_m.values()), 0.06 * 3, delta=0.01)
+        self.assertEqual(sm.mark(), 100)
+
+    def test_a_quick_slow_down_and_go_again_is_a_hesitation(self):
+        sm = self.run_path([0.06] * 15 + [0.0] * 3 + [0.06] * 15 + [0.0] * 3 + [0.06] * 15)
+        self.assertEqual(sm.hesitations, 2)
+        self.assertLess(sm.mark(), 100)
+
+    def test_a_deliberate_stop_is_not(self):
+        sm = self.run_path([0.06] * 15 + [0.0] * 15 + [0.06] * 15)  # held 1 s at a target
+        self.assertEqual(sm.hesitations, 0)
+
+    def test_letting_go_of_the_side_grip_starts_afresh(self):
+        speeds = [0.06] * 15 + [0.0] * 3 + [0.06] * 15
+        sm = self.run_path(speeds, clutch=[True] * 15 + [False] * 3 + [True] * 15)
+        self.assertEqual(sm.hesitations, 0)
+
+    def test_the_mark(self):
+        sm = practice.Smoothness(path_m={"left": 2.0}, hesitations=4)
+        self.assertEqual(sm.mark(), 50)  # 2 per metre: 100 - 2 x 25
+        self.assertEqual(sm.mark(safety_stops=2), 40)
+        self.assertEqual(practice.Smoothness(path_m={"left": 0.1}, hesitations=10).mark(), 0)
+        self.assertIn("below the pass mark", sm.words(2))
+
+    def test_every_exercise_keeps_it_in_its_result(self):
+        for name in practice.EXERCISES:
+            ex = practice.make(name, START)
+            self.assertIn("smoothness", ex.result(), name)
+            self.assertIn("Smoothness", practice.summary(ex), name)
+        ex = practice.make("reach", START)
+        t = ex.current
+        for i in range(30):  # the tool moving 6 cm/s toward the first target, then a stutter
+            p = (START["left"][0] + 0.004 * i, START["left"][1], START["left"][2])
+            ex.update(i / 15, {"left": p}, clutch={"left": True})
+        self.assertGreater(ex.result()["smoothness"]["moved_m"], 0.05)
+        with tempfile.TemporaryDirectory() as d:
+            practice.save(ex, Path(d) / "r.json")
+            self.assertIn("smoothness", json.loads((Path(d) / "r.json").read_text()))
+
+
 if __name__ == "__main__":
     unittest.main()

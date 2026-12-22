@@ -4,8 +4,9 @@ The station keeps each practice result in logs/practice_<session>.json with who 
 start), and each recorded demo under by_operator/<name>/ with the reviewers' verdicts. From them:
 
   Level 0 (simulation basics): `reach` passed once, and `pick` passed twice in a row with at most 2 blocks lost each.
-  Level 1 (simulation skills): angle, handover and regrip (#15-#17) each passed 3 times in the last 5. The smoothness
-                               mark the levels also ask for comes with #18.
+  Level 1 (simulation skills): angle, handover and regrip (#15-#17) each passed 3 times in the last 5, a pass counting
+                               only with a smoothness mark at or above its pass mark (#18; results from before
+                               it have none and count without).
   Levels 2-3: a trainer signs them off; not kept here yet.
 
 Pure functions: station_server.py --results reads the files and prints summary().
@@ -56,6 +57,12 @@ def level0(results: list[dict]) -> tuple[bool, list[str]]:
     return not missing, missing
 
 
+def level1_pass(r: dict) -> bool:
+    """a pass, with a smoothness mark at or above its pass mark (a result from before the mark: the pass alone)"""
+    s = r.get("smoothness") or {}
+    return bool(r.get("passed")) and ("mark" not in s or s["mark"] >= s.get("pass_mark", 0))
+
+
 def level1(results: list[dict], exercises: tuple = ()) -> tuple[bool, list[str]]:
     """(passed, one line per Level 1 exercise) from the results oldest first; `exercises`: the ones that exist"""
     out, ok = [], True
@@ -65,9 +72,9 @@ def level1(results: list[dict], exercises: tuple = ()) -> tuple[bool, list[str]]
             ok = False
             continue
         last = [r for r in results if r.get("exercise") == ex][-LEVEL1_OF_LAST:]
-        n = sum(bool(r.get("passed")) for r in last)
+        n = sum(level1_pass(r) for r in last)
         ok = ok and n >= LEVEL1_PASSES
-        out.append(f"{ex}: passed {n} of the last {len(last)} (needs {LEVEL1_PASSES} of the last {LEVEL1_OF_LAST})")
+        out.append(f"{ex}: passed smoothly {n} of the last {len(last)} (needs {LEVEL1_PASSES} of the last {LEVEL1_OF_LAST})")
     return ok, out
 
 
@@ -94,7 +101,11 @@ def line(r: dict) -> str:
     else:
         detail = t.rstrip(", ")
     held = r.get("held_by_safety_rules")
-    return f"  {when:16}  {ex:6} {verdict:13} {detail}{f', held by a safety rule {held}x' if held else ''}"
+    s = r.get("smoothness") or {}
+    smooth = f", smoothness {s['mark']}/100" if "mark" in s else ""
+    if smooth and r.get("passed") and s["mark"] < s.get("pass_mark", 0):
+        smooth += " (below the pass mark)"
+    return f"  {when:16}  {ex:8} {verdict:13} {detail}{f', held by a safety rule {held}x' if held else ''}{smooth}"
 
 
 def summary(name: str, results: list[dict], sessions: list[dict], shown: int = 15, exercises: tuple = ()) -> list[str]:
@@ -107,7 +118,7 @@ def summary(name: str, results: list[dict], sessions: list[dict], shown: int = 1
     out.append("")
     out.append(f"Level 0 ({LEVELS[0]}): " + ("PASSED" if ok0 else "not yet: " + "; ".join(missing)))
     ok1, lines1 = level1(results, exercises)
-    out.append(f"Level 1 ({LEVELS[1]}): " + ("PASSED (the smoothness mark comes with #18)" if ok1 and ok0 else "not yet: " + "; ".join(lines1)))
+    out.append(f"Level 1 ({LEVELS[1]}): " + ("PASSED" if ok1 and ok0 else "not yet: " + "; ".join(lines1)))
     out.append(f"Levels 2-3 ({LEVELS[2]}, {LEVELS[3]}): signed off by a trainer (not kept here yet)")
     demos = sum(s.get("demos", 0) for s in sessions)
     acc, rej = sum(s.get("accepted", 0) for s in sessions), sum(s.get("rejected", 0) for s in sessions)

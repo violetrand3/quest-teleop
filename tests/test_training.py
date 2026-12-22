@@ -57,15 +57,24 @@ class Level1(unittest.TestCase):
         rs = [self.angle(False)] * 4 + [self.angle(), self.angle(False), self.angle(), self.angle(False), self.angle()]
         ok, lines = training.level1(rs, ("angle",))
         self.assertFalse(ok)  # handover and re-grip do not exist yet
-        self.assertIn("angle: passed 3 of the last 5", lines[0])
+        self.assertIn("angle: passed smoothly 3 of the last 5", lines[0])
         self.assertEqual(lines[1:], ["handover: not built yet", "regrip: not built yet"])
-        self.assertIn("passed 2 of the last 5", training.level1(rs[:-1], ("angle",))[1][0])
+        self.assertIn("passed smoothly 2 of the last 5", training.level1(rs[:-1], ("angle",))[1][0])
         self.assertTrue(training.level1([{"exercise": e, "passed": True} for e in training.LEVEL1] * 3, training.LEVEL1)[0])
 
     def test_a_handover_result_reads(self):
         line = training.line({"exercise": "handover", "passed": False, "total_s": None, "placed": 1, "rounds": 2,
                               "let_go_without_handover": 1, "written": "2026-12-23 11:00:00"})
         self.assertIn("1/2 bars handed over and placed, 1 laid down without a handover", line)
+
+    def test_a_pass_below_the_smoothness_mark_does_not_count_for_level_1(self):
+        jerky = {**self.angle(), "smoothness": {"mark": 40, "pass_mark": 60}}
+        smooth = {**self.angle(), "smoothness": {"mark": 75, "pass_mark": 60}}
+        self.assertFalse(training.level1_pass(jerky))
+        self.assertTrue(training.level1_pass(smooth))
+        self.assertTrue(training.level1_pass(self.angle()))  # from before the mark: the pass alone
+        self.assertIn("angle: passed smoothly 1 of the last 3", training.level1([jerky, smooth, jerky], ("angle",))[1][0])
+        self.assertIn("smoothness 40/100 (below the pass mark)", training.line(jerky))
 
     def test_a_regrip_result_reads(self):
         line = training.line({"exercise": "regrip", "passed": True, "total_s": 90.0, "reached": 6, "targets": 6, "grips": 14,
@@ -119,7 +128,7 @@ class Files(unittest.TestCase):
         self.assertIn("Level 0 (simulation basics): PASSED", r.stdout)
         self.assertIn("Demos recorded: 2 in 1 session(s); 1 accepted, 0 rejected, 1 not reviewed yet; 100 % of the reviewed ones accepted", r.stdout)
         self.assertIn("Level reached: 0", r.stdout)
-        self.assertIn("angle: passed 0 of the last 0", r.stdout)
+        self.assertIn("angle: passed smoothly 0 of the last 0", r.stdout)
         lines = r.stdout.splitlines()
         self.assertLess(lines.index(next(x for x in lines if "11:00" in x)), lines.index(next(x for x in lines if "09:00" in x)))
 
