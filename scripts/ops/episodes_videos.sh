@@ -34,9 +34,19 @@ one() {   # <episode dir>/cam_<camera>.mjpeg -> <episode dir>/view_<camera>.mp4 
 try: f = json.load(open(sys.argv[1]))["cameras"][sys.argv[2]]["fps"]
 except Exception: f = 30
 print(min((5, 10, 15, 20, 25, 30, 60), key=lambda v: abs(v - f)))' "$e/meta.json" "$c" 2> /dev/null); r=${r:-30}
-  [ -s "$out" ] && [ "$out" -nt "$f" ] && [ "$(ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate -of csv=p=0 "$out")" = "$r/1" ] && { echo "$out: already made"; return 0; }
-  nice -n 19 ffmpeg -nostdin -loglevel error -y -f mjpeg -framerate "$r" -i "$f" -c:v libx264 -crf 20 -pix_fmt yuv420p -threads 4 -f mp4 "$tmp" \
-    && mv -f "$tmp" "$out" \
+  # On the demo's timeline, from each picture's time (episode_timed_video.py, issue #40): every camera's video lasts as
+  # long as the demo and stays in step with the others. Until 2026-12-22 the pictures were put one after the other, so
+  # a camera that missed pictures made a shorter video that ran ahead; such a video (no "timed" comment) is made again.
+  t=3
+  if [ -s "$e/cam_$c.frames.jsonl" ]; then
+    [ -s "$out" ] && [ "$out" -nt "$f" ] && [ "$(ffprobe -v error -show_entries format_tags=comment -of default=nw=1:nk=1 "$out")" = timed-v1 ] && { echo "$out: already made"; return 0; }
+    nice -n 19 python3 "$TIMED_VIDEO" "$e" "$c" "$r" "$tmp"; t=$?
+  fi
+  if [ "$t" = 3 ]; then   # no picture times (an old recording): one picture after the other, as before
+    [ -s "$out" ] && [ "$out" -nt "$f" ] && [ "$(ffprobe -v error -select_streams v:0 -show_entries stream=r_frame_rate -of csv=p=0 "$out")" = "$r/1" ] && { echo "$out: already made"; return 0; }
+    nice -n 19 ffmpeg -nostdin -loglevel error -y -f mjpeg -framerate "$r" -i "$f" -c:v libx264 -crf 20 -pix_fmt yuv420p -threads 4 -f mp4 "$tmp"; t=$?
+  fi
+  [ "$t" = 0 ] && mv -f "$tmp" "$out" \
     && echo "$out: $(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames,width,height -of csv=p=0 "$out") (width,height,frames), $(du -h "$out" | cut -f1)" \
     || { rm -f "$tmp"; echo "$out: FAILED"; return 1; }
 }
@@ -54,6 +64,7 @@ print(min((5, 10, 15, 20, 25, 30, 60), key=lambda v: abs(v - f)))' "$e/meta.json
     && echo "$out: $(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=nb_read_frames,width,height,pix_fmt -of csv=p=0 "$out") (width,height,format,frames), $(du -h "$out" | cut -f1)" \
     || { rm -f "$e/.depth_$c.mkv.part" "$e/.view_$c.mp4.part"; echo "$out: FAILED"; return 1; }
 }
+export TIMED_VIDEO=~/"$1"/scripts/episode_timed_video.py
 export -f one depth
 # Any recording at all: ls fails when one of its names matches nothing, so each kind is asked on its own (until
 # 2026-12-07 both were asked in one ls: a session with pictures but no depth, as every NERO session, made no videos)
