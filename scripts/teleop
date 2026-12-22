@@ -248,9 +248,10 @@ sync_differs() {   # every file sync installs (docs and tests too) that differs 
   (cd "$P" && sync_files | xargs sha256sum) \
     | ssh "${SSHO[@]}" "$LAB_HOST" "if cd ~/$LAB_DIR 2>/dev/null; then sha256sum -c --quiet 2>/dev/null || true; else cat > /dev/null; echo 'NO_LAB_DIR: FAILED'; fi" \
     | sed -n 's/: FAILED.*//p'; }
-lab_stale() {   # files in the lab copy's scripts/tests/docs/config that this checkout no longer has (left by older versions)
-  comm -23 <(lab "cd ~/$LAB_DIR 2>/dev/null && find scripts tests docs config -type f ! -path '*/__pycache__/*' ! -path config/teleop_session.conf 2>/dev/null" | sort) \
-           <(cd "$P" && sync_files | sort); }
+lab_stale() {   # files in the lab copy's scripts/tests/docs/config that this checkout no longer has (left by older versions);
+  # sorted and compared byte by byte (LC_ALL=C): with en_US.UTF-8, sort and comm can disagree on '_' and '.' (issue #50)
+  LC_ALL=C comm -23 <(lab "cd ~/$LAB_DIR 2>/dev/null && find scripts tests docs config -type f ! -path '*/__pycache__/*' ! -path config/teleop_session.conf 2>/dev/null" | LC_ALL=C sort) \
+           <(cd "$P" && sync_files | LC_ALL=C sort); }
 lab_readme() {   # what the lab copy is, for whoever looks at it on the lab host
   cat <<TXT
 This folder is an INSTALLED COPY of the GitHub repository violetrand3/quest-teleop, not a git checkout.
