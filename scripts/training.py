@@ -4,7 +4,8 @@ The station keeps each practice result in logs/practice_<session>.json with who 
 start), and each recorded demo under by_operator/<name>/ with the reviewers' verdicts. From them:
 
   Level 0 (simulation basics): `reach` passed once, and `pick` passed twice in a row with at most 2 blocks lost each.
-  Level 1 (simulation skills): its exercises are not built yet (issues #15-#18), so nobody reaches it here.
+  Level 1 (simulation skills): each of its exercises passed 3 times in the last 5. Only `angle` exists so far (#15);
+                               handover and re-grip (#16, #17) do not, so nobody reaches it here yet.
   Levels 2-3: a trainer signs them off; not kept here yet.
 
 Pure functions: station_server.py --results reads the files and prints summary().
@@ -18,6 +19,8 @@ from pathlib import Path
 LEVELS = {0: "simulation basics", 1: "simulation skills", 2: "real robot, supervised", 3: "recording"}
 PICK_IN_A_ROW = 2
 PICK_MAX_LOST = 2
+LEVEL1 = ("angle", "handover", "regrip")  # Level 1's exercises (docs/training_levels.md)
+LEVEL1_OF_LAST, LEVEL1_PASSES = 5, 3
 
 
 def practice_results(logs: Path, name: str) -> list[dict]:
@@ -53,6 +56,21 @@ def level0(results: list[dict]) -> tuple[bool, list[str]]:
     return not missing, missing
 
 
+def level1(results: list[dict], exercises: tuple = ()) -> tuple[bool, list[str]]:
+    """(passed, one line per Level 1 exercise) from the results oldest first; `exercises`: the ones that exist"""
+    out, ok = [], True
+    for ex in LEVEL1:
+        if ex not in exercises:
+            out.append(f"{ex}: not built yet")
+            ok = False
+            continue
+        last = [r for r in results if r.get("exercise") == ex][-LEVEL1_OF_LAST:]
+        n = sum(bool(r.get("passed")) for r in last)
+        ok = ok and n >= LEVEL1_PASSES
+        out.append(f"{ex}: passed {n} of the last {len(last)} (needs {LEVEL1_PASSES} of the last {LEVEL1_OF_LAST})")
+    return ok, out
+
+
 def line(r: dict) -> str:
     when = str(r.get("written", ""))[:16] or r.get("session", "")
     ex = str(r.get("exercise", "?"))
@@ -62,13 +80,17 @@ def line(r: dict) -> str:
         detail = f"{t}{r.get('placed', 0)}/{r.get('blocks', '?')} blocks, lost {r.get('lost', 0)}"
     elif ex == "reach":
         detail = f"{t}{r.get('reached', 0)}/{r.get('targets', '?')} targets"
+    elif ex == "angle":
+        off = "" if r.get("pointing_off_deg") is None else (f", {r['pointing_off_deg']:.0f} deg off pointing, "
+                                                            f"{r.get('wrist_off_deg') or 0:.0f} at the wrist")
+        detail = f"{t}{r.get('reached', 0)}/{r.get('targets', '?')} targets{off}"
     else:
         detail = t.rstrip(", ")
     held = r.get("held_by_safety_rules")
     return f"  {when:16}  {ex:6} {verdict:13} {detail}{f', held by a safety rule {held}x' if held else ''}"
 
 
-def summary(name: str, results: list[dict], sessions: list[dict], shown: int = 15) -> list[str]:
+def summary(name: str, results: list[dict], sessions: list[dict], shown: int = 15, exercises: tuple = ()) -> list[str]:
     """what `scripts/teleop results <station> <name>` prints"""
     out = [f"{name}: practice results (newest first){'' if results else ': none yet'}"]
     out += [line(r) for r in reversed(results[-shown:])]
@@ -77,7 +99,8 @@ def summary(name: str, results: list[dict], sessions: list[dict], shown: int = 1
     ok0, missing = level0(results)
     out.append("")
     out.append(f"Level 0 ({LEVELS[0]}): " + ("PASSED" if ok0 else "not yet: " + "; ".join(missing)))
-    out.append(f"Level 1 ({LEVELS[1]}): its exercises are not built yet (issues #15-#18)")
+    ok1, lines1 = level1(results, exercises)
+    out.append(f"Level 1 ({LEVELS[1]}): " + ("PASSED" if ok1 and ok0 else "not yet: " + "; ".join(lines1)))
     out.append(f"Levels 2-3 ({LEVELS[2]}, {LEVELS[3]}): signed off by a trainer (not kept here yet)")
     demos = sum(s.get("demos", 0) for s in sessions)
     acc, rej = sum(s.get("accepted", 0) for s in sessions), sum(s.get("rejected", 0) for s in sessions)
@@ -88,6 +111,6 @@ def summary(name: str, results: list[dict], sessions: list[dict], shown: int = 1
                    f" {demos - acc - rej} not reviewed yet{share}")
     else:
         out.append("Demos recorded: none under this name")
-    reached = 0 if ok0 else None
+    reached = (1 if ok1 else 0) if ok0 else None
     out.append(f"Level reached: {reached if reached is not None else 'none yet (Level 0 is the first)'}")
     return out
