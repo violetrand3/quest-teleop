@@ -127,6 +127,57 @@ def this_checkout() -> tuple[str, bool]:
     return head, bool(r.stdout.strip())
 
 
+def git(*args: str) -> str:
+    r = subprocess.run(["git", "-C", str(ROOT), *args], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def release_clean() -> bool:
+    r = subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "-uno", "--", "scripts", "tests", "config", "docs",
+                        ":!config/teleop_session.conf"], capture_output=True, text=True)
+    return r.returncode == 0 and not r.stdout.strip()
+
+
+def release_notes(old: str, new: str) -> list[str]:
+    """the pull requests merged from old to new, one line each (as scripts/teleop's release_notes)"""
+    out = []
+    for c in git("log", "--merges", "--format=%H", f"{old}..{new}").split():
+        subj = git("log", "-1", "--format=%s", c)
+        if subj.startswith("Merge pull request #"):
+            out.append(f"    #{subj.split('#', 1)[1].split()[0]} {(git('log', '-1', '--format=%b', c).splitlines() or [''])[0]}")
+    return out or [f"    {git('rev-list', '--count', f'{old}..{new}') or '?'} commit(s)"]
+
+
+def release_check(branch: str, mode: str, argv: list[str]) -> tuple[bool, str]:
+    """A station's release branch (issue #47; scripts/teleop's release_update and release_gate): a checkout on it,
+    behind GitHub's, is brought to the newest one and this command runs again from it; the real arms (try, record)
+    run only the newest one, or with TELEOP_UNRELEASED=1 a version being tried. (on the newest release, why not)"""
+    on_branch = git("branch", "--show-current") == branch
+    fetched = subprocess.run(["git", "-C", str(ROOT), "fetch", "-q", "origin", branch], capture_output=True).returncode == 0
+    head, tip = git("rev-parse", "HEAD"), git("rev-parse", "-q", "--verify", f"origin/{branch}")
+    if on_branch and fetched and tip and head != tip:
+        if subprocess.run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", "HEAD", tip]).returncode != 0:
+            return False, f"this checkout's {branch} has commits that GitHub's has not: it is only ever updated from GitHub"
+        if not release_clean():
+            return False, f"a newer {branch} is out, but this checkout has changes that are not committed (git status)"
+        if subprocess.run(["git", "-C", str(ROOT), "merge", "-q", "--ff-only", tip]).returncode != 0:
+            return False, f"updating this checkout to the newest {branch} failed"
+        print(f"Updated this checkout to the newest {branch} ({git('log', '-1', '--format=%h %cs')}). New since {head[:7]}:")
+        print("\n".join(release_notes(head, tip)), flush=True)
+        os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve()), *argv])
+    on_tip = on_branch and bool(tip) and head == tip and release_clean()
+    if on_tip or mode not in ("try", "record"):
+        return on_tip, ""
+    here = f"{git('branch', '--show-current') or '?'} {git('log', '-1', '--format=%h %cs')}{'' if release_clean() else ', with changes not committed'}"
+    if os.environ.get("TELEOP_UNRELEASED") == "1":
+        print(f"NOTE: the real arms run a version not promoted for them ({here}), for this session (TELEOP_UNRELEASED=1)."
+              " Tell the person at the rig.")
+        return False, ""
+    return False, (f"the real arms run only the newest {branch}, the versions promoted for them (docs/nero_teleop.md,"
+                   f" Versions): this checkout is {here}.\n  git switch {branch} && git pull     then start again\n"
+                   f"  To try this version on the real arms anyway: TELEOP_UNRELEASED=1 scripts/teleop ... (tell the person at the rig)")
+
+
 def check_station(st: stations.Station) -> tuple[list[Check], stations.Status | None]:
     if st.problem:
         return [Check("fix", f"station {st.name} cannot be used: {st.problem}")], None
@@ -717,6 +768,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{st.name} ({stations.ROBOTS[st.robot]}) has no '{mode}'. It has: "
               f"{', '.join(m for m, c in LEGACY[st.robot].items() if c)}.", file=sys.stderr)
         return 2
+    release = "" if st.problem else settings_vars(st.name).get("RELEASE_BRANCH", "")
+    on_release = False
+    if release and mode != "check":
+        on_release, why = release_check(release, mode, sys.argv[1:] if argv is None else argv)
+        if why:
+            print(f"STOP: {why}", file=sys.stderr)
+            return 1
     checks, s = check_station(st)
     if mode == "install":
         report(st, checks)
@@ -748,7 +806,11 @@ def main(argv: list[str] | None = None) -> int:
     head, _ = this_checkout()
     if s is not None and (not s.installed or s.installed.split()[0] != head):
         print(f"\nInstalling this checkout's programs ({head}) on {st.name} first ...", flush=True)
-        rc = legacy(st, "install", [], env)
+        if on_release:  # the station's release replaces whatever is there (a version tried in the simulation, an older one)
+            old = s.installed.split()[0] if s.installed else ""
+            if old and git("rev-parse", "-q", "--verify", f"{old}^{{commit}}"):
+                print(f"New on the real arms since {old}:\n" + "\n".join(release_notes(old, "HEAD")), flush=True)
+        rc = legacy(st, "install", ["--overwrite"] if on_release else [], env)
         if rc != 0:
             print("Not started: the install did not finish (above).")
             return rc

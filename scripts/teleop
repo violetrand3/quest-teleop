@@ -40,6 +40,7 @@
 # and save what you typed with the session. Ctrl-C during a session ends it cleanly.
 set -u
 P=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)   # this checkout, wherever it is
+ARGV=("$@")   # as given: release_update runs the updated launcher again with them
 # The robot's own commands take the settings of that robot's station (scripts/ops/settings.sh, layer 2) when there is
 # exactly one station of it (config/stations/); the station front end (scripts/teleop_cli.py) sets it itself
 if [ -z "${TELEOP_STATION:-}" ]; then
@@ -293,9 +294,57 @@ lab_order() {   # how the lab copy relates to this checkout: older, newer, same,
   elif git -C "$P" merge-base --is-ancestor "$h" HEAD; then echo older
   elif git -C "$P" merge-base --is-ancestor HEAD "$h"; then echo newer
   else echo unknown; fi; }
+# A station's release branch (RELEASE_BRANCH in its config/stations/ file; issue #47): the versions promoted for its real
+# arms, by a pull request from the development branch. A checkout on it is brought to the newest one at each session
+# start, and the real arms run only that version (or, with TELEOP_UNRELEASED=1, one being tried, saying so).
+release_fetch() {   # once per run: GitHub's newest RELEASE_BRANCH into origin/RELEASE_BRANCH (fails without GitHub)
+  [ -n "${_RELEASE_FETCHED:-}" ] && return "$_RELEASE_FETCHED"
+  git -C "$P" fetch -q origin "$RELEASE_BRANCH" 2> /dev/null; _RELEASE_FETCHED=$?; return "$_RELEASE_FETCHED"; }
+release_clean() { [ -z "$(git -C "$P" status --porcelain -uno -- scripts tests config docs ':!config/teleop_session.conf' 2> /dev/null)" ]; }
+release_tip() {   # 0: this checkout is the newest RELEASE_BRANCH (as last fetched), with nothing changed
+  [ -n "${RELEASE_BRANCH:-}" ] && [ "$(git -C "$P" branch --show-current 2> /dev/null)" = "$RELEASE_BRANCH" ] && release_clean || return 1
+  release_fetch
+  [ "$(git -C "$P" rev-parse HEAD)" = "$(git -C "$P" rev-parse -q --verify "origin/$RELEASE_BRANCH")" ]; }
+release_notes() {   # the pull requests merged from $1 to $2, one line each
+  local c n=0 subj
+  for c in $(git -C "$P" log --merges --format=%H "$1..$2" 2> /dev/null); do
+    subj=$(git -C "$P" log -1 --format=%s "$c")
+    case "$subj" in "Merge pull request #"*) echo "    #$(echo "$subj" | sed 's/^Merge pull request #\([0-9]*\).*/\1/') $(git -C "$P" log -1 --format=%b "$c" | head -1)"; n=$((n + 1));; esac
+  done
+  [ "$n" -gt 0 ] || echo "    $(git -C "$P" rev-list --count "$1..$2" 2> /dev/null || echo ?) commit(s); git log $(git -C "$P" rev-parse --short "$1")..$(git -C "$P" rev-parse --short "$2") lists them"; }
+release_update() {   # a checkout on RELEASE_BRANCH, behind GitHub's: brought to the newest one, then this command runs again from it
+  [ -n "${RELEASE_BRANCH:-}" ] && [ "$(git -C "$P" branch --show-current 2> /dev/null)" = "$RELEASE_BRANCH" ] || return 0
+  release_fetch || { note "cannot reach GitHub: not checked for a newer $RELEASE_BRANCH"; return 0; }
+  local old new; old=$(git -C "$P" rev-parse HEAD); new=$(git -C "$P" rev-parse -q --verify "origin/$RELEASE_BRANCH") || return 0
+  [ "$old" = "$new" ] && return 0
+  git -C "$P" merge-base --is-ancestor HEAD "$new" || die "this checkout's $RELEASE_BRANCH has commits that GitHub's has not: it is only ever updated from GitHub (git status; git log origin/$RELEASE_BRANCH..)"
+  release_clean || die "a newer $RELEASE_BRANCH is out, but this checkout has changes that are not committed (git status): put them aside first"
+  git -C "$P" merge -q --ff-only "$new" || die "updating this checkout to the newest $RELEASE_BRANCH failed"
+  echo "Updated this checkout to the newest $RELEASE_BRANCH ($(git -C "$P" log -1 --format='%h %cs')). New since $(git -C "$P" rev-parse --short "$old"):"
+  release_notes "$old" "$new"
+  exec bash "$P/scripts/teleop" "${ARGV[@]}"
+}
+release_gate() {   # before the real arms move: only the newest RELEASE_BRANCH, or a version being tried on purpose
+  [ -n "${RELEASE_BRANCH:-}" ] || return 0
+  release_tip && return 0
+  local here; here="$(git -C "$P" branch --show-current 2> /dev/null || echo '?') $(version_here | tr -d '\n')$(release_clean || echo ', with changes not committed')"
+  if [ "${TELEOP_UNRELEASED:-}" = 1 ]; then
+    echo "NOTE: the real arms run a version not promoted for them ($here), for this session (TELEOP_UNRELEASED=1). Tell the person at the rig."
+    return 0
+  fi
+  die "the real arms run only the newest $RELEASE_BRANCH, the versions promoted for them (docs/nero_teleop.md, Versions): this checkout is $here.
+  git switch $RELEASE_BRANCH && git pull     then start again
+  To try this version on the real arms anyway: TELEOP_UNRELEASED=1 scripts/teleop ... (tell the person at the rig)"
+}
 lab_check() {   # stops when the lab host would run different programs than this checkout (at the station PC: installs a newer one)
   local d v; d=$(lab_differs)
   [ -z "$d" ] && return 0
+  if release_tip; then   # the station's release: installed over whatever is there (a version tried in the simulation, an older release)
+    v=$(lab_version | head -1)
+    echo "Installing the newest $RELEASE_BRANCH ($(version_here | tr -d '\n')) on the lab host first; it has ${v:-nothing recorded} ..."
+    (lab_sync --overwrite) || die "installing $RELEASE_BRANCH did not work (above)"
+    return 0
+  fi
   v=$(lab_version)
   echo "The lab host's copy of the programs (~/$LAB_DIR) is not the same as this checkout:"
   echo "  this checkout:   $(version_here | tr -d '\n')"
@@ -785,6 +834,7 @@ SETUP
     rig_status; RELOAD=0; ensure_usb_cams; ensure_rgbd; ensure_cameras 3600 "$YAM_VIEWS" "$YAM_VIEW_ARGS"
     echo "Camera view: $URL$([ "$RELOAD" = 1 ] && echo '   (restarted: reload the page)')";;
   nero-try|nero-record)   # THE REAL NERO ARMS MOVE (through the lab's arm helper, which keeps its own speed cap and watchdogs)
+    release_update; release_gate
     LAB_STARTS=$YAM_STARTS; lab_check; yam_free
     case "${YAM_SPEED:-7.5}" in 5|7.5|10|15) ;; *) die "NERO_SPEED=${YAM_SPEED}: the real NERO arms run at 5, 7.5, 10 or 15 cm/s (10 and 15 with the helper started faster: docs/nero_teleop.md)";; esac
     ps -eo args | grep -q '[b]ash .*teleop_live_session\|[b]ash .*yam_session' && die "another session is running on this PC; end it first"
@@ -904,6 +954,7 @@ PY
     if [ -n "$c" ]; then echo "New or changed here:"; echo "$c" | sed 's/^/  /'; echo "To share them: git add routes/nero && git commit -m \"NERO routes: ...\" && git push"
     else echo "All of them are already committed here."; fi;;
   nero-sim)   # simulated arms: no arm moves; the lab's cameras are shown (YAM_HEADSET=web: in the headset, the D415 as a 3D scene)
+    release_update
     LAB_STARTS=$YAM_STARTS; lab_check; yam_free
     lab "test -x $YAM_PYTHON" || die "no NERO environment on $LAB_HOST ($YAM_PYTHON): scripts/teleop nero-setup first"
     lab "test -f $YAM_CELL/scene.xml" || die "RoboCore's compiled cell of the lab is not where NERO_CELL says ($YAM_CELL) on $LAB_HOST"
