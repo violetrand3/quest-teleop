@@ -276,6 +276,11 @@ device in the Tailscale network: the station's state and every recorded session,
 each demo's videos play in the browser and download one by one, or the whole session as one .zip. It is read-only
 and serves only the demos' videos and notes.
 
+If the page does not open: `scripts/teleop check <station>` starts it again when its service is installed but stopped
+(it says so), and so does every session start. When it says it did not start, on the station PC: `scripts/ops/station_service.sh status`
+(in the installed copy) shows why. The service also restarts by itself when the program stops; after an update of
+this script, run its `install` again on that PC so the service file has `Restart=always`.
+
 ## Settings
 
 Settings come in three layers, each over the one before:
