@@ -61,6 +61,7 @@ class Status:
     sessions: list[int] = dataclasses.field(default_factory=list)  # minutes run by each session of this station's robot
     others: list[str] = dataclasses.field(default_factory=list)  # the other robots with a session on the same PC
     server: str = ""  # the station server's address when it answered ("": read over ssh)
+    page: str = ""  # over ssh: the demos page's service, active | inactive | failed | none (not installed) | "" (not read)
 
 
 def my_addresses(path: Path = MY_STATIONS) -> dict[str, str]:
@@ -185,7 +186,24 @@ def sessions_in(ps_lines: list[str]) -> list[tuple[str, int]]:
     return out
 
 
-PROBE = 'cat ~/"$1"/SYNCED_FROM.txt 2>/dev/null | head -1; echo "--ps--"; ps -eo etimes=,args= 2>/dev/null'
+PAGE_UNIT = "teleop-station.service"  # the demos page's service (scripts/ops/station_service.sh)
+PAGE_ENV = 'export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}; '  # systemctl --user over ssh
+PAGE_STATE = (PAGE_ENV + '[ -f ~/.config/systemd/user/' + PAGE_UNIT + ' ] && { systemctl --user is-active ' + PAGE_UNIT
+              + ' 2>/dev/null || true; } || echo none')
+PROBE = ('cat ~/"$1"/SYNCED_FROM.txt 2>/dev/null | head -1; echo "--ps--"; ps -eo etimes=,args= 2>/dev/null; echo "--page--"; '
+         + PAGE_STATE)
+
+
+def start_page(st: Station) -> str:
+    """starts the station's demos page when its service is installed but stopped (issue #51): its state after"""
+    cmd = PAGE_ENV + 'f=~/.config/systemd/user/' + PAGE_UNIT + '; [ -f "$f" ] || { echo none; exit; }; ' \
+        + 'systemctl --user start ' + PAGE_UNIT + ' 2>/dev/null; sleep 1; ' + PAGE_STATE
+    argv = ["bash", "-c", cmd] if is_local(st.host) else SSH + [st.host, f"bash -c {_q(cmd)}"]
+    try:
+        r = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return ""
+    return (r.stdout.strip().splitlines() or [""])[-1]
 
 
 def probe(host: str, d: str) -> tuple[bool, str, str]:
@@ -210,7 +228,10 @@ def status(st: Station, reached: bool, out: str, why: str) -> Status:
     if not reached:
         return Status(False, why)
     head, _, ps = out.partition("--ps--\n")
-    return _status(st, head.strip(), sessions_in(ps.splitlines()))
+    ps, _, page = ps.partition("--page--\n")
+    s = _status(st, head.strip(), sessions_in(ps.splitlines()))
+    s.page = page.strip()
+    return s
 
 
 def _status(st: Station, installed: str, found: list[tuple[str, int]], server: str = "") -> Status:

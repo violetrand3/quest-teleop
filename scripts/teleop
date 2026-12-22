@@ -248,9 +248,10 @@ sync_differs() {   # every file sync installs (docs and tests too) that differs 
   (cd "$P" && sync_files | xargs sha256sum) \
     | ssh "${SSHO[@]}" "$LAB_HOST" "if cd ~/$LAB_DIR 2>/dev/null; then sha256sum -c --quiet 2>/dev/null || true; else cat > /dev/null; echo 'NO_LAB_DIR: FAILED'; fi" \
     | sed -n 's/: FAILED.*//p'; }
-lab_stale() {   # files in the lab copy's scripts/tests/docs/config that this checkout no longer has (left by older versions)
-  comm -23 <(lab "cd ~/$LAB_DIR 2>/dev/null && find scripts tests docs config -type f ! -path '*/__pycache__/*' ! -path config/teleop_session.conf 2>/dev/null" | sort) \
-           <(cd "$P" && sync_files | sort); }
+lab_stale() {   # files in the lab copy's scripts/tests/docs/config that this checkout no longer has (left by older versions);
+  # sorted and compared byte by byte (LC_ALL=C): with en_US.UTF-8, sort and comm can disagree on '_' and '.' (issue #50)
+  LC_ALL=C comm -23 <(lab "cd ~/$LAB_DIR 2>/dev/null && find scripts tests docs config -type f ! -path '*/__pycache__/*' ! -path config/teleop_session.conf 2>/dev/null" | LC_ALL=C sort) \
+           <(cd "$P" && sync_files | LC_ALL=C sort); }
 lab_readme() {   # what the lab copy is, for whoever looks at it on the lab host
   cat <<TXT
 This folder is an INSTALLED COPY of the GitHub repository violetrand3/quest-teleop, not a git checkout.
@@ -335,6 +336,14 @@ release_gate() {   # before the real arms move: only the newest RELEASE_BRANCH, 
   die "the real arms run only the newest $RELEASE_BRANCH, the versions promoted for them (docs/nero_teleop.md, Versions): this checkout is $here.
   git switch $RELEASE_BRANCH && git pull     then start again
   To try this version on the real arms anyway: TELEOP_UNRELEASED=1 scripts/teleop ... (tell the person at the rig)"
+}
+demos_page_up() {   # the station's demos page (scripts/ops/station_service.sh), started again when its service is installed but stopped (issue #51)
+  local r
+  r=$(lab 'export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}; [ -f ~/.config/systemd/user/teleop-station.service ] || exit 0; systemctl --user is-active --quiet teleop-station && exit 0; systemctl --user start teleop-station 2>/dev/null; sleep 1; systemctl --user is-active --quiet teleop-station && echo started || echo failed' 2> /dev/null)
+  case "$r" in
+    started) note "the demos page was down: started it again";;
+    failed) note "the demos page is down and did not start (on the lab PC: scripts/ops/station_service.sh status, in ~/$LAB_DIR)";;
+  esac
 }
 lab_check() {   # stops when the lab host would run different programs than this checkout (at the station PC: installs a newer one)
   local d v; d=$(lab_differs)
@@ -645,7 +654,8 @@ session() {   # $1 = record | try, $2 = minutes
   [ "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"' | wc -l)" = 1 ] || die "need exactly one headset connected by USB with debugging allowed (adb devices)"
   adb shell pm list packages org.questxarm.reader | grep -q . || die "the headset does not have the teleop app (org.questxarm.reader); see docs/getting_started.md"
   headset_battery
-  lab_check
+  release_update; release_gate
+  lab_check; demos_page_up
   rig_status; show_status "$mode" || die "not starting; see BLOCKED above"
   RELOAD=0; ensure_cameras $([ "$tel" -gt 0 ] && echo $((tel + 600)) || echo 21600)
   if [ "$REQUIRE_CAMERA_PAGE" = 1 ] && [ "$(viewers_page)" -lt 1 ]; then
@@ -757,6 +767,7 @@ case "${1:-}" in
         [ -n "$n" ] && lab "kill -INT \$(cat ~/$L/pid_$n 2>/dev/null) 2>/dev/null && echo 'stop sent to the lab program of $n; it parks the arm (software stop, not the physical stop)' || echo 'no running xArm lab program ($n)'"
         [ -n "$y" ] && lab "p=\$(cat ~/$L/yam_pid_$y 2>/dev/null); ps -o args= -p \"\$p\" 2>/dev/null | grep -q yam_live.py && kill -INT \$p && echo 'stop sent to the $RN program of $y: $([ "$RN" = NERO ] && echo "it brings both arms back to ready and has the lab's helper park them (software stop, not the e-stop); the helper keeps holding an arm that cannot be lowered" || echo "it lowers both arms to rest (software stop, not the e-stop); if it already could not lower them, this lets them go (they drop)")' || echo 'no running $RN program ($y)'";;
   yam-sim)   # simulation only: no arm moves
+    release_update
     LAB_STARTS=$YAM_STARTS; lab_check; yam_free
     ps -eo args | grep -q '[b]ash .*teleop_live_session' && die "an xArm session is running on this PC; end it first"
     [ "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"' | wc -l)" = 1 ] || die "need exactly one headset on USB (adb devices)"
@@ -765,7 +776,8 @@ case "${1:-}" in
     n=sim_$(date +%Y%m%d-%H%M%S); echo "$n" > "$R/current_yam_session"
     exec "$BASH" "$P/scripts/ops/yam_session.sh" "$n";;
   yam-try|yam-record)   # THE REAL YAM ARMS MOVE
-    LAB_STARTS=$YAM_STARTS; lab_check; yam_free
+    release_update; release_gate
+    LAB_STARTS=$YAM_STARTS; lab_check; demos_page_up; yam_free
     ps -eo args | grep -q '[b]ash .*teleop_live_session\|[b]ash .*yam_session' && die "another session is running on this PC; end it first"
     [ "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"' | wc -l)" = 1 ] || die "need exactly one headset on USB (adb devices)"
     headset_battery
@@ -835,7 +847,7 @@ SETUP
     echo "Camera view: $URL$([ "$RELOAD" = 1 ] && echo '   (restarted: reload the page)')";;
   nero-try|nero-record)   # THE REAL NERO ARMS MOVE (through the lab's arm helper, which keeps its own speed cap and watchdogs)
     release_update; release_gate
-    LAB_STARTS=$YAM_STARTS; lab_check; yam_free
+    LAB_STARTS=$YAM_STARTS; lab_check; demos_page_up; yam_free
     case "${YAM_SPEED:-7.5}" in 5|7.5|10|15) ;; *) die "NERO_SPEED=${YAM_SPEED}: the real NERO arms run at 5, 7.5, 10 or 15 cm/s (10 and 15 with the helper started faster: docs/nero_teleop.md)";; esac
     ps -eo args | grep -q '[b]ash .*teleop_live_session\|[b]ash .*yam_session' && die "another session is running on this PC; end it first"
     [ "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"' | wc -l)" = 1 ] || die "need exactly one headset on USB (adb devices)"

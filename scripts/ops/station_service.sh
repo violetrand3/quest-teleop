@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # The station server (scripts/station_server.py) as a service of the lab account on a station's PC: it starts at boot,
-# restarts if it stops, and runs at low priority (it must never slow down a session's recording).
+# restarts if it stops (Restart=always: also after a clean stop of the program; a session start and
+# scripts/teleop check start it again if systemd itself stopped it, issue #51), and runs at low priority (it must
+# never slow down a session's recording).
 #   station_service.sh install <station> <installed copy>   e.g. install nero-lab ~/nero-teleop  (run ON the station PC)
 #   station_service.sh status | stop | remove
 # The server program is the one next to this script. Starting at boot without anyone logged in needs "linger" for the
@@ -22,7 +24,7 @@ After=network-online.target
 
 [Service]
 ExecStart=$py -u $S --station $2 --dir $d
-Restart=on-failure
+Restart=always
 RestartSec=10
 Nice=10
 IOSchedulingClass=idle

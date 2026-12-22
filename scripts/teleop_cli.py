@@ -187,6 +187,13 @@ def check_station(st: stations.Station) -> tuple[list[Check], stations.Status | 
                       "is that PC on, and is this PC's Tailscale connected? (tailscale status)")], s
     via = "through its station server" if s.server else "over ssh"
     out = [Check("ok", f"{st.host} reached ({via})")]
+    if not s.server and s.page in ("inactive", "failed"):  # its service is installed but stopped: started again (issue #51)
+        after = stations.start_page(st)
+        if after == "active":
+            out.append(Check("warn", "its demos page was down: started it again"))
+        else:
+            out.append(Check("warn", f"its demos page is down ({s.page}) and did not start",
+                             f"on that PC: scripts/ops/station_service.sh status (in ~/{st.dir})"))
     if s.sessions:
         out.append(Check("fix", f"a session has been running there for {s.sessions[0]} min",
                          "someone is using this station: wait until it ends, or ask who it is"))

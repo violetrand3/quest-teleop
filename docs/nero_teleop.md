@@ -92,6 +92,9 @@ promoted for them (RELEASE_BRANCH in config/stations/nero-lab.conf; issue #47):
 - The simulation runs any version: a developer installs their branch's (`scripts/teleop sim nero-lab` from it); the
   next session on the real arms puts `nero-stable` back.
 - Without GitHub (no internet), the last `nero-stable` fetched is used.
+- Every robot's commands work this way (NERO, YAM, xArm): another station gets it with a line
+  `RELEASE_BRANCH=<station>-stable` in its file in config/stations/, and that branch made on GitHub from the
+  development branch. A station without the line runs whatever is installed, as before.
 
 ## The real arms (step 3)
 
