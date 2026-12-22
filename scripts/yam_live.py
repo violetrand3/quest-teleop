@@ -475,7 +475,7 @@ def main(argv: list[str] | None = None) -> int:
                     scene.publish(view.vd, objs)
                 if ex is not None and ex.done_s is not None and not said:
                     said = True
-                    print(ex.summary(), flush=True)
+                    print(practice.summary(ex), flush=True)
                     if a.exercise_out:
                         practice.save(ex, a.exercise_out, a.exercise_operator)
             except Exception:
@@ -620,7 +620,7 @@ def main(argv: list[str] | None = None) -> int:
         th.join(timeout=2.0)
     server.stop()
     if ex is not None and ex.done_s is None:  # ended before the last target: what was reached
-        print(ex.summary(), flush=True)
+        print(practice.summary(ex), flush=True)
         if a.exercise_out:
             practice.save(ex, a.exercise_out, a.exercise_operator)
     if scene is not None:

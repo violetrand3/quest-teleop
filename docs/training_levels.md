@@ -58,8 +58,12 @@ What makes a real demo good or bad, each as an exercise (issues #15–#18):
 - **re-grip**: a target too far for one hand movement, reached by letting go and gripping again (#17; `scripts/teleop practice <station> regrip`);
 - **smoothness**: every exercise also scores jerky movement and safety stops (#18).
 
-**Passed when** each of the three exercises is passed **3 times out of the last 5**, with a smoothness score at or
-above the pass mark (set once #18 exists).
+**Passed when** each of the three exercises is passed **3 times out of the last 5**, each of those passes with a
+smoothness mark of **60 or more** out of 100.
+
+The smoothness mark (#18) comes with every exercise's result: 100, less 25 for each stop-and-go per metre the
+tools moved (a quick slow-down and speed-up in the middle of a movement, while the side grip is held; a stop of
+more than half a second, at a target or to re-grip, is not one), and less 5 for each safety stop.
 
 **Afterwards, alone:** ask for a supervised slot on the real robot (booking: #22).
 
@@ -100,7 +104,6 @@ needed. Each demo is reviewed on the station's demos page; only reviewers accept
 
 ## Not here yet
 
-- **Levels 1-3 per trainee:** `scripts/teleop results <station> <name>` lists a trainee's practice results and demos and
-  works out Level 0 (issue #45) and Level 1 (`angle`, `handover` and `regrip`, each 3 of the last 5; the smoothness mark comes with #18); Levels 2 and 3 are signed off by a trainer and are
-  not kept anywhere yet.
-- The exercises of Level 1 (#15–#18) and booking (#22).
+- **Levels 2-3 per trainee:** `scripts/teleop results <station> <name>` works out Levels 0 and 1 from the practice
+  results (issues #45, #15-#18); Levels 2 and 3 are signed off by a trainer and are not kept anywhere yet.
+- Booking (#22).

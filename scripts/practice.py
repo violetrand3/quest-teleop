@@ -38,6 +38,66 @@ LIMIT = 180.0  # s for the whole exercise, to pass
 REACH_OFFSETS = ((0.0, 0.0, 0.10), (0.10, 0.0, 0.0), (0.0, 0.10, 0.0), (-0.06, -0.06, 0.06))
 
 
+# ---- smoothness: every exercise also scores how the arms moved (training level 1, issue #18) ----------------------------
+V_MOVE = 0.02  # m/s: the tool faster than this is moving
+DIP = 0.4  # a moving tool slowing below this share of its peak speed, and speeding up again soon, hesitated
+DIP_MAX_S = 0.5  # s: a slow-down longer than this is a deliberate stop (at a target, a re-grip), not a hesitation
+SMOOTH_PER_HES_M = 25.0  # mark points per hesitation per metre moved
+SMOOTH_PER_STOP = 5.0  # mark points per safety stop
+SMOOTH_PASS = 60  # the pass mark (training levels: Level 1)
+
+
+@dataclass
+class Smoothness:
+    """how smoothly the arms' tools moved while the side grip was held: hesitations (a quick slow-down and speed-up
+    in the middle of a movement: stop-and-go) per metre moved, and the safety stops. A mark out of 100:
+    100 - SMOOTH_PER_HES_M x hesitations per metre - SMOOTH_PER_STOP x safety stops."""
+
+    path_m: dict = field(default_factory=dict)
+    hesitations: int = 0
+    _last: dict = field(default_factory=dict)  # per arm: (time, position)
+    _v: dict = field(default_factory=dict)  # per arm: the speed, smoothed over a few looks
+    _peak: dict = field(default_factory=dict)  # per arm: the top speed of this movement
+    _slow: dict = field(default_factory=dict)  # per arm: since when it is slow (after moving)
+
+    def look(self, now_s: float, tool: Mapping[str, Sequence[float]], clutch: Mapping[str, bool] | None = None) -> None:
+        for arm, p in tool.items():
+            last, self._last[arm] = self._last.get(arm), (now_s, tuple(p))
+            if last is None or not 0.0 < now_s - last[0] <= 0.5:
+                continue
+            d = math.dist(p, last[1])
+            v = self._v[arm] = 0.5 * self._v.get(arm, 0.0) + 0.5 * d / (now_s - last[0])
+            if v > V_MOVE:
+                self.path_m[arm] = self.path_m.get(arm, 0.0) + d
+            if clutch is not None and not clutch.get(arm, True):  # the hand let go: a new movement after it
+                self._peak[arm], self._slow[arm] = 0.0, None
+                continue
+            peak, slow = self._peak.get(arm, 0.0), self._slow.get(arm)
+            if v > V_MOVE and v >= DIP * peak:
+                if slow is not None and now_s - slow <= DIP_MAX_S:
+                    self.hesitations += 1
+                self._slow[arm], self._peak[arm] = None, max(peak, v) if slow is None else v
+            elif peak > V_MOVE and v < DIP * peak and slow is None:
+                self._slow[arm] = now_s
+            elif slow is not None and now_s - slow > DIP_MAX_S:  # stopped on purpose: the next movement starts afresh
+                self._peak[arm], self._slow[arm] = 0.0, None
+
+    def mark(self, safety_stops: int = 0) -> int:
+        m = sum(self.path_m.values())
+        per_m = self.hesitations / m if m > 0.05 else 0.0
+        return int(round(max(0.0, min(100.0, 100.0 - SMOOTH_PER_HES_M * per_m - SMOOTH_PER_STOP * safety_stops))))
+
+    def result(self, safety_stops: int = 0) -> dict:
+        m = sum(self.path_m.values())
+        return {"mark": self.mark(safety_stops), "pass_mark": SMOOTH_PASS, "hesitations": self.hesitations,
+                "moved_m": round(m, 3), "safety_stops": safety_stops}
+
+    def words(self, safety_stops: int = 0) -> str:
+        k = self.mark(safety_stops)
+        return (f"Smoothness {k}/100 ({'at or above' if k >= SMOOTH_PASS else 'below'} the pass mark {SMOOTH_PASS}): "
+                f"{self.hesitations} stop-and-go in {sum(self.path_m.values()):.1f} m moved, {safety_stops} safety stop(s).")
+
+
 @dataclass
 class Target:
     arm: str
@@ -59,6 +119,7 @@ class Reach:
     held_events: int = 0
     _was_held: dict = field(default_factory=dict)
     closest: float = math.inf
+    smooth: Smoothness = field(default_factory=Smoothness)
 
     def __post_init__(self):
         if not self.targets:
@@ -84,6 +145,7 @@ class Reach:
             if not active:
                 return
             self.t0 = now_s
+        self.smooth.look(now_s, tool, _.get("clutch"))
         for arm, h in (held or {}).items():
             if h and not self._was_held.get(arm):
                 self.held_events += 1
@@ -162,7 +224,8 @@ class Reach:
             prev = t.reached_s if t.reached_s is not None else prev
         return {"exercise": "reach", "passed": self.passed, "total_s": None if self.done_s is None else round(self.done_s, 2),
                 "reached": sum(t.reached_s is not None for t in self.targets), "targets": len(self.targets),
-                "held_by_safety_rules": self.held_events, "time_limit_s": LIMIT, "tolerance_m": TOL, "hold_s": HOLD,
+                "held_by_safety_rules": self.held_events,
+                "smoothness": self.smooth.result(self.held_events), "time_limit_s": LIMIT, "tolerance_m": TOL, "hold_s": HOLD,
                 "each": each, "written": time.strftime("%Y-%m-%d %H:%M:%S")}
 
     def intro(self) -> str:
@@ -264,6 +327,7 @@ class PickPlace:
     g_grasp: float = GRIP_CLOSED  # the gripper command that grasps (closing to it around the block)
     g_hold: float = GRIP_CLOSED  # with physics: the fingers are not shown closer than this while they hold it (they touch it)
     g_open: float = GRIP_OPEN  # opening to this lets go
+    smooth: Smoothness = field(default_factory=Smoothness)
 
     def __post_init__(self):
         if self.physics is not None:  # the pads touch the block's sides at g_hold; it grasps 2 mm a side before
@@ -317,6 +381,7 @@ class PickPlace:
             if not active:
                 return
             self.t0 = now_s
+        self.smooth.look(now_s, tool, _.get("clutch"))
         for arm, h in (held or {}).items():
             if h and not self._was_held.get(arm):
                 self.held_events += 1
@@ -443,6 +508,7 @@ class PickPlace:
         return {"exercise": "pick", "passed": self.passed, "total_s": None if self.done_s is None else round(self.done_s, 2),
                 "placed": sum(r.placed_s is not None for r in self.rounds), "blocks": len(self.rounds),
                 "dropped_outside": self.drops, "lost": self.lost, "grasps": self.grasps, "held_by_safety_rules": self.held_events,
+                "smoothness": self.smooth.result(self.held_events),
                 "physics": self.physics is not None,
                 "time_limit_s": PICK_LIMIT, "each": each, "written": time.strftime("%Y-%m-%d %H:%M:%S")}
 
@@ -569,6 +635,7 @@ class Handover(PickPlace):
             if not active:
                 return
             self.t0 = now_s
+        self.smooth.look(now_s, tool, _.get("clutch"))
         for arm, h in (held or {}).items():
             if h and not self._was_held.get(arm):
                 self.held_events += 1
@@ -681,7 +748,8 @@ class Handover(PickPlace):
         return {"exercise": "handover", "passed": self.passed, "total_s": None if self.done_s is None else round(self.done_s, 2),
                 "placed": sum(r.placed_s is not None for r in self.rounds), "rounds": len(self.rounds), "handovers": self.handovers,
                 "let_go_without_handover": self.not_handed, "dropped_outside": self.drops, "lost": self.lost,
-                "grasps": self.grasps, "held_by_safety_rules": self.held_events, "physics": self.physics is not None,
+                "grasps": self.grasps, "held_by_safety_rules": self.held_events,
+                "smoothness": self.smooth.result(self.held_events), "physics": self.physics is not None,
                 "time_limit_s": HANDOVER_LIMIT, "each": each, "written": time.strftime("%Y-%m-%d %H:%M:%S")}
 
     def summary(self) -> str:
@@ -749,7 +817,7 @@ class Regrip(Reach):
                 if on and self.stroke[arm] > STROKE and not self._over[arm]:
                     self._over[arm] = True
                     self.overreaches += 1
-        super().update(now_s, tool, held, active)
+        super().update(now_s, tool, held, active, clutch=clutch)
 
     def regrip_words(self) -> str:
         """the re-grip advice, when the current arm's hand has gone far in this grip"""
@@ -891,6 +959,7 @@ class Angle:
     held_events: int = 0
     _was_held: dict = field(default_factory=dict)
     _now: dict = field(default_factory=dict)  # the last look: distance, pointing off, wrist off, and which way to go
+    smooth: Smoothness = field(default_factory=Smoothness)
 
     def __post_init__(self):
         if not self.targets:
@@ -927,6 +996,7 @@ class Angle:
             if not active:
                 return
             self.t0 = now_s
+        self.smooth.look(now_s, tool, _.get("clutch"))
         for arm, h in (held or {}).items():
             if h and not self._was_held.get(arm):
                 self.held_events += 1
@@ -1027,7 +1097,8 @@ class Angle:
                 "reached": sum(t.reached_s is not None for t in self.targets), "targets": len(self.targets),
                 "pointing_off_deg": round(sum(o[0] for o in offs) / len(offs), 1) if offs else None,
                 "wrist_off_deg": round(sum(o[1] for o in offs) / len(offs), 1) if offs else None,
-                "held_by_safety_rules": self.held_events, "time_limit_s": ANGLE_LIMIT, "tolerance_m": TOL,
+                "held_by_safety_rules": self.held_events,
+                "smoothness": self.smooth.result(self.held_events), "time_limit_s": ANGLE_LIMIT, "tolerance_m": TOL,
                 "angle_tolerance_deg": ANGLE_TOL, "wrist_tolerance_deg": WRIST_TOL, "hold_s": HOLD,
                 "each": each, "written": time.strftime("%Y-%m-%d %H:%M:%S")}
 
@@ -1063,6 +1134,11 @@ def make(name: str, start: Mapping[str, Sequence[float]], middle_y: float = 0.0,
     if name == "regrip":
         return Regrip(start, middle_y, operator_yaw, scale=scale)
     raise ValueError(f"no exercise '{name}' (there are: {', '.join(EXERCISES)})")
+
+
+def summary(ex) -> str:
+    """the exercise's own summary, and how smoothly the arms moved"""
+    return f"{ex.summary()} {ex.smooth.words(ex.held_events)}"
 
 
 def save(ex, path, operator: str = "") -> None:
