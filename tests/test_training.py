@@ -62,6 +62,11 @@ class Level1(unittest.TestCase):
         self.assertIn("passed 2 of the last 5", training.level1(rs[:-1], ("angle",))[1][0])
         self.assertTrue(training.level1([{"exercise": e, "passed": True} for e in training.LEVEL1] * 3, training.LEVEL1)[0])
 
+    def test_a_handover_result_reads(self):
+        line = training.line({"exercise": "handover", "passed": False, "total_s": None, "placed": 1, "rounds": 2,
+                              "let_go_without_handover": 1, "written": "2026-12-23 11:00:00"})
+        self.assertIn("1/2 bars handed over and placed, 1 laid down without a handover", line)
+
     def test_an_angle_result_reads(self):
         self.assertIn("8/8 targets, 4 deg off pointing, 7 at the wrist", training.line(self.angle()))
 
