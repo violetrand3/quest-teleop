@@ -206,6 +206,12 @@ larger; pressing a thumbstick brings it back in front of you. The laptop's 3D vi
   turns green when the place, the pointing and the wrist are all within 3 cm and 15 degrees. The status line says
   which way to move, tilt and turn. Four targets per arm; pass: all eight within 4 minutes. The score also keeps how
   far off the pointing and the wrist were.
+- `handover` (training level 1): a yellow bar lies on the desk on one arm's side. Pick it up by its own end with that
+  arm and hold it up near the middle (about 15 cm high). Turn the other arm's gripper sideways (pointing toward the
+  first) and close it on the bar's other end; once both grippers hold it, open the first. Carry the bar to the green
+  rectangle on the other side and let go over it. It counts only if both grippers held it at the same moment. Two
+  bars, one each way; pass: both within 6 minutes. (Handing over with both grippers pointing down brings the two
+  wrists too close for the clearance rules, and a gripper turned sideways cannot reach down to the desk.)
 - `reach`: a ball appears, blue for the left arm, orange for the right; bring that arm's gripper tip into it and hold
   it there half a second, then the next one appears. Four balls per arm, around where each arm starts. A warm-up.
 

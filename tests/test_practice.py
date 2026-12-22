@@ -381,5 +381,116 @@ class Angle(unittest.TestCase):
         self.assertIsNone(t.reached_s)
 
 
+class Handover(unittest.TestCase):
+    START = {"left": (0.38, 0.447, 0.30), "right": (0.38, -0.448, 0.30)}
+
+    def setUp(self):
+        self.ex = practice.make("handover", self.START)
+        self.r = self.ex.current
+        self.t = 0.0
+
+    def step(self, tools, grip):
+        self.t += 0.1
+        self.ex.update(self.t, tools, grip=grip)
+
+    def picked(self):
+        """the left picks the bar by its own end, lifts it, and holds it up"""
+        b = self.r.block
+        end = (b[0], b[1] + 0.07, practice.BAR_W / 2)
+        self.step({"left": end}, {"left": 1.0})
+        self.step({"left": end}, {"left": 0.3})
+        self.assertEqual(self.ex.holder, "left")
+        up = (b[0], b[1] + 0.05, 0.14)
+        self.step({"left": up}, {"left": 0.3})
+        self.assertAlmostEqual(self.ex.p[1], b[1] - 0.02)  # carried: the bar's middle 7 cm from the gripper, as picked
+        self.assertAlmostEqual(self.ex.p[2], 0.14)
+        return up
+
+    def handed(self):
+        up = self.picked()
+        far = (up[0], self.ex.p[1] - 0.075, up[2])  # the bar's other end
+        self.step({"left": up, "right": far}, {"left": 0.3, "right": 1.0})
+        self.step({"left": up, "right": far}, {"left": 0.3, "right": 0.3})
+        self.assertEqual((self.ex.holder, self.ex.second), ("left", "right"))
+        self.assertTrue(self.r.handed)
+        self.assertIn("now open the left gripper", self.ex.status(self.t, {"left": up, "right": far}))
+        self.step({"left": up, "right": far}, {"left": 1.0, "right": 0.3})
+        self.assertEqual((self.ex.holder, self.ex.second), ("right", None))
+        return far
+
+    def test_two_rounds_each_to_the_other_arms_side(self):
+        a, b = self.ex.rounds
+        self.assertEqual((a.arm, a.other, b.arm, b.other), ("left", "right", "right", "left"))
+        self.assertGreater(a.block[1], 0.0)
+        self.assertLess(a.zone[1], -0.2)  # beyond the left arm's reach (its box ends 0.20 m past the middle)
+        self.assertLess(b.block[1], 0.0)
+        self.assertGreater(b.zone[1], 0.2)
+        self.assertIn("handover", practice.EXERCISES)
+        with self.assertRaises(ValueError):
+            practice.make("handover", {"left": self.START["left"]})
+
+    def test_handed_over_and_laid_on_the_target(self):
+        far = self.handed()
+        over = (self.r.zone[0], self.r.zone[1] - (self.ex.p[1] - far[1]), 0.12)
+        self.step({"right": over}, {"right": 0.3})
+        self.assertAlmostEqual(self.ex.p[1], self.r.zone[1])  # the right carries it, from where it took it
+        self.assertIn("carry it to the green rectangle", self.ex.status(self.t, {"right": over}))
+        self.step({"right": over}, {"right": 1.0})
+        self.assertIsNotNone(self.r.placed_s)
+        self.assertIs(self.ex.current, self.ex.rounds[1])
+        self.assertEqual(self.ex.handovers, 1)
+
+    def test_laid_on_the_target_without_a_handover_does_not_count(self):
+        self.picked()
+        over = (self.r.zone[0], self.r.zone[1] + 0.07, 0.12)
+        self.step({"left": over}, {"left": 0.3})
+        self.step({"left": over}, {"left": 1.0})
+        self.assertIsNone(self.r.placed_s)
+        self.assertEqual(self.ex.not_handed, 1)
+        self.assertIn("counts only once both grippers held it", self.ex.status(self.t, {"left": over}))
+
+    def test_a_gripper_closing_beside_the_bar_or_at_its_end_does_not_hold_it(self):
+        up = self.picked()
+        for miss in ((up[0] + 0.05, self.ex.p[1], up[2]), (up[0], self.ex.p[1] - practice.BAR_L / 2, up[2])):
+            self.step({"left": up, "right": miss}, {"left": 0.3, "right": 1.0})
+            self.step({"left": up, "right": miss}, {"left": 0.3, "right": 0.3})
+            self.assertIsNone(self.ex.second)
+        self.assertFalse(self.r.handed)
+
+    def test_the_other_gripper_letting_go_first_keeps_it_with_the_first(self):
+        up = self.picked()
+        far = (up[0], self.ex.p[1] - 0.075, up[2])
+        self.step({"left": up, "right": far}, {"left": 0.3, "right": 1.0})
+        self.step({"left": up, "right": far}, {"left": 0.3, "right": 0.3})
+        self.step({"left": up, "right": far}, {"left": 0.3, "right": 1.0})
+        self.assertEqual((self.ex.holder, self.ex.second), ("left", None))
+        self.assertTrue(self.r.handed)  # it was held by both: the handover counted
+
+    def test_drawn_as_a_bar_and_a_rectangle(self):
+        zone, bar = self.ex.objects()
+        self.assertEqual(bar["size"], [practice.BAR_W, practice.BAR_L, practice.BAR_W])
+        self.assertEqual(zone["size"][:2], list(practice.HAND_ZONE))
+
+    def test_result(self):
+        far = self.handed()
+        over = (self.r.zone[0], self.r.zone[1] - (self.ex.p[1] - far[1]), 0.12)
+        self.step({"right": over}, {"right": 0.3})
+        self.step({"right": over}, {"right": 1.0})
+        r = self.ex.result()
+        self.assertEqual((r["exercise"], r["placed"], r["rounds"], r["handovers"]), ("handover", 1, 2, 1))
+        self.assertIsNone(r["total_s"])
+        self.assertIn("1 of 2 bars", self.ex.summary())
+
+    def test_with_physics_both_holders_leave_it_alone_and_the_fingers_rest_on_it(self):
+        w = FakeWorld()
+        ex = practice.make("handover", self.START, physics=w)
+        self.assertAlmostEqual(ex.g_hold, practice.BAR_W / 0.1)
+        ex.holder, ex.second = "left", "right"
+        self.assertEqual(ex.grip_floor(), {"left": ex.g_hold, "right": ex.g_hold})
+        ex.t0 = 0.0
+        ex.update(1.0, {"left": (0.4, 0.2, 0.2), "right": (0.4, 0.0, 0.2)}, grip={"left": 0.3, "right": 0.3})
+        self.assertEqual(w.no_touch, {"left", "right"})
+
+
 if __name__ == "__main__":
     unittest.main()

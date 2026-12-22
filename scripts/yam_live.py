@@ -275,11 +275,11 @@ def main(argv: list[str] | None = None) -> int:
         else:
             start_tool = {n: tuple(pair.fk(n, control.q[n][:control.N])[0]) for n in pair.names}
             world = None
-            if a.exercise == "pick" and hasattr(pair, "cell"):  # the block with physics (nero_physics.py); without it, the rule alone
+            if a.exercise in practice.PHYSICS_SIZE and hasattr(pair, "cell"):  # the block with physics (nero_physics.py); without it, the rule alone
                 try:
                     from nero_physics import BlockWorld
 
-                    world = BlockWorld(pair.cell, pair.names, practice.BLOCK)
+                    world = BlockWorld(pair.cell, pair.names, practice.PHYSICS_SIZE[a.exercise])
                 except Exception as e:
                     print(f"PRACTICE: the block without physics ({e})", flush=True)
             ex = practice.make(a.exercise, start_tool, sum(p[1] for p in start_tool.values()) / len(start_tool), a.operator_yaw,

@@ -4,8 +4,8 @@ The station keeps each practice result in logs/practice_<session>.json with who 
 start), and each recorded demo under by_operator/<name>/ with the reviewers' verdicts. From them:
 
   Level 0 (simulation basics): `reach` passed once, and `pick` passed twice in a row with at most 2 blocks lost each.
-  Level 1 (simulation skills): each of its exercises passed 3 times in the last 5. Only `angle` exists so far (#15);
-                               handover and re-grip (#16, #17) do not, so nobody reaches it here yet.
+  Level 1 (simulation skills): each of its exercises passed 3 times in the last 5. `angle` (#15) and `handover` (#16)
+                               exist; re-grip (#17) does not yet, so nobody reaches it here yet.
   Levels 2-3: a trainer signs them off; not kept here yet.
 
 Pure functions: station_server.py --results reads the files and prints summary().
@@ -80,6 +80,10 @@ def line(r: dict) -> str:
         detail = f"{t}{r.get('placed', 0)}/{r.get('blocks', '?')} blocks, lost {r.get('lost', 0)}"
     elif ex == "reach":
         detail = f"{t}{r.get('reached', 0)}/{r.get('targets', '?')} targets"
+    elif ex == "handover":
+        detail = f"{t}{r.get('placed', 0)}/{r.get('rounds', '?')} bars handed over and placed"
+        if r.get("let_go_without_handover"):
+            detail += f", {r['let_go_without_handover']} laid down without a handover"
     elif ex == "angle":
         off = "" if r.get("pointing_off_deg") is None else (f", {r['pointing_off_deg']:.0f} deg off pointing, "
                                                             f"{r.get('wrist_off_deg') or 0:.0f} at the wrist")
