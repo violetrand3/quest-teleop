@@ -92,6 +92,13 @@ promoted for them (RELEASE_BRANCH in config/stations/nero-lab.conf; issue #47):
 - The simulation runs any version: a developer installs their branch's (`scripts/teleop sim nero-lab` from it); the
   next session on the real arms puts `nero-stable` back.
 - Without GitHub (no internet), the last `nero-stable` fetched is used.
+- **Rollback**, when a promoted version misbehaves on the real arms: `scripts/teleop rollback nero-lab` (from a
+  checkout, at the lab PC or a laptop; no session may run). It shows the pull requests it takes off, asks for the
+  station's name, keeps the version taken off as a tag (`rollback/nero-stable/<time>`) and moves `nero-stable` back
+  on GitHub to the version promoted before. Every checkout on `nero-stable` goes back at its next session start,
+  says "ROLLED BACK" with what was taken off, and installs it before the arms move. `scripts/teleop rollback nero-lab
+  --undo` puts the version taken off back, as long as nothing newer was promoted. The fix then comes as an ordinary
+  promotion: its pull request brings everything back, with the fix.
 - Every robot's commands work this way (NERO, YAM, xArm): another station gets it with a line
   `RELEASE_BRANCH=<station>-stable` in its file in config/stations/, and that branch made on GitHub from the
   development branch. A station without the line runs whatever is installed, as before.
