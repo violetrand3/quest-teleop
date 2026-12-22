@@ -48,6 +48,24 @@ class Level0(unittest.TestCase):
         self.assertTrue(training.level0([reach(), pick(lost=2), pick(lost=2)])[0])
 
 
+class Level1(unittest.TestCase):
+    def angle(self, passed=True):
+        return {"exercise": "angle", "passed": passed, "total_s": 100.0, "reached": 8, "targets": 8,
+                "pointing_off_deg": 4.0, "wrist_off_deg": 7.0, "written": "2026-12-23 10:00:00"}
+
+    def test_3_of_the_last_5_and_the_ones_not_built_yet(self):
+        rs = [self.angle(False)] * 4 + [self.angle(), self.angle(False), self.angle(), self.angle(False), self.angle()]
+        ok, lines = training.level1(rs, ("angle",))
+        self.assertFalse(ok)  # handover and re-grip do not exist yet
+        self.assertIn("angle: passed 3 of the last 5", lines[0])
+        self.assertEqual(lines[1:], ["handover: not built yet", "regrip: not built yet"])
+        self.assertIn("passed 2 of the last 5", training.level1(rs[:-1], ("angle",))[1][0])
+        self.assertTrue(training.level1([{"exercise": e, "passed": True} for e in training.LEVEL1] * 3, training.LEVEL1)[0])
+
+    def test_an_angle_result_reads(self):
+        self.assertIn("8/8 targets, 4 deg off pointing, 7 at the wrist", training.line(self.angle()))
+
+
 class Files(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
@@ -91,6 +109,7 @@ class Files(unittest.TestCase):
         self.assertIn("Level 0 (simulation basics): PASSED", r.stdout)
         self.assertIn("Demos recorded: 2 in 1 session(s); 1 accepted, 0 rejected, 1 not reviewed yet; 100 % of the reviewed ones accepted", r.stdout)
         self.assertIn("Level reached: 0", r.stdout)
+        self.assertIn("angle: passed 0 of the last 0", r.stdout)
         lines = r.stdout.splitlines()
         self.assertLess(lines.index(next(x for x in lines if "11:00" in x)), lines.index(next(x for x in lines if "09:00" in x)))
 

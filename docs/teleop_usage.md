@@ -183,7 +183,7 @@ address of its page on the station server, where every demo's videos play and do
 The session is no longer copied to your PC at its end (it was, until 2026-12-19): set `COPY_DEMOS=1` in your settings
 to have it copied as before, or download what you need from the page.
 
-### Practice in the simulation (training level 0)
+### Practice in the simulation (training levels 0 and 1)
 
 The training levels, from setup to recording on your own, are in `docs/training_levels.md`.
 
@@ -201,6 +201,11 @@ larger; pressing a thumbstick brings it back in front of you. The laptop's 3D vi
   sides), and the gripper lets go when opened 1 cm a side. A block counts once it has landed and lies still on the
   desk with its middle inside the square; let go elsewhere, it lies where it lands: pick it up again. Knocked off the
   desk or pushed out of reach, a new one is laid out (counted as "lost").
+- `angle` (training level 1): a stick and a bar show where the gripper's tip must go, which way it must point (along
+  the stick) and where its fingers must open (along the bar). Bring it there and hold it half a second; the target
+  turns green when the place, the pointing and the wrist are all within 3 cm and 15 degrees. The status line says
+  which way to move, tilt and turn. Four targets per arm; pass: all eight within 4 minutes. The score also keeps how
+  far off the pointing and the wrist were.
 - `reach`: a ball appears, blue for the left arm, orange for the right; bring that arm's gripper tip into it and hold
   it there half a second, then the next one appears. Four balls per arm, around where each arm starts. A warm-up.
 

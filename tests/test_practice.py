@@ -286,5 +286,100 @@ class Command(unittest.TestCase):
         self.assertEqual(env["TELEOP_PRACTICE"], "reach")
 
 
+def turned(q, axis, deg):
+    """q (x, y, z, w) turned by deg about a world axis"""
+    h = math.radians(deg) / 2
+    r = tuple(a * math.sin(h) for a in axis) + (math.cos(h),)
+    return practice.q_mul(r, q)
+
+
+class Angle(unittest.TestCase):
+    def setUp(self):
+        self.ex = practice.make("angle", START)
+
+    def hold(self, t: float, q, at=None, secs: float = practice.HOLD + 0.1) -> float:
+        """the current target's arm held at its target's place (or `at`) turned q"""
+        tg = self.ex.current
+        end = t + secs
+        while t < end:
+            self.ex.update(t, {tg.arm: at or tg.p}, tool_q={tg.arm: q})
+            t += 1 / 15
+        return t
+
+    def test_four_targets_per_arm_left_first_each_with_a_direction(self):
+        ts = self.ex.targets
+        self.assertEqual([t.arm for t in ts], ["left"] * 4 + ["right"] * 4)
+        for t in ts:
+            self.assertLess(t.approach[2], -0.6)  # pointing down, tilted
+            self.assertAlmostEqual(sum(v * v for v in t.approach), 1.0)
+            self.assertAlmostEqual(sum(a * b for a, b in zip(t.approach, t.jaw)), 0.0, places=6)
+        self.assertGreater(ts[2].p[1] - START["left"][1], -0.05)  # toward the middle: down in y for the left arm
+        self.assertLess(ts[2].p[1], START["left"][1])
+        self.assertGreater(ts[6].p[1], START["right"][1])
+        self.assertIn("angle", practice.EXERCISES)
+
+    def test_the_target_counts_only_pointing_and_turned_right(self):
+        t = self.ex.current
+        self.hold(0.0, turned(t.q, t.approach, 30))  # the wrist 30 deg off
+        self.assertIsNone(t.reached_s)
+        self.assertIn("wrist 30 deg off", self.ex.status(1.0, {}))
+        side = (t.approach[1] * 0 - t.approach[2] * 1, 0.0, t.approach[0])  # a horizontal axis square to the pointing
+        self.hold(1.0, turned(t.q, practice._unit(side), 25))  # pointing 25 deg off
+        self.assertIsNone(t.reached_s)
+        self.assertIn("tilt 25 deg off", self.ex.status(2.0, {}))
+        self.hold(2.0, t.q, at=(t.p[0] + 0.05, t.p[1], t.p[2]))  # 5 cm away
+        self.assertIsNone(t.reached_s)
+        self.hold(3.0, turned(t.q, t.approach, 8))  # close enough
+        self.assertIsNotNone(t.reached_s)
+
+    def test_the_fingers_either_way_round_count(self):
+        t = self.ex.current
+        self.hold(0.0, turned(t.q, t.approach, 180))
+        self.assertIsNotNone(t.reached_s)
+
+    def test_all_targets_pass_with_how_far_off(self):
+        now = 0.0
+        for _ in range(len(self.ex.targets)):
+            t = self.ex.current
+            now = self.hold(now, turned(t.q, t.approach, 6))
+            self.assertIsNotNone(t.reached_s, t)
+        r = self.ex.result()
+        self.assertTrue(r["passed"])
+        self.assertEqual((r["reached"], r["targets"]), (8, 8))
+        self.assertAlmostEqual(r["wrist_off_deg"], 6.0, places=0)
+        self.assertLess(r["pointing_off_deg"], 1.0)
+        self.assertIn("6 deg at the wrist", self.ex.summary())
+        self.assertIn("PASS", self.ex.summary())
+
+    def test_the_target_is_drawn_and_turns_green(self):
+        t = self.ex.current
+        self.ex.update(0.0, {t.arm: (0.0, 0.0, 0.0)}, tool_q={t.arm: t.q})
+        objs = self.ex.objects()
+        self.assertEqual([o["id"] for o in objs], ["angle_stick", "angle_bar", "angle_tip"])
+        self.assertEqual(objs[0]["rgba"][:3], practice.BLUE[:3])
+        stick = objs[0]
+        back = [p - a * practice.STICK / 2 for p, a in zip(t.p, t.approach)]  # the stick ends at the tip's place
+        self.assertEqual([round(v, 6) for v in stick["p"]], [round(v, 6) for v in back])
+        self.ex.update(0.1, {t.arm: t.p}, tool_q={t.arm: t.q})
+        self.assertEqual(self.ex.objects()[0]["rgba"][:3], practice.GREEN[:3])
+
+    def test_which_way_to_swing_and_turn(self):
+        t = self.ex.current
+        a = t.approach
+        # turning about +y by +30 deg swings a downward pointing tip back (toward -x): the target is forward of it
+        self.ex.update(0.0, {t.arm: t.p}, tool_q={t.arm: turned(t.q, (0.0, 1.0, 0.0), 30)})
+        self.assertIn("swing the tip forward", self.ex.status(0.1, {}))
+        self.ex.update(0.2, {t.arm: t.p}, tool_q={t.arm: turned(t.q, a, 30)})
+        self.assertIn("turn it anticlockwise", self.ex.status(0.3, {}))
+        self.ex.update(0.4, {t.arm: t.p}, tool_q={t.arm: turned(t.q, a, -30)})
+        self.assertIn("turn it clockwise", self.ex.status(0.5, {}))
+
+    def test_without_the_tools_turn_nothing_counts(self):
+        t = self.ex.current
+        for i in range(30):
+            self.ex.update(i / 15, {t.arm: t.p})
+        self.assertIsNone(t.reached_s)
+
+
 if __name__ == "__main__":
     unittest.main()

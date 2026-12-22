@@ -8,6 +8,9 @@ Simulation only: yam_live.py --arms sim --exercise NAME runs one; scripts/teleop
             trigger), carry it and let it go (open the gripper) over the green square. Two rounds per arm. The
             simulation moves only the arms, so the grasp is a rule: the block goes with the gripper that closed
             around it, and when the gripper opens it drops straight down onto the desk.
+    angle   targets with a direction (training level 1, issue #15): a stick shows which way the gripper must point
+            and a bar where its fingers must open; the tip at the stick's end, pointing and turned within ANGLE_TOL
+            and WRIST_TOL, held HOLD s. The score adds how far off the pointing and the wrist were.
 
 The score: the time for each target and in all, how often a safety rule held an arm (its report "held": the edge of
 its working area, keeping clear of the table or the other arm, a joint at its limit), and a pass when every target is
@@ -22,7 +25,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Mapping, Sequence
 
-EXERCISES = ("reach", "pick")
+EXERCISES = ("reach", "pick", "angle")
 TOL = 0.03  # m: the tool point this close to the target counts as touching it
 HOLD = 0.5  # s held there
 LIMIT = 180.0  # s for the whole exercise, to pass
@@ -439,6 +442,240 @@ class PickPlace:
                 f"green square and let go of the trigger. {len(self.rounds)} blocks; pass: all within {PICK_LIMIT:.0f} s.")
 
 
+# ---- angle: arrive at the target turned and tilted the right way (training level 1, issue #15) --------------------------
+ANGLE_TOL = 15.0  # deg: the gripper's pointing direction this close to the target's
+WRIST_TOL = 15.0  # deg: its fingers' opening direction this close (either way round: the two fingers are alike)
+ANGLE_LIMIT = 240.0  # s for the whole exercise, to pass
+STICK, BAR = 0.12, 0.09  # m: the target's stick (the gripper's direction) and bar (where the fingers open)
+# Each target, from that arm's start: (forward, toward the middle, up) m; the gripper's tilt from straight down
+# forward and toward the middle (deg); the fingers' opening direction, turned about the vertical from sideways (deg,
+# toward the front for the left arm, mirrored for the right). 2026-12-23, the NERO simulation (tests/test_nero_angle.py):
+# its last joint stops the gripper pointing straighter down than about 22 deg forward there, or tilting back or out;
+# a wrist turn of 90 deg is out of reach. These four are each met within 3 mm and 3 deg, by both arms.
+ANGLE_TARGETS = (((0.0, 0.0, -0.03), 25.0, 0.0, 0.0),  # as it starts, a little lower and straighter: the warm-up
+                 ((0.04, 0.0, -0.03), 30.0, 0.0, -45.0),  # the wrist turned
+                 ((0.02, 0.04, 0.0), 30.0, 15.0, 30.0),  # tilted toward the middle, and turned the other way
+                 ((0.08, 0.02, -0.04), 45.0, 0.0, 30.0))  # reaching forward, steeply
+
+
+def frame_q(approach, jaw) -> tuple:
+    """the turn (x, y, z, w) of a frame whose z is `approach` and whose y is `jaw` (made square to it)"""
+    z = _unit(approach)
+    y = _unit(tuple(j - _dot(jaw, z) * c for j, c in zip(jaw, z)))
+    x = (y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0])
+    m = ((x[0], y[0], z[0]), (x[1], y[1], z[1]), (x[2], y[2], z[2]))
+    tr = m[0][0] + m[1][1] + m[2][2]
+    if tr > 0:
+        s = 2.0 * math.sqrt(tr + 1.0)
+        q = ((m[2][1] - m[1][2]) / s, (m[0][2] - m[2][0]) / s, (m[1][0] - m[0][1]) / s, s / 4)
+    elif m[0][0] > m[1][1] and m[0][0] > m[2][2]:
+        s = 2.0 * math.sqrt(1.0 + m[0][0] - m[1][1] - m[2][2])
+        q = (s / 4, (m[0][1] + m[1][0]) / s, (m[0][2] + m[2][0]) / s, (m[2][1] - m[1][2]) / s)
+    elif m[1][1] > m[2][2]:
+        s = 2.0 * math.sqrt(1.0 + m[1][1] - m[0][0] - m[2][2])
+        q = ((m[0][1] + m[1][0]) / s, s / 4, (m[1][2] + m[2][1]) / s, (m[0][2] - m[2][0]) / s)
+    else:
+        s = 2.0 * math.sqrt(1.0 + m[2][2] - m[0][0] - m[1][1])
+        q = ((m[0][2] + m[2][0]) / s, (m[1][2] + m[2][1]) / s, s / 4, (m[1][0] - m[0][1]) / s)
+    return _unit(q)
+
+
+def _dot(a, b) -> float:
+    return sum(x * y for x, y in zip(a, b))
+
+
+def _unit(v) -> tuple:
+    n = math.sqrt(_dot(v, v)) or 1.0
+    return tuple(x / n for x in v)
+
+
+def _deg(c: float) -> float:
+    return math.degrees(math.acos(max(-1.0, min(1.0, c))))
+
+
+@dataclass
+class AngleTarget:
+    arm: str
+    p: tuple
+    approach: tuple  # where the gripper points (its z), world frame
+    jaw: tuple  # where its fingers open (its y)
+    reached_s: float | None = None
+    held_at: float | None = None
+    off: list = field(default_factory=list)  # while held: (pointing off, wrist off) deg, for the score
+
+    @property
+    def q(self) -> tuple:
+        return frame_q(self.approach, self.jaw)
+
+
+@dataclass
+class Angle:
+    """targets with a direction: bring the gripper's tip there, pointing the target's way, its fingers opening along the
+    target's bar, and hold it HOLD s. From each arm's starting tool position (world frame, m)."""
+
+    start: Mapping[str, Sequence[float]]
+    middle_y: float = 0.0
+    operator_yaw: float = 0.0
+    targets: list = field(default_factory=list)
+    t0: float | None = None
+    done_s: float | None = None
+    held_events: int = 0
+    _was_held: dict = field(default_factory=dict)
+    _now: dict = field(default_factory=dict)  # the last look: distance, pointing off, wrist off, and which way to go
+
+    def __post_init__(self):
+        if not self.targets:
+            for arm in ("left", "right"):
+                if arm not in self.start:
+                    continue
+                x, y, z = self.start[arm]
+                inward = 1.0 if y < self.middle_y else -1.0
+                for (dx, dy, dz), fwd, side, wrist in ANGLE_TARGETS:
+                    a = (math.tan(math.radians(fwd)), inward * math.tan(math.radians(side)), -1.0)
+                    w = math.radians(wrist) * inward
+                    jaw, a = (-math.sin(w), math.cos(w), 0.0), _unit(a)  # sideways (world y) turned about the vertical,
+                    jaw = _unit(tuple(j - _dot(jaw, a) * c for j, c in zip(jaw, a)))  # then made square to the pointing
+                    self.targets.append(AngleTarget(arm, (x + dx, y + inward * dy, z + dz), a, jaw))
+
+    @property
+    def current(self) -> AngleTarget | None:
+        return next((t for t in self.targets if t.reached_s is None), None)
+
+    def offsets(self, tool, tool_q) -> tuple | None:
+        """(distance m, pointing off deg, wrist off deg) of the current target's arm, or None"""
+        t = self.current
+        if t is None or t.arm not in tool or t.arm not in tool_q:
+            return None
+        q = tool_q[t.arm]
+        a, j = q_rot(q, (0.0, 0.0, 1.0)), q_rot(q, (0.0, 1.0, 0.0))
+        return math.dist(tool[t.arm], t.p), _deg(_dot(a, t.approach)), _deg(abs(_dot(j, t.jaw)))
+
+    def update(self, now_s: float, tool: Mapping[str, Sequence[float]], held: Mapping[str, bool] | None = None,
+               active: bool = True, tool_q: Mapping[str, Sequence[float]] | None = None, **_) -> None:
+        if self.done_s is not None:
+            return
+        if self.t0 is None:
+            if not active:
+                return
+            self.t0 = now_s
+        for arm, h in (held or {}).items():
+            if h and not self._was_held.get(arm):
+                self.held_events += 1
+            self._was_held[arm] = bool(h)
+        t, o = self.current, self.offsets(tool, tool_q or {})
+        self._now = {}
+        if t is None or o is None:
+            return
+        d, point, wrist = o
+        self._now = {"d": d, "point": point, "wrist": wrist, "tool": tuple(tool[t.arm]), "q": tuple((tool_q or {})[t.arm])}
+        if d > TOL or point > ANGLE_TOL or wrist > WRIST_TOL:
+            t.held_at, t.off = None, []
+            return
+        if t.held_at is None:
+            t.held_at = now_s
+        t.off.append((point, wrist))
+        if now_s - t.held_at >= HOLD:
+            t.reached_s = now_s - self.t0
+            if self.current is None:
+                self.done_s = t.reached_s
+
+    def objects(self, tool: Mapping[str, Sequence[float]] | None = None) -> list[dict]:
+        """the target: a stick along the way the gripper must point (it ends at the tip's place) and a bar across it
+        where the fingers must open; green once all three are right"""
+        t = self.current
+        if t is None:
+            return []
+        n = self._now
+        ok = bool(n) and n["d"] <= TOL and n["point"] <= ANGLE_TOL and n["wrist"] <= WRIST_TOL
+        col = GREEN if ok else BLUE if t.arm == "left" else ORANGE
+        col = (col[0], col[1], col[2], 0.8)
+        q = list(t.q)
+        stick = [p - a * STICK / 2 for p, a in zip(t.p, t.approach)]
+        return [{"kind": "box", "id": "angle_stick", "p": stick, "q": q, "size": [0.012, 0.012, STICK], "rgba": col},
+                {"kind": "box", "id": "angle_bar", "p": list(t.p), "q": q, "size": [0.012, BAR, 0.012], "rgba": col},
+                {"kind": "ball", "id": "angle_tip", "p": list(t.p), "r": 0.012, "rgba": col}]
+
+    def distance(self, tool: Mapping[str, Sequence[float]]) -> float | None:
+        return self._now.get("d")
+
+    def turn_words(self) -> str:
+        """which way to tilt and turn the gripper, in the operator's words"""
+        t, n = self.current, self._now
+        if t is None or not n:
+            return ""
+        out = []
+        if n["point"] > ANGLE_TOL:
+            a = q_rot(n["q"], (0.0, 0.0, 1.0))
+            swing = tuple(x - y for x, y in zip(t.approach, a))  # where the tip must swing to
+            c, s = math.cos(math.radians(self.operator_yaw)), math.sin(math.radians(self.operator_yaw))
+            fwd, left = c * swing[0] + s * swing[1], -s * swing[0] + c * swing[1]
+            way = ("forward" if fwd > 0 else "back") if abs(fwd) >= abs(left) else ("left" if left > 0 else "right")
+            out.append(f"tilt {n['point']:.0f} deg off: swing the tip {way}")
+        if n["wrist"] > WRIST_TOL:
+            j = q_rot(n["q"], (0.0, 1.0, 0.0))
+            jt = t.jaw if _dot(j, t.jaw) >= 0 else tuple(-v for v in t.jaw)
+            a = q_rot(n["q"], (0.0, 0.0, 1.0))
+            cross = (j[1] * jt[2] - j[2] * jt[1], j[2] * jt[0] - j[0] * jt[2], j[0] * jt[1] - j[1] * jt[0])
+            # a turn about the pointing direction: seen from behind the gripper (from above when it points down),
+            # positive is clockwise
+            way = "clockwise" if _dot(cross, a) > 0 else "anticlockwise"
+            out.append(f"wrist {n['wrist']:.0f} deg off: turn it {way} (seen from above)")
+        return ", ".join(out)
+
+    def status(self, now_s: float, tool: Mapping[str, Sequence[float]]) -> str:
+        n = len(self.targets)
+        if self.t0 is None:
+            return f"angle: hold a side grip to start; the first target is for the {self.current.arm} arm"
+        if self.done_s is not None:
+            return f"angle DONE in {self.done_s:.0f} s ({'PASS' if self.passed else 'over the time'}): Ctrl-C ends"
+        t, k = self.current, self._now
+        el = now_s - self.t0
+        where = ""
+        if k:
+            if k["d"] > TOL:
+                go = directions(k["tool"], t.p, self.operator_yaw)
+                where = f", {k['d'] * 100:.0f} cm away: move it {go}" if go else f", {k['d'] * 100:.0f} cm away"
+            turn = self.turn_words()
+            where += f"; {turn}" if turn else (" - HOLD IT THERE" if k["d"] <= TOL else "")
+        return f"angle target {n - sum(x.reached_s is None for x in self.targets) + 1}/{n} with the {t.arm} arm{where} | {el:.0f} s"
+
+    @property
+    def passed(self) -> bool:
+        return self.done_s is not None and self.done_s <= ANGLE_LIMIT
+
+    def result(self) -> dict:
+        prev, each, offs = 0.0, [], []
+        for t in self.targets:
+            mp = sum(o[0] for o in t.off) / len(t.off) if t.reached_s is not None and t.off else None
+            mw = sum(o[1] for o in t.off) / len(t.off) if t.reached_s is not None and t.off else None
+            if mp is not None:
+                offs.append((mp, mw))
+            each.append({"arm": t.arm, "target_m": [round(v, 4) for v in t.p], "pointing": [round(v, 3) for v in t.approach],
+                         "time_s": None if t.reached_s is None else round(t.reached_s - prev, 2),
+                         "pointing_off_deg": None if mp is None else round(mp, 1), "wrist_off_deg": None if mw is None else round(mw, 1)})
+            prev = t.reached_s if t.reached_s is not None else prev
+        return {"exercise": "angle", "passed": self.passed, "total_s": None if self.done_s is None else round(self.done_s, 2),
+                "reached": sum(t.reached_s is not None for t in self.targets), "targets": len(self.targets),
+                "pointing_off_deg": round(sum(o[0] for o in offs) / len(offs), 1) if offs else None,
+                "wrist_off_deg": round(sum(o[1] for o in offs) / len(offs), 1) if offs else None,
+                "held_by_safety_rules": self.held_events, "time_limit_s": ANGLE_LIMIT, "tolerance_m": TOL,
+                "angle_tolerance_deg": ANGLE_TOL, "wrist_tolerance_deg": WRIST_TOL, "hold_s": HOLD,
+                "each": each, "written": time.strftime("%Y-%m-%d %H:%M:%S")}
+
+    def intro(self) -> str:
+        return (f"PRACTICE angle: bring the gripper's tip to the end of the stick, pointing along the stick, its fingers "
+                f"opening along the bar, and hold it {HOLD:g} s (blue = left arm, orange = right arm; green = right). "
+                f"Pass: all {len(self.targets)} within {ANGLE_LIMIT:.0f} s.")
+
+    def summary(self) -> str:
+        r = self.result()
+        if r["total_s"] is None:
+            return f"PRACTICE angle: {r['reached']} of {r['targets']} targets reached (not finished)."
+        return (f"PRACTICE angle: all {r['targets']} targets in {r['total_s']:.0f} s, on average {r['pointing_off_deg']:.0f} deg "
+                f"off in pointing and {r['wrist_off_deg']:.0f} deg at the wrist, held by a safety rule "
+                f"{r['held_by_safety_rules']} time(s): {'PASS' if r['passed'] else f'not passed (over {ANGLE_LIMIT:.0f} s)'}.")
+
+
 def make(name: str, start: Mapping[str, Sequence[float]], middle_y: float = 0.0, operator_yaw: float = 0.0,
          physics=None):
     """physics: for pick, a nero_physics.BlockWorld (or None: the block drops straight down when let go)"""
@@ -446,6 +683,8 @@ def make(name: str, start: Mapping[str, Sequence[float]], middle_y: float = 0.0,
         return Reach(start, middle_y, operator_yaw)
     if name == "pick":
         return PickPlace(start, middle_y, operator_yaw, physics=physics)
+    if name == "angle":
+        return Angle(start, middle_y, operator_yaw)
     raise ValueError(f"no exercise '{name}' (there are: {', '.join(EXERCISES)})")
 
 

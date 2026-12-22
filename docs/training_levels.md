@@ -53,7 +53,7 @@ Exercises:
 
 What makes a real demo good or bad, each as an exercise (issues #15–#18):
 
-- **angle**: the gripper has to arrive tilted or turned the right way (#15);
+- **angle**: the gripper has to arrive tilted or turned the right way (#15; `scripts/teleop practice <station> angle`);
 - **handover**: pass an object from one gripper to the other (#16);
 - **re-grip**: a target too far for one hand movement, reached by letting go and gripping again (#17);
 - **smoothness**: every exercise also scores jerky movement and safety stops (#18).
@@ -101,6 +101,6 @@ needed. Each demo is reviewed on the station's demos page; only reviewers accept
 ## Not here yet
 
 - **Levels 1-3 per trainee:** `scripts/teleop results <station> <name>` lists a trainee's practice results and demos and
-  works out Level 0 (issue #45). Level 1 waits for its exercises; Levels 2 and 3 are signed off by a trainer and are
+  works out Level 0 (issue #45) and Level 1's `angle` (3 of the last 5). Level 1 waits for handover and re-grip; Levels 2 and 3 are signed off by a trainer and are
   not kept anywhere yet.
 - The exercises of Level 1 (#15–#18) and booking (#22).

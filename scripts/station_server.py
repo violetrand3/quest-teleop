@@ -683,9 +683,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {a.results!r} is not a name as scripts/teleop files it (letters, digits, _ and -)", file=sys.stderr)
             return 2
         sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import practice
         import training
 
-        print("\n".join(training.summary(name, training.practice_results(d / "logs", name), Station(a.station or "", d).sessions(name))))
+        print("\n".join(training.summary(name, training.practice_results(d / "logs", name), Station(a.station or "", d).sessions(name),
+                                         exercises=practice.EXERCISES)))
         return 0
     rv = Reviewers(d)
     if a.add_reviewer is not None:
