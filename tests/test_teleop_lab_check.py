@@ -124,5 +124,25 @@ class SyncRefuses(unittest.TestCase):
         self.assertNotIn("COPIED", r.stdout)
 
 
+@unittest.skipIf(shutil.which("bash") is None or shutil.which("comm") is None, "needs bash and comm")
+class Stale(unittest.TestCase):
+    """lab_stale: the files the station's copy has and this checkout no longer has, compared byte by byte, so sort and
+    comm never disagree (issue #50: on the NERO PC, uutils sort and comm 0.10 did under en_US.UTF-8)"""
+
+    def test_only_the_files_gone_are_listed_and_comm_never_complains(self):
+        installed = ["scripts/episode_gallery/README.md", "scripts/episode_cameras.py", "scripts/Old_Tool.py",
+                     "scripts/episode_gallery.py", "docs/a-b.md", "docs/a_b.md", "scripts/old_tool.py"]
+        here = ["scripts/episode_cameras.py", "scripts/episode_gallery.py", "scripts/episode_gallery/README.md",
+                "docs/a_b.md", "docs/a-b.md"]
+        script = (f'lab() {{ printf "%s\\n" {" ".join(installed)}; }}\n'
+                  f'sync_files() {{ printf "%s\\n" {" ".join(here)}; }}\n' + functions("lab_stale") + "\nlab_stale")
+        for loc in ("en_US.UTF-8", "C.UTF-8", "C"):
+            with self.subTest(locale=loc):
+                r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                                   env=dict(os.environ, LANG=loc, LC_ALL=loc, P=".", LAB_DIR="x"))
+                self.assertEqual(sorted(r.stdout.split()), ["scripts/Old_Tool.py", "scripts/old_tool.py"])
+                self.assertNotIn("comm:", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
