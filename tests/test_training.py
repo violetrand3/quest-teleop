@@ -67,6 +67,11 @@ class Level1(unittest.TestCase):
                               "let_go_without_handover": 1, "written": "2026-12-23 11:00:00"})
         self.assertIn("1/2 bars handed over and placed, 1 laid down without a handover", line)
 
+    def test_a_regrip_result_reads(self):
+        line = training.line({"exercise": "regrip", "passed": True, "total_s": 90.0, "reached": 6, "targets": 6, "grips": 14,
+                              "stretched_too_far": 1, "written": "2026-12-23 12:00:00"})
+        self.assertIn("6/6 targets, 14 grips, stretched too far 1x", line)
+
     def test_an_angle_result_reads(self):
         self.assertIn("8/8 targets, 4 deg off pointing, 7 at the wrist", training.line(self.angle()))
 

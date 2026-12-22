@@ -492,5 +492,72 @@ class Handover(unittest.TestCase):
         self.assertEqual(w.no_touch, {"left", "right"})
 
 
+class Regrip(unittest.TestCase):
+    def setUp(self):
+        self.ex = practice.make("regrip", START, scale=0.667)
+        self.t = 0.0
+
+    def look(self, at, on=True, arm="left"):
+        self.t += 0.1
+        self.ex.update(self.t, {arm: at}, clutch={arm: on})
+
+    def test_three_targets_per_arm_each_far_from_the_last(self):
+        ts = self.ex.targets
+        self.assertEqual([t.arm for t in ts], ["left"] * 3 + ["right"] * 3)
+        for arm in ("left", "right"):
+            prev = START[arm]
+            for t in (t for t in ts if t.arm == arm):
+                d = math.dist(prev, t.p)
+                self.assertGreater(d / 0.667, practice.STROKE * 1.5)  # more than one comfortable hand movement
+                prev = t.p
+        self.assertIn("regrip", practice.EXERCISES)
+
+    def test_the_strip_explains_regripping_the_first_time_then_says_it_short(self):
+        s = START["left"]
+        self.look(s)
+        self.look((s[0], s[1] - 0.14, s[2]))  # the hand 0.21 m from where it gripped
+        self.assertIn("RE-GRIP: your hand has gone far", self.ex.status(self.t, {"left": (s[0], s[1] - 0.14, s[2])}))
+        self.look((s[0], s[1] - 0.15, s[2]))
+        self.assertIn("RE-GRIP:", self.ex.status(self.t, {"left": (s[0], s[1] - 0.15, s[2])}))  # stays for that grip
+        self.look((s[0], s[1] - 0.15, s[2]), on=False)
+        self.assertNotIn("re-grip", self.ex.status(self.t, {"left": (s[0], s[1] - 0.15, s[2])}).lower())
+        self.look((s[0], s[1] - 0.15, s[2]))
+        self.look((s[0], s[1] - 0.29, s[2]))
+        st = self.ex.status(self.t, {"left": (s[0], s[1] - 0.29, s[2])})
+        self.assertIn("re-grip: let go, bring your hand back, grip again", st)
+        self.assertEqual(self.ex.grips, 2)
+
+    def test_a_grip_that_stretches_too_far_counts_once(self):
+        s = START["left"]
+        self.look(s)
+        for k in range(1, 4):
+            self.look((s[0], s[1] - 0.06 * k, s[2]))  # 0.27 m of hand movement at the end
+        self.assertEqual(self.ex.overreaches, 1)
+        self.look((s[0], s[1] - 0.18, s[2]), on=False)
+        self.look((s[0], s[1] - 0.18, s[2]))
+        self.look((s[0], s[1] - 0.30, s[2]))  # a fresh grip: 0.18 m, fine
+        self.assertEqual(self.ex.overreaches, 1)
+
+    def test_pass_needs_the_time_and_few_overreaches(self):
+        for t in self.ex.targets:
+            t.reached_s = 10.0
+        self.ex.done_s = 100.0
+        self.ex.overreaches = practice.REGRIP_MAX_OVER
+        self.assertTrue(self.ex.passed)
+        self.ex.overreaches += 1
+        self.assertFalse(self.ex.passed)
+        r = self.ex.result()
+        self.assertEqual((r["exercise"], r["stretched_too_far"], r["hand_scale"]), ("regrip", 3, 0.667))
+        self.assertIn("stretched too far more than", self.ex.summary())
+
+    def test_a_target_held_counts_as_in_reach(self):
+        t = self.ex.current
+        now = 0.0
+        while now < practice.HOLD + 0.2:
+            self.ex.update(now, {t.arm: t.p}, clutch={t.arm: True})
+            now += 1 / 15
+        self.assertIsNotNone(t.reached_s)
+
+
 if __name__ == "__main__":
     unittest.main()
