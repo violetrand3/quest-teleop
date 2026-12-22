@@ -7,7 +7,7 @@ Everything is run from the PC the Quest is plugged into. The command starts and 
 when the lab host runs a different version than your checkout.
 
 ```
-cd quest-xarm-teleop         # wherever you cloned it
+cd quest-teleop              # wherever you cloned it
 scripts/teleop record        # demo recording session; runs until you press Ctrl-C
 ```
 

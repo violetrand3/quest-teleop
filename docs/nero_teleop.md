@@ -41,7 +41,7 @@ Once, in a terminal on the lab PC (as tirth):
 ```
 sudo apt-get install -y adb   # the headset over USB (the lab PC had none, 2026-12-07)
 grep -l 2833 /lib/udev/rules.d/* /usr/lib/udev/rules.d/* /etc/udev/rules.d/* || echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="2833", MODE="0660", GROUP="plugdev", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/51-quest.rules   # a USB rule for the Quest (then replug it)
-git clone https://github.com/violetrand3/quest-xarm-teleop.git ~/quest-xarm-teleop
+git clone https://github.com/violetrand3/quest-teleop.git ~/quest-xarm-teleop   # the folder keeps its old name on this PC
 cd ~/quest-xarm-teleop
 # config/teleop_session.conf: NERO_LAB_HOST=localhost (the rest as wanted: NERO_SPEED, ...)
 scripts/teleop nero-sync     # installs the checkout into ~/nero-teleop, where the lab programs run from

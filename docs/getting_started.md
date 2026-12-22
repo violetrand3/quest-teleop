@@ -110,7 +110,7 @@ tried yet. If a step does not work as described here, please report it.
 ## First time
 
 ```
-git clone git@github.com:shezitt/quest-xarm-teleop.git && cd quest-xarm-teleop
+git clone git@github.com:violetrand3/quest-teleop.git && cd quest-teleop
 scripts/teleop status
 ```
 
