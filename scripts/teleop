@@ -336,6 +336,14 @@ release_gate() {   # before the real arms move: only the newest RELEASE_BRANCH, 
   git switch $RELEASE_BRANCH && git pull     then start again
   To try this version on the real arms anyway: TELEOP_UNRELEASED=1 scripts/teleop ... (tell the person at the rig)"
 }
+demos_page_up() {   # the station's demos page (scripts/ops/station_service.sh), started again when its service is installed but stopped (issue #51)
+  local r
+  r=$(lab 'export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}; [ -f ~/.config/systemd/user/teleop-station.service ] || exit 0; systemctl --user is-active --quiet teleop-station && exit 0; systemctl --user start teleop-station 2>/dev/null; sleep 1; systemctl --user is-active --quiet teleop-station && echo started || echo failed' 2> /dev/null)
+  case "$r" in
+    started) note "the demos page was down: started it again";;
+    failed) note "the demos page is down and did not start (on the lab PC: scripts/ops/station_service.sh status, in ~/$LAB_DIR)";;
+  esac
+}
 lab_check() {   # stops when the lab host would run different programs than this checkout (at the station PC: installs a newer one)
   local d v; d=$(lab_differs)
   [ -z "$d" ] && return 0
@@ -646,7 +654,7 @@ session() {   # $1 = record | try, $2 = minutes
   adb shell pm list packages org.questxarm.reader | grep -q . || die "the headset does not have the teleop app (org.questxarm.reader); see docs/getting_started.md"
   headset_battery
   release_update; release_gate
-  lab_check
+  lab_check; demos_page_up
   rig_status; show_status "$mode" || die "not starting; see BLOCKED above"
   RELOAD=0; ensure_cameras $([ "$tel" -gt 0 ] && echo $((tel + 600)) || echo 21600)
   if [ "$REQUIRE_CAMERA_PAGE" = 1 ] && [ "$(viewers_page)" -lt 1 ]; then
@@ -768,7 +776,7 @@ case "${1:-}" in
     exec "$BASH" "$P/scripts/ops/yam_session.sh" "$n";;
   yam-try|yam-record)   # THE REAL YAM ARMS MOVE
     release_update; release_gate
-    LAB_STARTS=$YAM_STARTS; lab_check; yam_free
+    LAB_STARTS=$YAM_STARTS; lab_check; demos_page_up; yam_free
     ps -eo args | grep -q '[b]ash .*teleop_live_session\|[b]ash .*yam_session' && die "another session is running on this PC; end it first"
     [ "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"' | wc -l)" = 1 ] || die "need exactly one headset on USB (adb devices)"
     headset_battery
@@ -838,7 +846,7 @@ SETUP
     echo "Camera view: $URL$([ "$RELOAD" = 1 ] && echo '   (restarted: reload the page)')";;
   nero-try|nero-record)   # THE REAL NERO ARMS MOVE (through the lab's arm helper, which keeps its own speed cap and watchdogs)
     release_update; release_gate
-    LAB_STARTS=$YAM_STARTS; lab_check; yam_free
+    LAB_STARTS=$YAM_STARTS; lab_check; demos_page_up; yam_free
     case "${YAM_SPEED:-7.5}" in 5|7.5|10|15) ;; *) die "NERO_SPEED=${YAM_SPEED}: the real NERO arms run at 5, 7.5, 10 or 15 cm/s (10 and 15 with the helper started faster: docs/nero_teleop.md)";; esac
     ps -eo args | grep -q '[b]ash .*teleop_live_session\|[b]ash .*yam_session' && die "another session is running on this PC; end it first"
     [ "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"' | wc -l)" = 1 ] || die "need exactly one headset on USB (adb devices)"
