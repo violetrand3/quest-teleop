@@ -49,7 +49,8 @@ scripts/teleop nero-sync     # installs the checkout into ~/nero-teleop, where t
 
 The checkout (~/quest-xarm-teleop) is not the installed copy (~/nero-teleop); nero-sync installs it there, as it does
 from an operator's PC. Whoever installs a newer version (from a laptop too) makes the others' start check ask for
-`git pull` and `nero-sync` first.
+`git pull` first. When this checkout is the newer one (committed and pushed), a session started here installs it by
+itself before starting, unless another session is running; nero-sync is then only needed to install without a session.
 
 Each session, in a terminal on the lab PC:
 

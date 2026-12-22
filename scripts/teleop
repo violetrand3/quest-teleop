@@ -293,7 +293,7 @@ lab_order() {   # how the lab copy relates to this checkout: older, newer, same,
   elif git -C "$P" merge-base --is-ancestor "$h" HEAD; then echo older
   elif git -C "$P" merge-base --is-ancestor HEAD "$h"; then echo newer
   else echo unknown; fi; }
-lab_check() {   # stops when the lab host would run different programs than this checkout
+lab_check() {   # stops when the lab host would run different programs than this checkout (at the station PC: installs a newer one)
   local d v; d=$(lab_differs)
   [ -z "$d" ] && return 0
   v=$(lab_version)
@@ -303,7 +303,11 @@ lab_check() {   # stops when the lab host would run different programs than this
   echo "  differing: $(echo "$d" | head -5 | tr '\n' ' ')$([ "$(echo "$d" | wc -l)" -gt 5 ] && echo "and $(($(echo "$d" | wc -l) - 5)) more")"
   case $(lab_order "$v") in
     newer) die "the lab host runs a newer version: update this checkout with git pull";;
-    older) die "this checkout is newer: install it with scripts/teleop sync (commit and push your changes first)";;
+    older)   # at the station PC itself (LOCAL=1), a newer checkout that is committed and pushed is installed here and now (issue #43)
+      [ "$LOCAL" = 1 ] || die "this checkout is newer: install it with scripts/teleop sync (commit and push your changes first)"
+      echo "This checkout is newer: installing it first ..."
+      (lab_sync) || die "this checkout is newer, and installing it did not work (above); once that is fixed, scripts/teleop sync installs it"
+      return 0;;
     *)     die "the lab host's copy is not a version on GitHub (it may be work in progress): ask whoever installed it (above) to push it, or replace it with scripts/teleop sync --overwrite";;
   esac
 }
