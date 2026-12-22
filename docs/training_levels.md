@@ -8,6 +8,10 @@ The levels are the same for every robot (NERO, YAM, xArm6); the exercises run in
 
 ## Summary
 
+A practice session asks "Who is practising?" and keeps the result under that name. `scripts/teleop results <station>
+<name>` shows a trainee's results (newest first), their recorded demos and how many reviewers accepted, and the Level
+reached as far as it can be worked out (`scripts/training.py`: Level 0 so far).
+
 | Level | Where | Who is there | Passed when | Afterwards, alone |
 |---|---|---|---|---|
 | Entry: setup | own PC | nobody | `scripts/teleop check` is all ok | Level 0 |
@@ -96,7 +100,7 @@ needed. Each demo is reviewed on the station's demos page; only reviewers accept
 
 ## Not here yet
 
-- **Results per trainee** (issue #19's third point): practice results are kept on the station's PC
-  (`logs/practice_<session>.json`) but not yet filed under the trainee's name, and nothing shows a trainee's level.
-  To do as its own issue.
+- **Levels 1-3 per trainee:** `scripts/teleop results <station> <name>` lists a trainee's practice results and demos and
+  works out Level 0 (issue #45). Level 1 waits for its exercises; Levels 2 and 3 are signed off by a trainer and are
+  not kept anywhere yet.
 - The exercises of Level 1 (#15–#18) and booking (#22).

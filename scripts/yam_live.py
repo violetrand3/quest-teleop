@@ -121,6 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--go", metavar="ARM:WHERE", help="no headset: ARM (left/right) goes along its saved route to the spot WHERE "
                     "(from home), or WHERE=home back from a spot; then the program ends, both arms holding where they are (needs --routes-dir)")
     ap.add_argument("--exercise", help="simulation only: a practice exercise with a goal in the 3D view and a score (practice.py: reach, pick)")
+    ap.add_argument("--exercise-operator", default="", help="who practises: kept in the exercise's result (issue #45)")
     ap.add_argument("--scene-port", type=int, help="NERO simulation: the simulated cell for the headset page on this loopback port "
                     "(sim_scene.py: the arms, the desk and an exercise's objects, drawn in front of the operator)")
     ap.add_argument("--exercise-out", type=Path, help="with --exercise: its result here (JSON)")
@@ -475,7 +476,7 @@ def main(argv: list[str] | None = None) -> int:
                     said = True
                     print(ex.summary(), flush=True)
                     if a.exercise_out:
-                        practice.save(ex, a.exercise_out)
+                        practice.save(ex, a.exercise_out, a.exercise_operator)
             except Exception:
                 traceback.print_exc()
                 return
@@ -620,7 +621,7 @@ def main(argv: list[str] | None = None) -> int:
     if ex is not None and ex.done_s is None:  # ended before the last target: what was reached
         print(ex.summary(), flush=True)
         if a.exercise_out:
-            practice.save(ex, a.exercise_out)
+            practice.save(ex, a.exercise_out, a.exercise_operator)
     if scene is not None:
         scene.close()
     if view is not None:

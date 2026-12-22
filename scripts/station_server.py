@@ -663,6 +663,7 @@ def main(argv: list[str] | None = None) -> int:
     who.add_argument("--remove-reviewer", metavar="NAME", help="NAME is no longer a reviewer (their key stops working)")
     who.add_argument("--list-reviewers", action="store_true", help="who may accept and reject demos here")
     who.add_argument("--recorded-by", nargs=2, metavar=("SESSION", "NAME"), help="file SESSION under NAME (who recorded it)")
+    who.add_argument("--results", metavar="NAME", help="NAME's practice results, demos and training Level (training.py)")
     a = ap.parse_args(argv)
     d = a.dir.expanduser().resolve()
     if not d.is_dir():
@@ -675,6 +676,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {err}", file=sys.stderr)
             return 2
         print(f"{session}: recorded by {name.lower()}" + (f" (it was filed under {before})" if before else "") + ".")
+        return 0
+    if a.results is not None:  # issue #45
+        name = a.results.lower()
+        if not OPERATOR.match(name):
+            print(f"error: {a.results!r} is not a name as scripts/teleop files it (letters, digits, _ and -)", file=sys.stderr)
+            return 2
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import training
+
+        print("\n".join(training.summary(name, training.practice_results(d / "logs", name), Station(a.station or "", d).sessions(name))))
         return 0
     rv = Reviewers(d)
     if a.add_reviewer is not None:
