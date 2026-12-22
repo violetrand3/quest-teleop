@@ -449,6 +449,10 @@ def make(name: str, start: Mapping[str, Sequence[float]], middle_y: float = 0.0,
     raise ValueError(f"no exercise '{name}' (there are: {', '.join(EXERCISES)})")
 
 
-def save(ex, path) -> None:
+def save(ex, path, operator: str = "") -> None:
+    """the exercise's result, with who practised (scripts/teleop asks the name; training.py reads it, issue #45)"""
+    r = dict(ex.result())
+    if operator:
+        r["operator"] = operator
     with open(path, "w") as f:
-        json.dump(ex.result(), f, indent=1)
+        json.dump(r, f, indent=1)

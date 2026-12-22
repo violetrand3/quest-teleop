@@ -10,6 +10,7 @@
     scripts/teleop reviewers <station> [list | add NAME | remove NAME]
     scripts/teleop recorded-by <station> <session> <name>   file a session under who really recorded it
     scripts/teleop rollback <station> [--undo]   its real arms go back to the version promoted before (issue #48)
+    scripts/teleop results <station> <name>      a trainee's practice results, demos and training Level
                                             who may accept and reject demos on the station's demos page
 
 (python3 scripts/teleop_cli.py ... is the same, also where there is no bash: Windows.)
@@ -810,6 +811,19 @@ def recorded_by(args: list[str]) -> int:
     return on_station(st, ["--recorded-by", args[1], args[2]])
 
 
+def results(args: list[str]) -> int:
+    """scripts/teleop results <station> <name>: a trainee's practice results, demos and training Level, as the
+    station keeps them (scripts/training.py; docs/training_levels.md; issue #45)"""
+    if len(args) != 2:
+        print("usage: scripts/teleop results <station> <name>   (the name typed at the practice or recording start)", file=sys.stderr)
+        return 2
+    st = {s.name: s for s in stations.load()}.get(args[0])
+    if st is None or st.problem:
+        print(f"There is no usable station '{args[0]}' (scripts/teleop stations).", file=sys.stderr)
+        return 2
+    return on_station(st, ["--results", args[1]])
+
+
 def on_station(st: stations.Station, flag: list[str]) -> int:
     """runs station_server.py with FLAG on the station PC, against its installed copy"""
     d = st.dir if st.dir.startswith("/") else f"$HOME/{st.dir}"
@@ -838,6 +852,8 @@ def main(argv: list[str] | None = None) -> int:
         return recorded_by(args[1:])
     if args[0] == "rollback":
         return rollback(args[1:])
+    if args[0] == "results":
+        return results(args[1:])
     if args[0] == "settings":
         rest = args[1:]
         mv = "--move-mine" in rest

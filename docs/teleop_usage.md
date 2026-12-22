@@ -204,6 +204,8 @@ larger; pressing a thumbstick brings it back in front of you. The laptop's 3D vi
 - `reach`: a ball appears, blue for the left arm, orange for the right; bring that arm's gripper tip into it and hold
   it there half a second, then the next one appears. Four balls per arm, around where each arm starts. A warm-up.
 
+- It asks who is practising (as a recording asks who is recording) and keeps the result under that name:
+  `scripts/teleop results nero-lab <name>` lists them with the training Level reached (`docs/training_levels.md`).
 - The clock starts the first time a hand holds its arm (not while the headset is put on).
 - The score: the time for each block or ball and in all, blocks dropped outside the square, how often a safety rule
   held an arm (the edge of its working area, keeping clear of the table or the other arm), and a pass. It shows in the
