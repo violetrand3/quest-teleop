@@ -231,6 +231,14 @@ class Commands(unittest.TestCase):
             self.assertEqual(teleop_cli.main(["record", "nero-lab"]), 0)
         self.assertEqual([c.args[1:3] for c in leg.call_args_list], [("install", []), ("record", [])])
 
+    def test_recorded_by_runs_on_the_station(self):
+        with mock.patch.object(stations, "load", return_value=[NERO]), mock.patch.object(teleop_cli, "on_station", return_value=0) as on:
+            self.assertEqual(teleop_cli.main(["recorded-by", "nero-lab", "nerorec_1", "utsav"]), 0)
+        on.assert_called_once_with(NERO, ["--recorded-by", "nerorec_1", "utsav"])
+        with mock.patch.object(stations, "load", return_value=[NERO]), mock.patch("sys.stderr"):
+            self.assertEqual(teleop_cli.main(["recorded-by", "nero-lab", "nerorec_1"]), 2)
+            self.assertEqual(teleop_cli.main(["recorded-by", "mars-lab", "nerorec_1", "utsav"]), 2)
+
     def test_each_robot_has_its_own_commands(self):
         self.assertEqual(teleop_cli.LEGACY["nero"]["record"], "nero-record")
         self.assertEqual(teleop_cli.LEGACY["yam"]["try"], "yam-try")
@@ -271,7 +279,8 @@ class Routing(unittest.TestCase):
 
     def test_station_commands_go_to_the_front_end_whatever_follows(self):
         for args in (["record", "nero-lb"], ["try", "xarm"], ["record", "10x"], ["record", "../x"], ["check", "nero-lb"],
-                     ["sim"], ["install"], ["practice", "nero-lb", "reach"], ["record", "nero-lab"]):
+                     ["sim"], ["install"], ["practice", "nero-lb", "reach"], ["record", "nero-lab"],
+                     ["recorded-by", "nero-lab", "nerorec_1", "utsav"]):
             with self.subTest(args=args):
                 self.assertEqual(self.run_teleop(*args).strip(), "CLI " + " ".join(args))
 

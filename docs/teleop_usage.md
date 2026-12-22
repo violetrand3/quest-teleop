@@ -252,11 +252,18 @@ never in the repository):
 
 ### Who recorded what: a folder per person
 
-`record` (and `yam-record`, `nero-record`) asks "Who is recording?" before the go/no-go question; Enter takes the name
-typed last on that PC (or `OPERATOR=<name>` in your settings). The name goes into the saved confirmation, and the
+`record` (and `yam-record`, `nero-record`) asks "Who is recording?" before the go/no-go question. On your own PC, Enter
+takes the name typed last there (or `OPERATOR=<name>` in your settings). At the station PC itself, where several people
+record, the name must be typed each time. The name goes into the saved confirmation, and the
 session also appears in `~/<installed copy>/by_operator/<name>/` on the lab PC: a link to its folder in `episodes/`
 (nothing is moved or copied, so every program that reads `episodes/` is unchanged). The station server's page says who
 recorded each session and lists one person's sessions at `/o/<name>/`.
+
+A session filed under the wrong person is moved to the right one (only the link moves; the session stays where it is):
+
+```
+scripts/teleop recorded-by nero-lab nerorec_20261221-120000 utsav
+```
 
 ### The station server: watching and downloading demos
 

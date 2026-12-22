@@ -6,6 +6,7 @@
 #   scripts/teleop check|sim|try|record|install <station>   the same for every robot: plain-words checks first, then the
 #                                     station's own command below (scripts/teleop_cli.py; e.g. record nero-lab = nero-record)
 #   scripts/teleop reviewers <station> [list|add NAME|remove NAME]   who may accept and reject demos on its demos page
+#   scripts/teleop recorded-by <station> <session> <name>            file a session under who really recorded it
 #   scripts/teleop record [minutes]   demo recording: thumb button A starts a demo and, pressed again, saves it; B discards
 #   scripts/teleop try [minutes]      the same without recording
 #                                     Without minutes a session has no time limit: it runs until Ctrl-C.
@@ -53,7 +54,7 @@ fi
 . "$P/scripts/ops/settings.sh" || exit 2
 # stations: every robot setup in config/stations/, and whether it is online, busy and up to date (needs no headset)
 [ "${1:-}" = stations ] && exec python3 "$P/scripts/stations.py" list
-case "${1:-}" in settings|export|reviewers) exec python3 "$P/scripts/teleop_cli.py" "$@";; esac
+case "${1:-}" in settings|export|reviewers|recorded-by) exec python3 "$P/scripts/teleop_cli.py" "$@";; esac
 # check | sim | try | record | install <station>: the same commands for every robot (scripts/teleop_cli.py checks
 # first, then comes back here with the station's own command, e.g. nero-record, and its address)
 # Anything else after these words goes there too, so a mistyped station name is reported as such (with the list of
@@ -563,20 +564,7 @@ headset_battery() {   # one line, with advice when it is low; never stops anythi
   python3 "$P/scripts/headset_power.py" level --serial "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"{print $1}')"
 }
 
-ask_operator() {   # who is recording: their demos also appear in ~/LAB_DIR/by_operator/<name>/ on the lab host (Utsav,
-  # 2026-12-18: the lab account is shared, so the PC alone cannot tell who recorded what). The default is the name
-  # typed last on this PC (or OPERATOR in the settings): one Enter for whoever records here most. -> $OPERATOR_NAME
-  local last i; last=$(cat "$R/operator_name" 2>/dev/null); last=${last:-${OPERATOR:-}}
-  for i in 1 2 3; do
-    [ -t 0 ] && { IFS= read -r -s -t 0.05 -N 10000 _typed_ahead 2>/dev/null || true; }
-    printf 'Who is recording? Your first name, so your demos also go in your own folder%s: ' "${last:+ [Enter: $last]}"
-    IFS= read -r OPERATOR_NAME || OPERATOR_NAME=""
-    OPERATOR_NAME=$(printf '%s' "${OPERATOR_NAME:-$last}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_-' '_' | sed 's/^_*//; s/_*$//' | cut -c1-32)
-    [ -n "$OPERATOR_NAME" ] && { echo "$OPERATOR_NAME" > "$R/operator_name"; export OPERATOR_NAME; return 0; }
-    echo "  A name, please (letters and digits)."
-  done
-  die "no name given; nothing was started"
-}
+. "$P/scripts/ops/ask_operator.sh"   # ask_operator: who is recording
 operator_link() {   # <session>: ~/LAB_DIR/by_operator/<name>/<session> -> the session's folder (nothing is moved or copied)
   [ -n "${OPERATOR_NAME:-}" ] || return 0
   lab "mkdir -p ~/$LAB_DIR/by_operator/$OPERATOR_NAME && ln -sfn ../../episodes/$1 ~/$LAB_DIR/by_operator/$OPERATOR_NAME/$1" \
