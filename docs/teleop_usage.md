@@ -185,6 +185,9 @@ to have it copied as before, or download what you need from the page.
 
 ### Practice in the simulation (training level 0)
 
+The training levels, from setup to recording on your own, are in `docs/training_levels.md`.
+
+
 `scripts/teleop practice nero-lab <exercise>` starts a simulation (no arm moves) with an exercise. In the headset,
 the simulated cell (the desk, both arms, the exercise's objects) is drawn in front of you, as if you stood behind the
 robot, instead of the lab's camera pictures; the status strip stays. The right thumbstick sideways makes it smaller or

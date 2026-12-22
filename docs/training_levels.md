@@ -1,0 +1,102 @@
+# Training levels (proposal)
+
+How a new operator goes from "never used it" to recording demos on their own. Each Level says what it covers, how
+it is passed, and what the trainee may do alone afterwards. The numbers (times, counts, rates) are a first guess, to be
+tuned once a few trainees have gone through.
+
+The levels are the same for every robot (NERO, YAM, xArm6); the exercises run in that robot's simulation.
+
+## Summary
+
+| Level | Where | Who is there | Passed when | Afterwards, alone |
+|---|---|---|---|---|
+| Entry: setup | own PC | nobody | `scripts/teleop check` is all ok | Level 0 |
+| 0: simulation basics | own PC, simulation | nobody | `reach` and `pick` passed | practise any time |
+| 1: simulation skills | own PC, simulation | nobody | the four skill exercises passed, smoothly | ask for a supervised slot |
+| 2: real robot, supervised | the station, real arms | a trainer watching, a person at the rig | the trainer signs off after the checklist | Level 3 |
+| 3: recording | the station, real arms | a person at the rig | stays at Level 3 while reviewers accept enough demos | record the approved tasks |
+
+**Always:** while the real arms move, a person stands at the rig. The lab has no emergency stop.
+
+## Entry: setup
+
+A Meta Quest 3 or 3S, a PC (Linux today; Windows and Mac are issue #20) and a network link to the station.
+
+- Install as in `docs/getting_started.md`, then `scripts/teleop check <station>`.
+- **Passed when** every line is ok, and a plain simulation (`scripts/teleop sim <station>`) starts and the arms follow
+  the hands.
+- The link to the station matters: above about 250 ms round trip, the real arms feel slow to follow. Fine for the
+  simulation, a reason to wait before Level 2. (The check does not measure it yet.)
+
+## Level 0: simulation basics
+
+The controls, in the simulation (no real arm moves; see "Practice in the simulation" in `docs/teleop_usage.md`):
+
+- hold a side grip to move an arm, let go to stop it, grip again to carry on from where the hand is now;
+- the trigger opens and closes the gripper;
+- what a safety rule holding an arm looks like, and how a latched arm is cleared;
+- the status strip in the headset, and making the scene bigger, smaller or back in front of you.
+
+Exercises:
+
+- `reach`: **passed** when all 8 targets are reached within 3 minutes. A warm-up; done once.
+- `pick` (pick and place): **passed** when all 4 blocks are placed within 5 minutes, **twice in a row**, with no more
+  than 2 blocks lost.
+
+**Afterwards, alone:** practise in the simulation any time.
+
+## Level 1: simulation skills
+
+What makes a real demo good or bad, each as an exercise (issues #15–#18):
+
+- **angle**: the gripper has to arrive tilted or turned the right way (#15);
+- **handover**: pass an object from one gripper to the other (#16);
+- **re-grip**: a target too far for one hand movement, reached by letting go and gripping again (#17);
+- **smoothness**: every exercise also scores jerky movement and safety stops (#18).
+
+**Passed when** each of the three exercises is passed **3 times out of the last 5**, with a smoothness score at or
+above the pass mark (set once #18 exists).
+
+**Afterwards, alone:** ask for a supervised slot on the real robot (booking: #22).
+
+## Level 2: real robot, supervised
+
+At the station with the real arms (`scripts/teleop try <station>`), a trainer watching (in the room or over video) and
+a person at the rig. One or two sessions of about an hour.
+
+The trainer's checklist:
+
+1. Starting and ending a session; the arms' home and rest positions.
+2. Moving slowly near the table, the other arm and the objects; recovering when a safety rule holds an arm.
+3. A single pick and place of a real object (a tube from the rack to a tray, or the station's simplest task).
+4. Two or three steps of the station's real task, for example on the NERO station: take a tube from the tray, place it
+   on the printer, take it from the printer's plate.
+5. Recording: start, save and discard a demo (`scripts/teleop record <station>`), and what makes a demo worth keeping.
+
+**Passed when** the trainer has seen every item done cleanly, and the trainee recorded **5 demos of one task** that a
+reviewer accepts, with no safety incident (an arm hitting something, or the person at the rig having to step in).
+
+**Afterwards, alone:** Level 3.
+
+## Level 3: recording
+
+The operator records demos of the tasks a trainer has approved for them, with a person at the rig, and with no trainer
+needed. Each demo is reviewed on the station's demos page; only reviewers accept or reject.
+
+- **Stays at Level 3** while at least **80 %** of their last 20 reviewed demos are accepted.
+- **Back to Level 2** (a supervised session) after a safety incident, or when the accepted share falls below **60 %**.
+- A new task: one supervised session on it first (Level 2's items 3–5 for that task).
+
+## Using the levels to recruit
+
+- **Entry and Levels 0–1 need no lab time.** They can be the selection step: anyone with a headset and a PC does them
+  remotely, and only those who pass get a supervised slot on a real robot.
+- What a candidate needs: a Quest 3 or 3S, a PC, a stable link to the station (see Entry), and a few hours.
+- Real-robot time goes only to Level 2 and 3 operators, so the station is booked only for people likely to pass.
+
+## Not here yet
+
+- **Results per trainee** (issue #19's third point): practice results are kept on the station's PC
+  (`logs/practice_<session>.json`) but not yet filed under the trainee's name, and nothing shows a trainee's level.
+  To do as its own issue.
+- The exercises of Level 1 (#15–#18) and booking (#22).
