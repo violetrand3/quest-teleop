@@ -89,5 +89,6 @@ Tests that replay saved recordings are skipped when `data/` is absent, and the Y
 Python SDK (or `XARM_SDK_SRC` pointing at a copy of its source).
 
 GitHub runs the same suite on every pull request (`.github/workflows/tests.yml`), on Python 3.12 (the NERO PC's) and
-3.10 (the xArm PC's), with numpy and the xArm SDK installed; the result shows on the pull request. Tests that need lab
+3.10 (the xArm PC's), with numpy and the xArm SDK installed, 8 tests at a time (with pytest) so it takes about a minute and a half; the
+result shows on the pull request. Tests that need lab
 hardware or lab-only files skip themselves there.
