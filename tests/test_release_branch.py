@@ -126,6 +126,24 @@ class Launcher(Repo):
         self.assertEqual(r.stdout.strip(), "ARMS MOVE")
 
 
+class EveryRobot(unittest.TestCase):
+    """every robot's own commands honour a station's release branch, so a new station only needs RELEASE_BRANCH"""
+
+    def test_each_real_arm_command_passes_the_gate_before_its_install_check(self):
+        text = (ROOT / "scripts" / "teleop").read_text()
+        blocks = {"nero-try|nero-record)": "real", "yam-try|yam-record)": "real", "nero-sim)": "sim", "yam-sim)": "sim",
+                  "session() {": "real"}  # session: the xArm's record and try
+        for label, kind in blocks.items():
+            with self.subTest(command=label):
+                start = text.index(label)
+                body = text[start:text.index("lab_check", start)]
+                self.assertIn("release_update", body)
+                if kind == "real":
+                    self.assertIn("release_gate", body)
+                else:
+                    self.assertNotIn("release_gate", body)
+
+
 class FrontEnd(Repo):
     def check(self, mode: str, **env: str):
         with mock.patch.object(teleop_cli, "ROOT", self.co), mock.patch.dict(os.environ, {"TELEOP_UNRELEASED": "", **env}), \
