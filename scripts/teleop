@@ -252,7 +252,7 @@ lab_stale() {   # files in the lab copy's scripts/tests/docs/config that this ch
            <(cd "$P" && sync_files | sort); }
 lab_readme() {   # what the lab copy is, for whoever looks at it on the lab host
   cat <<TXT
-This folder is an INSTALLED COPY of the GitHub repository Shezitt/quest-xarm-teleop, not a git checkout.
+This folder is an INSTALLED COPY of the GitHub repository violetrand3/quest-teleop, not a git checkout.
 Version: $1 (also in SYNCED_FROM.txt).
 
 Do not edit the programs here: the next "scripts/teleop sync" replaces them, and nobody else gets the change.

@@ -1,4 +1,4 @@
-# quest-xarm-teleop
+# quest-teleop
 
 Remote teleoperation of the lab's robot arms from a Meta Quest 3S, with demo recording:
 
