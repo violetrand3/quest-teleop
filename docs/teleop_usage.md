@@ -212,6 +212,11 @@ larger; pressing a thumbstick brings it back in front of you. The laptop's 3D vi
   rectangle on the other side and let go over it. It counts only if both grippers held it at the same moment. Two
   bars, one each way; pass: both within 6 minutes. (Handing over with both grippers pointing down brings the two
   wrists too close for the clearance rules, and a gripper turned sideways cannot reach down to the desk.)
+- `regrip` (training level 1): balls as in `reach`, but 27-31 cm apart, so each takes more than one comfortable hand
+  movement (40-46 cm of hand at the usual hand scale). On the way, let go of the side grip (the arm stays where it
+  is), bring your hand back and grip again. The strip explains it the first time your hand goes far, then says
+  "re-grip". Three balls per arm; pass: all six within 3 minutes, with at most two grips that stretched the hand
+  past 25 cm.
 - `reach`: a ball appears, blue for the left arm, orange for the right; bring that arm's gripper tip into it and hold
   it there half a second, then the next one appears. Four balls per arm, around where each arm starts. A warm-up.
 

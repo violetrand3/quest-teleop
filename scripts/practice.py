@@ -11,6 +11,9 @@ Simulation only: yam_live.py --arms sim --exercise NAME runs one; scripts/teleop
     angle   targets with a direction (training level 1, issue #15): a stick shows which way the gripper must point
             and a bar where its fingers must open; the tip at the stick's end, pointing and turned within ANGLE_TOL
             and WRIST_TOL, held HOLD s. The score adds how far off the pointing and the wrist were.
+    regrip  reach's balls, but 27-31 cm apart: more than one comfortable hand movement (training level 1, issue
+            #17). Let go of the side grip, bring the hand back and grip again on the way; a grip whose hand goes past
+            STROKE counts against the pass, and the strip explains re-gripping the first time it is needed.
     handover a bar picked up by one arm, taken by the other (both grippers closed on it at once), and laid on the
             other arm's side (training level 1, issue #16). Let go there without a handover, it does not count.
 
@@ -27,7 +30,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Mapping, Sequence
 
-EXERCISES = ("reach", "pick", "angle", "handover")
+EXERCISES = ("reach", "pick", "angle", "handover", "regrip")
 TOL = 0.03  # m: the tool point this close to the target counts as touching it
 HOLD = 0.5  # s held there
 LIMIT = 180.0  # s for the whole exercise, to pass
@@ -305,7 +308,7 @@ class PickPlace:
 
     def update(self, now_s: float, tool: Mapping[str, Sequence[float]], held: Mapping[str, bool] | None = None,
                active: bool = True, tool_q: Mapping[str, Sequence[float]] | None = None,
-               grip: Mapping[str, float] | None = None) -> None:
+               grip: Mapping[str, float] | None = None, **_) -> None:
         """one look at the arms: each arm's tool position and turn (x, y, z, w), its gripper command (1 open, 0
         closed), whether a safety rule holds it, and whether a hand holds its arm (the clock starts then)"""
         if self.done_s is not None:
@@ -559,7 +562,7 @@ class Handover(PickPlace):
 
     def update(self, now_s: float, tool: Mapping[str, Sequence[float]], held: Mapping[str, bool] | None = None,
                active: bool = True, tool_q: Mapping[str, Sequence[float]] | None = None,
-               grip: Mapping[str, float] | None = None) -> None:
+               grip: Mapping[str, float] | None = None, **_) -> None:
         if self.done_s is not None:
             return
         if self.t0 is None:
@@ -694,6 +697,118 @@ class Handover(PickPlace):
                 f"its gripper turned sideways, take the other end (both grippers closed on it), then open the first "
                 f"gripper, carry the bar to the green rectangle on the other side and let go. {len(self.rounds)} bars; "
                 f"pass: both within {HANDOVER_LIMIT:.0f} s.")
+
+
+# ---- regrip: targets too far for one hand movement (training level 1, issue #17) --------------------------------------
+STROKE = 0.25  # m of hand movement in one grip that is still comfortable (the arm's tool moves scale times that)
+STROKE_WARN = 0.8  # of STROKE: from here the strip says to re-grip
+REGRIP_LIMIT = 180.0  # s for the whole exercise, to pass
+REGRIP_MAX_OVER = 2  # grips that went past STROKE, at most, to pass
+# Each target, from the arm's start: (forward, toward the middle, up) m; one after the other 0.27-0.31 m apart, so
+# 0.40-0.46 m of hand movement at the usual hand scale 0.667: two grips or more each. 2026-12-23, the NERO
+# simulation (tests/test_nero_regrip.py): each met within 4 mm, both arms, gripper kept pointing down.
+REGRIP_OFFSETS = ((0.0, 0.22, -0.16), (-0.06, -0.08, -0.16), (0.08, 0.15, -0.02))
+
+
+@dataclass
+class Regrip(Reach):
+    """reach's balls, far apart: let go of the side grip, bring the hand back and grip again on the way"""
+
+    scale: float = 0.667
+    grips: int = 0
+    overreaches: int = 0  # grips whose hand went past STROKE
+    stroke: dict = field(default_factory=dict)  # per arm: the hand's movement in this grip (m)
+    _from: dict = field(default_factory=dict)  # per arm: the tool where this grip began
+    _on: dict = field(default_factory=dict)
+    _over: dict = field(default_factory=dict)
+    taught: bool = False  # the long explanation was shown (it stays for the rest of that grip)
+    _teaching: tuple | None = None  # (arm, grip number) during which it shows
+
+    def __post_init__(self):
+        if not self.targets:
+            for arm in ("left", "right"):
+                if arm not in self.start:
+                    continue
+                x, y, z = self.start[arm]
+                inward = 1.0 if y < self.middle_y else -1.0
+                for dx, dy, dz in REGRIP_OFFSETS:
+                    self.targets.append(Target(arm, (x + dx, y + inward * dy, z + dz)))
+
+    def update(self, now_s: float, tool: Mapping[str, Sequence[float]], held: Mapping[str, bool] | None = None,
+               active: bool = True, clutch: Mapping[str, bool] | None = None, **_) -> None:
+        """as reach; `clutch`: per arm, whether its side grip is held now (the stroke is measured from its start)"""
+        if self.done_s is None and (self.t0 is not None or active):
+            for arm, on in (clutch or {}).items():
+                if arm not in tool:
+                    continue
+                if on and not self._on.get(arm):
+                    self.grips += 1
+                    self._from[arm], self._over[arm] = tuple(tool[arm]), False
+                self._on[arm] = bool(on)
+                self.stroke[arm] = math.dist(tool[arm], self._from[arm]) / self.scale if on else 0.0
+                if on and self.stroke[arm] > STROKE and not self._over[arm]:
+                    self._over[arm] = True
+                    self.overreaches += 1
+        super().update(now_s, tool, held, active)
+
+    def regrip_words(self) -> str:
+        """the re-grip advice, when the current arm's hand has gone far in this grip"""
+        t = self.current
+        if t is None or self.stroke.get(t.arm, 0.0) < STROKE_WARN * STROKE:
+            return ""
+        here = (t.arm, self.grips)
+        if not self.taught or self._teaching == here:
+            self.taught, self._teaching = True, here
+            return ("RE-GRIP: your hand has gone far - let go of the side grip (the arm stays where it is), bring your "
+                    "hand back to a comfortable place, then hold the grip again and go on")
+        return "re-grip: let go, bring your hand back, grip again"
+
+    def status(self, now_s: float, tool: Mapping[str, Sequence[float]]) -> str:
+        n = len(self.targets)
+        if self.t0 is None:
+            return f"regrip: hold a side grip to start; the first ball is for the {self.current.arm} arm"
+        if self.done_s is not None:
+            return f"regrip DONE in {self.done_s:.0f} s ({'PASS' if self.passed else 'not passed'}): Ctrl-C ends"
+        t = self.current
+        d = self.distance(tool)
+        tip = self.regrip_words()
+        if d is not None and d <= TOL:
+            where = " - HOLD IT THERE"
+        elif d is not None:
+            go = self.directions(tool)
+            where = f", {d * 100:.0f} cm away" + (f": move it {go}" if go else "")
+        else:
+            where = ""
+        k = n - sum(x.reached_s is None for x in self.targets) + 1
+        return (f"regrip target {k}/{n} with the {t.arm} arm{where}" + (f" | {tip}" if tip else "")
+                + f" | {now_s - self.t0:.0f} s")
+
+    @property
+    def passed(self) -> bool:
+        return self.done_s is not None and self.done_s <= REGRIP_LIMIT and self.overreaches <= REGRIP_MAX_OVER
+
+    def result(self) -> dict:
+        r = super().result()
+        r.update({"exercise": "regrip", "passed": self.passed, "grips": self.grips, "stretched_too_far": self.overreaches,
+                  "stroke_m": STROKE, "hand_scale": self.scale, "time_limit_s": REGRIP_LIMIT,
+                  "max_stretched_too_far": REGRIP_MAX_OVER})
+        return r
+
+    def intro(self) -> str:
+        return (f"PRACTICE regrip: touch each ball with that arm's gripper tip and hold it {HOLD:g} s; they are far "
+                f"apart, more than one comfortable hand movement. On the way, let go of the side grip (the arm stays), "
+                f"bring your hand back and grip again. Pass: all {len(self.targets)} within {REGRIP_LIMIT:.0f} s, "
+                f"stretching too far at most {REGRIP_MAX_OVER} times.")
+
+    def summary(self) -> str:
+        r = self.result()
+        if r["total_s"] is None:
+            return f"PRACTICE regrip: {r['reached']} of {r['targets']} targets reached (not finished)."
+        why = "" if r["passed"] else (f" (over {REGRIP_LIMIT:.0f} s)" if r["total_s"] > REGRIP_LIMIT
+                                      else f" (stretched too far more than {REGRIP_MAX_OVER} times)")
+        return (f"PRACTICE regrip: all {r['targets']} targets in {r['total_s']:.0f} s with {r['grips']} grips, stretched "
+                f"too far {r['stretched_too_far']} time(s), held by a safety rule {r['held_by_safety_rules']} time(s): "
+                f"{'PASS' if r['passed'] else 'not passed' + why}.")
 
 
 # ---- angle: arrive at the target turned and tilted the right way (training level 1, issue #15) --------------------------
@@ -934,9 +1049,9 @@ PHYSICS_SIZE = {"pick": (BLOCK, BLOCK, BLOCK), "handover": (BAR_W, BAR_L, BAR_W)
 
 
 def make(name: str, start: Mapping[str, Sequence[float]], middle_y: float = 0.0, operator_yaw: float = 0.0,
-         physics=None):
+         physics=None, scale: float = 0.667):
     """physics: for pick and handover, a nero_physics.BlockWorld of PHYSICS_SIZE[name] (or None: the block drops
-    straight down when let go)"""
+    straight down when let go). scale: the session's hand scale (tool movement per hand movement; regrip)"""
     if name == "reach":
         return Reach(start, middle_y, operator_yaw)
     if name == "pick":
@@ -945,6 +1060,8 @@ def make(name: str, start: Mapping[str, Sequence[float]], middle_y: float = 0.0,
         return Angle(start, middle_y, operator_yaw)
     if name == "handover":
         return Handover(start, middle_y, operator_yaw, physics=physics)
+    if name == "regrip":
+        return Regrip(start, middle_y, operator_yaw, scale=scale)
     raise ValueError(f"no exercise '{name}' (there are: {', '.join(EXERCISES)})")
 
 

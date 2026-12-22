@@ -4,8 +4,8 @@ The station keeps each practice result in logs/practice_<session>.json with who 
 start), and each recorded demo under by_operator/<name>/ with the reviewers' verdicts. From them:
 
   Level 0 (simulation basics): `reach` passed once, and `pick` passed twice in a row with at most 2 blocks lost each.
-  Level 1 (simulation skills): each of its exercises passed 3 times in the last 5. `angle` (#15) and `handover` (#16)
-                               exist; re-grip (#17) does not yet, so nobody reaches it here yet.
+  Level 1 (simulation skills): angle, handover and regrip (#15-#17) each passed 3 times in the last 5. The smoothness
+                               mark the levels also ask for comes with #18.
   Levels 2-3: a trainer signs them off; not kept here yet.
 
 Pure functions: station_server.py --results reads the files and prints summary().
@@ -84,6 +84,9 @@ def line(r: dict) -> str:
         detail = f"{t}{r.get('placed', 0)}/{r.get('rounds', '?')} bars handed over and placed"
         if r.get("let_go_without_handover"):
             detail += f", {r['let_go_without_handover']} laid down without a handover"
+    elif ex == "regrip":
+        detail = (f"{t}{r.get('reached', 0)}/{r.get('targets', '?')} targets, {r.get('grips', 0)} grips, "
+                  f"stretched too far {r.get('stretched_too_far', 0)}x")
     elif ex == "angle":
         off = "" if r.get("pointing_off_deg") is None else (f", {r['pointing_off_deg']:.0f} deg off pointing, "
                                                             f"{r.get('wrist_off_deg') or 0:.0f} at the wrist")
@@ -104,7 +107,7 @@ def summary(name: str, results: list[dict], sessions: list[dict], shown: int = 1
     out.append("")
     out.append(f"Level 0 ({LEVELS[0]}): " + ("PASSED" if ok0 else "not yet: " + "; ".join(missing)))
     ok1, lines1 = level1(results, exercises)
-    out.append(f"Level 1 ({LEVELS[1]}): " + ("PASSED" if ok1 and ok0 else "not yet: " + "; ".join(lines1)))
+    out.append(f"Level 1 ({LEVELS[1]}): " + ("PASSED (the smoothness mark comes with #18)" if ok1 and ok0 else "not yet: " + "; ".join(lines1)))
     out.append(f"Levels 2-3 ({LEVELS[2]}, {LEVELS[3]}): signed off by a trainer (not kept here yet)")
     demos = sum(s.get("demos", 0) for s in sessions)
     acc, rej = sum(s.get("accepted", 0) for s in sessions), sum(s.get("rejected", 0) for s in sessions)

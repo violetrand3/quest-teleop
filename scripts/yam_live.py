@@ -283,7 +283,7 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception as e:
                     print(f"PRACTICE: the block without physics ({e})", flush=True)
             ex = practice.make(a.exercise, start_tool, sum(p[1] for p in start_tool.values()) / len(start_tool), a.operator_yaw,
-                               physics=world)
+                               physics=world, scale=a.scale)
             print(ex.intro(), flush=True)
     scene = None
     if a.scene_port and view is not None and not real:
@@ -467,6 +467,7 @@ def main(argv: list[str] | None = None) -> int:
                     r = last["reports"]
                     ex.update(time.monotonic_ns() / 1e9, view.tool, {h: x.arm == "held" for h, x in r.items()} if r else None,
                               active=bool(r) and any(x.clutch == "ACTIVE" for x in r.values()), tool_q=view.tool_q,
+                              clutch={h: x.clutch == "ACTIVE" for h, x in r.items()} if r else None,
                               grip={n: (q[control.N] if len(q) > control.N else None) for n, q in control.q.items()})
                     objs = ex.objects(view.tool)
                     view.show_objects(objs)
