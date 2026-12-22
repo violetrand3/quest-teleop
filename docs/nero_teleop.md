@@ -41,21 +41,20 @@ Once, in a terminal on the lab PC (as tirth):
 ```
 sudo apt-get install -y adb   # the headset over USB (the lab PC had none, 2026-12-07)
 grep -l 2833 /lib/udev/rules.d/* /usr/lib/udev/rules.d/* /etc/udev/rules.d/* || echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="2833", MODE="0660", GROUP="plugdev", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/51-quest.rules   # a USB rule for the Quest (then replug it)
-git clone https://github.com/violetrand3/quest-teleop.git ~/quest-xarm-teleop   # the folder keeps its old name on this PC
+git clone -b nero-stable https://github.com/violetrand3/quest-teleop.git ~/quest-xarm-teleop   # the folder keeps its old name on this PC
 cd ~/quest-xarm-teleop
 # config/teleop_session.conf: NERO_LAB_HOST=localhost (the rest as wanted: NERO_SPEED, ...)
 scripts/teleop nero-sync     # installs the checkout into ~/nero-teleop, where the lab programs run from
 ```
 
 The checkout (~/quest-xarm-teleop) is not the installed copy (~/nero-teleop); nero-sync installs it there, as it does
-from an operator's PC. Whoever installs a newer version (from a laptop too) makes the others' start check ask for
-`git pull` first. When this checkout is the newer one (committed and pushed), a session started here installs it by
-itself before starting, unless another session is running; nero-sync is then only needed to install without a session.
+from an operator's PC. The checkout stays on the `nero-stable` branch: each session brings it to the newest promoted
+version and installs that by itself (Versions, below); nothing has to be pulled or installed by hand.
 
 Each session, in a terminal on the lab PC:
 
 ```
-cd ~/quest-xarm-teleop && git pull && scripts/teleop nero-sync   # the newest version (or "Nothing to install")
+cd ~/quest-xarm-teleop
 ~/shamir-teleop/tele.sh status                                  # the arm helper runs; RoboCore's stack does not
 scripts/teleop nero-record                                      # or nero-try; Ctrl-C ends it and parks both arms
 ```
@@ -76,6 +75,23 @@ scripts/teleop nero-record                                      # or nero-try; C
 How: `NERO_LAB_HOST=localhost` (or `user@localhost`, or the PC's own name) switches on the local mode the YAM lab
 already had (scripts/ops/local_mode.sh): what would go to the lab PC over SSH runs directly, as the account
 NERO_LAB_HOST names (`user@...`), else `NERO_LAB_ACCOUNT`, else whoever runs scripts/teleop.
+
+## Versions: what the real arms run
+
+Pull requests are merged into `nero`, the development branch. The real arms run only **`nero-stable`**, the versions
+promoted for them (RELEASE_BRANCH in config/stations/nero-lab.conf; issue #47):
+
+- **Promoting a version:** try it in the simulation (`scripts/teleop sim nero-lab`, `practice`), then open a pull
+  request from `nero` into `nero-stable`, and merge it once it is approved. Only then does it reach the real arms.
+- **At each session start**, a checkout on `nero-stable` (the lab PC's, or an operator's) is brought to the newest one
+  from GitHub, says which pull requests are new, and runs again from the new version; the lab PC's installed copy is
+  then replaced with it (also over a version installed for a simulation), unless another session is running.
+- **A session on the real arms** (`try`, `record`) starts only from the newest `nero-stable` with nothing changed.
+  From another branch it stops and says `git switch nero-stable && git pull`. To try an unpromoted version on the real
+  arms on purpose: `TELEOP_UNRELEASED=1 scripts/teleop ...`; it says so at the start; tell the person at the rig.
+- The simulation runs any version: a developer installs their branch's (`scripts/teleop sim nero-lab` from it); the
+  next session on the real arms puts `nero-stable` back.
+- Without GitHub (no internet), the last `nero-stable` fetched is used.
 
 ## The real arms (step 3)
 

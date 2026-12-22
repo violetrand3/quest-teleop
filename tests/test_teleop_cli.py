@@ -218,6 +218,7 @@ class Commands(unittest.TestCase):
         st = stations.Status(True, installed="abc 2026", sessions=[12])
         with mock.patch.object(stations, "load", return_value=[NERO]), mock.patch.object(stations, "check", return_value=st), \
              mock.patch.object(teleop_cli, "check_headset", return_value=[]), mock.patch.object(teleop_cli, "check_robot", return_value=[]), \
+             mock.patch.object(teleop_cli, "release_check", return_value=(True, "")), \
              mock.patch.object(teleop_cli, "legacy") as leg, mock.patch("builtins.print"):
             self.assertEqual(teleop_cli.main(["record", "nero-lab"]), 1)
         leg.assert_not_called()
@@ -227,9 +228,30 @@ class Commands(unittest.TestCase):
         with mock.patch.object(stations, "load", return_value=[NERO]), mock.patch.object(stations, "check", return_value=st), \
              mock.patch.object(teleop_cli, "check_headset", return_value=[]), mock.patch.object(teleop_cli, "check_robot", return_value=[]), \
              mock.patch.object(teleop_cli, "this_checkout", return_value=("a8b88dc", False)), \
+             mock.patch.object(teleop_cli, "release_check", return_value=(False, "")), \
              mock.patch.object(teleop_cli, "legacy", return_value=0) as leg, mock.patch("builtins.print"):
             self.assertEqual(teleop_cli.main(["record", "nero-lab"]), 0)
         self.assertEqual([c.args[1:3] for c in leg.call_args_list], [("install", []), ("record", [])])
+
+    def test_the_newest_release_replaces_whatever_the_station_has(self):
+        # issue #47: on the newest nero-stable, the install overwrites a version tried in the simulation or an older one
+        st = stations.Status(True, installed="0000000 2026-12-01")
+        with mock.patch.object(stations, "load", return_value=[NERO]), mock.patch.object(stations, "check", return_value=st), \
+             mock.patch.object(teleop_cli, "check_headset", return_value=[]), mock.patch.object(teleop_cli, "check_robot", return_value=[]), \
+             mock.patch.object(teleop_cli, "this_checkout", return_value=("a8b88dc", False)), \
+             mock.patch.object(teleop_cli, "release_check", return_value=(True, "")) as rel, \
+             mock.patch.object(teleop_cli, "legacy", return_value=0) as leg, mock.patch("builtins.print"):
+            self.assertEqual(teleop_cli.main(["record", "nero-lab"]), 0)
+        self.assertEqual(rel.call_args.args[:2], ("nero-stable", "record"))
+        self.assertEqual([c.args[1:3] for c in leg.call_args_list], [("install", ["--overwrite"]), ("record", [])])
+
+    def test_the_real_arms_do_not_start_on_a_version_not_promoted(self):
+        with mock.patch.object(stations, "load", return_value=[NERO]), \
+             mock.patch.object(teleop_cli, "release_check", return_value=(False, "the real arms run only the newest nero-stable")), \
+             mock.patch.object(teleop_cli, "check_station") as chk, mock.patch.object(teleop_cli, "legacy") as leg, mock.patch("sys.stderr"):
+            self.assertEqual(teleop_cli.main(["record", "nero-lab"]), 1)
+        chk.assert_not_called()
+        leg.assert_not_called()
 
     def test_recorded_by_runs_on_the_station(self):
         with mock.patch.object(stations, "load", return_value=[NERO]), mock.patch.object(teleop_cli, "on_station", return_value=0) as on:

@@ -11,7 +11,7 @@ name: tests
 on:
   pull_request:
   push:
-    branches: [nero, main]
+    branches: [nero, nero-stable, main]
   workflow_dispatch:
 
 permissions:
