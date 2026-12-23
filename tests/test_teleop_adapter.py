@@ -861,7 +861,15 @@ class DryRunProcessTests(unittest.TestCase):
             port = s0.getsockname()[1]
         with tempfile.TemporaryDirectory() as tmp:
             summ, log = Path(tmp) / "s.json", Path(tmp) / "a.jsonl"
-            proc = subprocess.Popen([sys.executable, str(ROOT / "scripts" / "teleop_dryrun.py"), "--config", str(CONFIG),
+            # The program runs in real time here: a busy test machine that pauses it for 100+ ms made it latch a fault
+            # (scheduler_overrun / input_stale) and this test fail at random. Its timing limits get room in this test's
+            # own copy of the settings; the checks themselves are tested with a controlled clock elsewhere.
+            cfg = json.loads(CONFIG.read_text())
+            cfg["scheduler"].update(max_tick_dt_ms=2000, stall_ms=3000)
+            cfg["engagement"].update(input_fresh_ms=2000, feedback_fresh_ms=2000)
+            conf = Path(tmp) / "config.json"
+            conf.write_text(json.dumps(cfg))
+            proc = subprocess.Popen([sys.executable, str(ROOT / "scripts" / "teleop_dryrun.py"), "--config", str(conf),
                                      "--port", str(port), "--summary", str(summ), "--log", str(log)],
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)  # fmt: skip
             try:
@@ -907,7 +915,7 @@ class DryRunProcessTests(unittest.TestCase):
                 out, _ = proc.communicate(timeout=10)
             o = json.loads(summ.read_text())
             self.assertEqual(proc.returncode, 0, out[-500:])
-            self.assertEqual((o["engagements"], o["final_state"], o["robot_connection_attempted"]), (1, "WAIT_RELEASE", False))
+            self.assertEqual((o["engagements"], o["final_state"], o["robot_connection_attempted"]), (1, "WAIT_RELEASE", False), json.dumps(o)[-1500:])
             self.assertEqual([x["reason"] for x in o["stops"]], ["grip_released"])
             self.assertEqual([x["accepted"] for x in o["acks"]], [False])
             self.assertGreater(o["synthetic_target_requests"], 20)

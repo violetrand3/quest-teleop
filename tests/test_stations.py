@@ -31,7 +31,7 @@ class Files(unittest.TestCase):
 
     def test_the_address_comes_from_the_operators_settings(self):
         self.station("nero-lab", 'TITLE="NERO lab"\nROBOT=nero\nHOST=${NERO_LAB_HOST:-}\nDIR=nero-teleop\n')
-        (st,) = stations.load(self.settings, self.d / "st", self.d / "none.conf")
+        (st,) = stations.load(self.settings, self.d / "st", self.d / "none.conf", self.d / "none.conf")
         self.assertEqual((st.name, st.title, st.robot, st.host, st.dir, st.problem), ("nero-lab", "NERO lab", "nero", "me@10.0.0.5", "nero-teleop", ""))
 
     def test_the_operators_own_address_file_comes_first(self):
@@ -39,14 +39,47 @@ class Files(unittest.TestCase):
         self.station("yam-lab", "ROBOT=yam\nHOST=${LAB_HOST:-}\nDIR=q\n")
         mine = self.d / "my_stations.conf"
         mine.write_text("# my addresses\nnero-lab = me@100.1.2.3   # over Tailscale\nyam-lab=localhost\n")
-        nero, yam = stations.load(self.settings, self.d / "st", mine)
+        nero, yam = stations.load(self.settings, self.d / "st", mine, self.d / "none.conf")
         self.assertEqual((nero.host, yam.host, yam.problem), ("me@100.1.2.3", "localhost", ""))
+
+    def own(self, text):
+        p = self.d / "my_settings.conf"
+        p.write_text(text)
+        return p
+
+    def test_the_address_in_a_persons_own_settings(self):
+        # 2026-12-24: the NERO PC's checkout had NERO_LAB_HOST=localhost only in its config/my_settings.conf
+        self.settings.write_text("NERO_LAB_HOST=\n")
+        self.station("nero-lab", "ROBOT=nero\nHOST=${NERO_LAB_HOST:-}\nDIR=nero-teleop\n")
+        own = self.own("NERO_LAB_HOST=localhost       # this PC itself\nTITLE=mine\nHOST=elsewhere\n")
+        for bash in (True, False):
+            with self.subTest(bash=bash), mock.patch.object(stations.shutil, "which", return_value="/bin/bash" if bash else None):
+                (st,) = stations.load(self.settings, self.d / "st", self.d / "none.conf", own)
+                self.assertEqual((st.host, st.title, st.problem), ("localhost", "", ""))  # its own TITLE/HOST not the station's
+
+    def test_own_settings_over_the_shared_and_under_the_address_file(self):
+        self.station("nero-lab", "ROBOT=nero\nHOST=${NERO_LAB_HOST:-}\nDIR=nero-teleop\n")
+        own = self.own("NERO_LAB_HOST=me@10.9.9.9\n")
+        (st,) = stations.load(self.settings, self.d / "st", self.d / "none.conf", own)
+        self.assertEqual(st.host, "me@10.9.9.9")
+        mine = self.d / "my_stations.conf"
+        mine.write_text("nero-lab=me@100.1.2.3\n")
+        (st,) = stations.load(self.settings, self.d / "st", mine, own)
+        self.assertEqual(st.host, "me@100.1.2.3")
+
+    def test_no_own_settings_for_a_session_of_the_station_server(self):
+        self.settings.write_text("NERO_LAB_HOST=\n")
+        self.station("nero-lab", "ROBOT=nero\nHOST=${NERO_LAB_HOST:-}\nDIR=nero-teleop\n")
+        own = self.own("NERO_LAB_HOST=localhost\n")
+        with mock.patch.dict(os.environ, {"TELEOP_NO_MY_SETTINGS": "1"}):
+            (st,) = stations.load(self.settings, self.d / "st", self.d / "none.conf", own)
+        self.assertIn("no address", st.problem)
 
     def test_a_station_that_cannot_be_used_says_why(self):
         self.station("a", "ROBOT=yam\nHOST=${LAB_HOST:-}\nDIR=x\n")
         self.station("b", "ROBOT=ur5\nHOST=h\nDIR=x\n")
         self.station("c", "ROBOT=yam\nHOST=h\n")
-        a, b, c = stations.load(self.settings, self.d / "st", self.d / "none.conf")
+        a, b, c = stations.load(self.settings, self.d / "st", self.d / "none.conf", self.d / "none.conf")
         self.assertIn("no address: add a line a=user@address to config/my_stations.conf", a.problem)
         self.assertIn("ROBOT=ur5 is not one of", b.problem)
         self.assertIn("no DIR", c.problem)
