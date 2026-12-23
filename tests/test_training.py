@@ -167,3 +167,76 @@ class Commands(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SignOff(unittest.TestCase):
+    """Levels 2 and 3 from a trainer's sign-off (issue #105)"""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        import station_server
+
+        self.ss = station_server
+        self.key = station_server.Reviewers(self.d).add("shamir")
+
+    def sign(self, name: str, *extra: str, key: str | None = None) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, str(ROOT / "scripts" / "station_server.py"), "--dir", str(self.d),
+                               "--sign-off", name, *extra], input=(key or self.key) + "\n", capture_output=True, text=True)
+
+    def test_level2_is_the_last_sign_off_when_it_passed(self):
+        p = {"what": "passed", "by": "shamir", "at": "2026-12-23 10:00 +0530"}
+        b = {"what": "back", "by": "shamir", "at": "2026-12-24 10:00 +0530"}
+        self.assertIsNone(training.level2([]))
+        self.assertEqual(training.level2([p]), p)
+        self.assertIsNone(training.level2([p, b]))
+        self.assertEqual(training.level2([p, b, p]), p)
+
+    def test_level3_from_the_demos_reviewed_since(self):
+        p = {"what": "passed", "at": "2026-12-23 10:00 +0530"}
+
+        def s(started, acc, rej):
+            return {"started": started, "accepted": acc, "rejected": rej}
+
+        before = s("2026-12-22T09:00", 0, 10)  # before the sign-off: not counted
+        self.assertIn("too few to judge", training.level3(p, [before, s("2026-12-23T11:00", 2, 1)]))
+        self.assertIn("keeps it at 80%", training.level3(p, [before, s("2026-12-23T11:00", 9, 1)]))
+        self.assertIn("a trainer should look", training.level3(p, [s("2026-12-23T11:00", 7, 3)]))
+        self.assertIn("BACK TO SUPERVISED PRACTICE", training.level3(p, [s("2026-12-23T11:00", 5, 5)]))
+        # the last 20 reviewed: the newest sessions first
+        old_bad, new_good = s("2026-12-23T11:00", 0, 20), s("2026-12-24T11:00", 20, 0)
+        self.assertIn("100% of 20", training.level3(p, [old_bad, new_good]))
+
+    def test_a_reviewer_signs_off_and_the_results_show_it(self):
+        r = self.sign("Anna", "--note", "tube to the printer")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("anna: Level 2 passed, signed off by shamir", r.stdout)
+        out = subprocess.run([sys.executable, str(ROOT / "scripts" / "station_server.py"), "--dir", str(self.d), "--results", "anna"],
+                             capture_output=True, text=True).stdout
+        self.assertIn("Level 2 (real robot, supervised): PASSED, signed off by shamir", out)
+        self.assertIn("(tube to the printer)", out)
+        self.assertIn("Level 3 (recording): records on their own; 0 reviewed demo(s) since the sign-off, too few", out)
+        self.assertIn("Level reached: 2: records the approved tasks on their own", out)
+        self.assertIn("(before Levels 0-1 were passed here)", out)
+        r = self.sign("anna", "--back", "--note", "an arm hit the rack")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = subprocess.run([sys.executable, str(ROOT / "scripts" / "station_server.py"), "--dir", str(self.d), "--results", "anna"],
+                             capture_output=True, text=True).stdout
+        self.assertIn("Level 2 (real robot, supervised): not now: back to supervised practice, by shamir", out)
+        self.assertIn("(an arm hit the rack)", out)
+        self.assertNotIn("Level reached: 2", out)
+        whats = [(e["what"], e["name"], e["by"]) for e in self.ss.Reviewers(self.d).entries()]
+        self.assertIn(("Level 2 passed: records approved tasks on their own", "anna", "shamir"), whats)
+        self.assertIn(("back to supervised practice (Level 2)", "anna", "shamir"), whats)
+
+    def test_only_a_reviewer_signs_off(self):
+        r = self.sign("anna", key="not-a-reviewers-key")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("only a reviewer signs off", r.stderr)
+        self.assertEqual(self.ss.SignOffs(self.d).entries(), [])
+        self.assertTrue(any(e["what"].startswith("refused: a Level 2 sign-off") for e in self.ss.Reviewers(self.d).entries()))
+        self.assertEqual(self.sign("../x").returncode, 2)
+
+    def test_the_level_without_any_sign_off(self):
+        out = "\n".join(training.summary("anna", [], []))
+        self.assertIn("Level 2 (real robot, supervised): not yet: a trainer signs it off", out)
+        self.assertNotIn("Level 3", out)
