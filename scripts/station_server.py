@@ -934,6 +934,31 @@ def tailscale_ip() -> str | None:
     return ip if ip and re.fullmatch(r"100\.\d+\.\d+\.\d+", ip) else None
 
 
+class SignOffs:
+    """signoffs.json in the installed copy (issue #105): a trainer's sign-offs of the real-robot Level, kept on the
+    station PC only, like the reviewer list. {"entries": [{"trainee", "level": 2, "what": passed | back, "by", "at",
+    "note"}]}: "passed" = Level 2 passed (the trainee records approved tasks on their own: Level 3); "back" = back to
+    supervised practice (a safety incident, too few demos accepted). Only a reviewer signs off; each is logged."""
+
+    def __init__(self, d: Path):
+        self.file = d / "signoffs.json"
+
+    def entries(self) -> list[dict]:
+        e = _read_json(self.file).get("entries", [])
+        return [x for x in e if isinstance(x, dict)] if isinstance(e, list) else []
+
+    def of(self, trainee: str) -> list[dict]:
+        return [e for e in self.entries() if e.get("trainee") == trainee]
+
+    def add(self, trainee: str, what: str, by: str, note: str = "") -> dict:
+        e = {"trainee": trainee, "level": 2, "what": what, "by": by, "at": time.strftime("%Y-%m-%d %H:%M %z"),
+             "note": note[:300]}
+        tmp = self.file.with_name(".signoffs.json.part")
+        tmp.write_text(json.dumps({"entries": self.entries() + [e]}, indent=1))
+        tmp.replace(self.file)
+        return e
+
+
 def _started_by(stn: Station, n: str) -> str:
     """who started session n through this server (from the log), or "" """
     for e in reversed(stn.operator_keys.entries()):
@@ -1028,6 +1053,9 @@ def main(argv: list[str] | None = None) -> int:
     who.add_argument("--list-operators", action="store_true", help="who has an operator key here")
     who.add_argument("--recorded-by", nargs=2, metavar=("SESSION", "NAME"), help="file SESSION under NAME (who recorded it)")
     who.add_argument("--results", metavar="NAME", help="NAME's practice results, demos and training Level (training.py)")
+    who.add_argument("--sign-off", metavar="NAME", help="a trainer signs off NAME's Level 2 (real robot, supervised): a reviewer's key is asked")
+    ap.add_argument("--back", action="store_true", help="with --sign-off: NAME goes back to supervised practice (Level 2)")
+    ap.add_argument("--note", default="", help="with --sign-off: what for (the tasks approved, the reason for --back)")
     a = ap.parse_args(argv)
     d = a.dir.expanduser().resolve()
     if not d.is_dir():
@@ -1051,11 +1079,32 @@ def main(argv: list[str] | None = None) -> int:
         import training
 
         print("\n".join(training.summary(name, training.practice_results(d / "logs", name), Station(a.station or "", d).sessions(name),
-                                         exercises=practice.EXERCISES)))
+                                         exercises=practice.EXERCISES, signoffs=SignOffs(d).of(name))))
         return 0
     rv = Reviewers(d)
     rv.check()
     by = ""
+    if a.sign_off is not None:  # issue #105
+        name = a.sign_off.lower()
+        if not OPERATOR.match(name):
+            print("error: a trainee's name is as scripts/teleop files it: lower case letters and digits first, then _ -", file=sys.stderr)
+            return 2
+        if not rv.all():
+            print("Not changed: add a reviewer first (scripts/teleop reviewers <station> add NAME): only a reviewer signs off.", file=sys.stderr)
+            return 3
+        key = (getpass.getpass("Your reviewer key (not shown): ") if sys.stdin.isatty() else sys.stdin.readline()).strip()
+        by = rv.who(key) or ""
+        what = "back" if a.back else "passed"
+        if not by:
+            rv.log(f"refused: a Level 2 sign-off ({what}) without a reviewer's key", name, "", where_from())
+            print("Not changed: only a reviewer signs off a trainee, with their own key.", file=sys.stderr)
+            return 3
+        e = SignOffs(d).add(name, what, by, a.note.strip())
+        rv.log("Level 2 passed: records approved tasks on their own" if what == "passed" else "back to supervised practice (Level 2)",
+               name, by, where_from())
+        print(f"{name}: " + ("Level 2 passed, signed off by " if what == "passed" else "back to supervised practice (Level 2), by ")
+              + f"{by} on {e['at']}" + (f" ({e['note']})" if e["note"] else "") + ".")
+        return 0
     if a.add_reviewer is not None or a.remove_reviewer is not None:
         if a.add_reviewer is not None and not REVIEWER.match(a.add_reviewer):
             print("error: a reviewer's name is one word: letters first, then letters, digits, . _ -", file=sys.stderr)

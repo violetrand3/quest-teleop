@@ -83,6 +83,11 @@ The trainer's checklist:
 
 **Passed when** the trainer has seen every item done cleanly, and the trainee recorded **5 demos of one task** that a
 reviewer accepts, with no safety incident (an arm hitting something, or the person at the rig having to step in).
+The trainer, a reviewer, records it with their reviewer key (issue #105), naming the tasks approved:
+
+```
+scripts/teleop signoff <station> <name> --note "the tasks approved, e.g. tube from the tray to the printer"
+```
 
 **Afterwards, alone:** Level 3.
 
@@ -92,7 +97,11 @@ The operator records demos of the tasks a trainer has approved for them, with a 
 needed. Each demo is reviewed on the station's demos page; only reviewers accept or reject.
 
 - **Stays at Level 3** while at least **80 %** of their last 20 reviewed demos are accepted.
-- **Back to Level 2** (a supervised session) after a safety incident, or when the accepted share falls below **60 %**.
+- **Back to Level 2** (a supervised session) after a safety incident, or when the accepted share falls below **60 %**:
+  a trainer records it with `scripts/teleop signoff <station> <name> --back --note "why"`, and signs Level 2 off again
+  after the supervised session.
+- `scripts/teleop results <station> <name>` shows the sign-off and the accepted share of the reviewed demos recorded
+  since it (the last 20; at least 5 to judge), against these two lines.
 - A new task: one supervised session on it first (Level 2's items 3–5 for that task).
 
 ## Using the levels to recruit
@@ -104,6 +113,4 @@ needed. Each demo is reviewed on the station's demos page; only reviewers accept
 
 ## Not here yet
 
-- **Levels 2-3 per trainee:** `scripts/teleop results <station> <name>` works out Levels 0 and 1 from the practice
-  results (issues #45, #15-#18); Levels 2 and 3 are signed off by a trainer and are not kept anywhere yet.
 - Booking (#22).
