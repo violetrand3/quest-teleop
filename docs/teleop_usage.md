@@ -27,6 +27,8 @@ scripts/teleop record        # demo recording session; runs until you press Ctrl
 | `scripts/teleop check <station>` | Read-only: checks the station (reachable, free, up to date), adb and the headset (battery too) and the robot (NERO: each arm through the lab's helper), and the cameras (NERO, YAM: each is connected and sends pictures for a few seconds; a camera that demos record and that sends none is left out of that session's recording, and `record` stops only when none of them works; while a session runs, only whether each is connected), and says how to fix what is wrong |
 | `scripts/teleop sim\|try\|record <station> [minutes]` | The same commands for every station: the checks first, then the station's own session (e.g. `record nero-lab` runs `nero-record`); its programs are installed first when they are not this checkout's version and nothing runs there. Minutes: xArm6 stations only (a NERO or YAM session runs until Ctrl-C) |
 | `scripts/teleop install <station>` | Installs this checkout's programs on the station's PC (as `sync` / `nero-sync`) |
+| `scripts/teleop book <station> <when> <minutes> [--note TEXT]` | Books a time slot on a station (15 min to 4 h, up to 14 days ahead, at most 3 upcoming each), with your operator key. `when`: `now`, `14:30` (today, or tomorrow if it has passed), `tomorrow 09:00`, `2026-12-28 08:15`, in your PC's own time. `--cancel <id>` cancels one of yours |
+| `scripts/teleop bookings <station>` | Its bookings, in your PC's time (also on its demos page, in the station's time, and in `scripts/teleop stations`) |
 | `scripts/teleop stations` | Every robot setup in `config/stations/`: online or not, busy or free, programs up to date or not (no headset needed) |
 | `scripts/teleop record [minutes]` | Session with demo recording |
 | `scripts/teleop try [minutes]` | The same without recording |
@@ -388,6 +390,13 @@ from other PCs, reach it through an ssh tunnel (issue #94), in a second terminal
 `ssh -N -L 18800:127.0.0.1:8800 <station PC>`, then
 `TELEOP_SERVER_URL=http://127.0.0.1:18800/ scripts/teleop practice nero-lab reach --remote` (also for `key` and
 `check`).
+
+### Bookings
+
+A booking holds a station for its operator (issue #22). During someone else's booking, a session through the station's
+server (practice or the real arms for an operator outside the lab) is refused; one started from a lab PC says who has
+it and asks "Start anyway?" (a lab PC may have no operator key to tell who you are). `check` also says when someone's
+booking starts within the hour. Bookings and cancellations are in the reviewer log.
 
 ### Who recorded what: a folder per person
 

@@ -59,6 +59,7 @@ from urllib.parse import parse_qs, quote, unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import stations  # noqa: E402
+from bookings import Bookings, covering  # noqa: E402
 
 PORT = 8800
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,120}$")  # a session or episode folder: no / and no leading dot
@@ -207,6 +208,7 @@ class Station:
         self.reviews_dir = self.dir / "reviews"  # reviews/<session>.json: kept apart from the recordings, never changed by them
         self.reviewers = Reviewers(self.dir)
         self.operator_keys = Operators(self.dir)
+        self.bookings = Bookings(self.dir)  # time slots on this station (issue #22)
         self.remote_file = self.dir / "logs" / "remote_session.json"  # the session run through this server (#85, #86)
         self.title, self.robot, self.lab_checkout = name, "", "quest-xarm-teleop"
         f = self.dir / "config" / "stations" / f"{name}.conf"
@@ -335,6 +337,8 @@ class Station:
             return 400, {"error": "sessions through the station's server are for NERO stations for now"}
         if not re.fullmatch(r"[a-z_]+", exercise or "") or exercise not in practice_exercises():
             return 400, {"error": f"no such exercise: {exercise!r} (one of {', '.join(practice_exercises())})"}
+        if (other := self.booked_by_other(operator)):
+            return 409, other
         with SESSION_LOCK:
             if self.remote_owner() or self.status().get("sessions"):
                 return 409, {"error": "a session is running on this station: try again when it has ended"}
@@ -389,6 +393,8 @@ class Station:
             return 400, {"error": "the real arms through the station's server are for NERO stations for now"}
         if kind not in ("try", "record"):
             return 400, {"error": "kind is try or record"}
+        if (other := self.booked_by_other(operator)):
+            return 409, other
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import training
 
@@ -519,7 +525,17 @@ class Station:
         return {"station": self.name, "title": self.title, "robot": self.robot,
                 "installed": ver.read_text().splitlines()[0] if ver.exists() and ver.read_text().strip() else "",
                 "sessions": [{"robot": r, "minutes": m} for r, m in stations.sessions_in(ps.splitlines())],
-                "free_gb": round(du.free / 1e9, 1), "time": time.strftime("%Y-%m-%d %H:%M:%S %z")}
+                "free_gb": round(du.free / 1e9, 1), "time": time.strftime("%Y-%m-%d %H:%M:%S %z"),
+                "bookings": [{k: b[k] for k in ("id", "operator", "start", "end", "note")} for b in self.bookings.upcoming()]}
+
+    def booked_by_other(self, operator: str) -> dict | None:
+        """a session through this server during someone else's booking is refused (issue #22): (HTTP status, answer)"""
+        b = self.bookings.holder()
+        if b and b["operator"] != operator:
+            until = time.strftime("%H:%M %Z", time.localtime(b["end"]))
+            return {"error": f"{self.name} is booked by {b['operator']} until {until} (station time): "
+                             f"scripts/teleop bookings {self.name}"}
+        return None
 
 
 def _read_json(p: Path) -> dict:
@@ -572,8 +588,16 @@ def state_html(st: dict) -> str:
     else:
         line = "<b>Free:</b> no session running."
     ver = html.escape(st["installed"].split(",")[0]) if st["installed"] else "not recorded"
-    return (f"<div class='state{' busy' if busy else ''}'>{line} Programs {ver}. Free disk {st['free_gb']} GB. "
-            f"<span class='muted'>({html.escape(st['time'])})</span></div>")
+    now = time.time()
+    held = covering(st.get("bookings", []), now)
+    if held:
+        line += f" <b>Booked</b> by {html.escape(held['operator'])} until {time.strftime('%H:%M', time.localtime(held['end']))}."
+    soon = [b for b in st.get("bookings", []) if b is not held and b["start"] < now + 7 * 86400]
+    booked = ("<div class='sub'>Bookings (station's clock; <code>scripts/teleop book</code>): " + " · ".join(
+        f"{time.strftime('%a %d %b %H:%M', time.localtime(b['start']))}-{time.strftime('%H:%M', time.localtime(b['end']))} "
+        f"{html.escape(b['operator'])}" + (f" ({html.escape(b['note'])})" if b.get("note") else "") for b in soon) + "</div>") if soon else ""
+    return (f"<div class='state{' busy' if busy or held else ''}'>{line} Programs {ver}. Free disk {st['free_gb']} GB. "
+            f"<span class='muted'>({html.escape(st['time'])})</span></div>{booked}")
 
 
 def home(stn: Station, who: str | None = None, reviewer: str | None = None, line: str = "") -> bytes:
@@ -741,7 +765,7 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/tunnel/(\d+)", path)
         if m:
             return self.tunnel(int(m.group(1)))
-        if path.startswith(("/api/session/", "/api/real/")):
+        if path.startswith(("/api/session/", "/api/real/")) or path == "/api/bookings":
             return self.session_api(path)
         try:
             if path not in ("/reviewer", "/api/status", "/api/operator"):  # everything else: signed in, or at the station PC
@@ -836,6 +860,32 @@ class Handler(BaseHTTPRequestHandler):
         stn, who = self.station, self.operator()
         if not who:
             return self.json_answer(401, {"error": "not an operator's key"})
+        m = re.fullmatch(r"/api/bookings(?:/([0-9a-f]{6})/cancel)?", path)
+        if m:  # issue #22: GET the bookings; POST {"start": seconds since 1970, "minutes", "note"} books; .../<id>/cancel
+            where = f"the station server from {self.client_address[0]}"
+            if self.command == "GET" and m.group(1) is None:
+                return self.json_answer(200, {"bookings": stn.bookings.upcoming(), "time": time.time()})
+            if self.command != "POST":
+                return self.json_answer(405, {"error": "POST"})
+            if m.group(1):
+                code, ans = stn.bookings.cancel(m.group(1), who)
+                if code == 200:
+                    b = ans["cancelled"]
+                    stn.operator_keys.log(f"booking cancelled: {time.strftime('%Y-%m-%d %H:%M', time.localtime(b['start']))}, "
+                                          f"{round((b['end'] - b['start']) / 60)} min", b["id"], who, where)
+                return self.json_answer(code, ans)
+            try:
+                n = int(self.headers.get("Content-Length") or "0")
+                body = json.loads(self.rfile.read(n) if 0 < n <= 4096 else b"{}")
+            except ValueError:
+                body = {}
+            body = body if isinstance(body, dict) else {}
+            code, ans = stn.bookings.add(who, body.get("start"), body.get("minutes"), str(body.get("note", "")))
+            if code == 200:
+                b = ans["booking"]
+                stn.operator_keys.log(f"booked: {time.strftime('%Y-%m-%d %H:%M', time.localtime(b['start']))}, "
+                                      f"{round((b['end'] - b['start']) / 60)} min", b["id"], who, where)
+            return self.json_answer(code, ans)
         m = re.fullmatch(r"/api/real(?:/([A-Za-z0-9_-]{1,40})(/cancel|/start)?)?", path)
         if m:  # issue #110
             where = f"the station server from {self.client_address[0]}"
@@ -998,7 +1048,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.refuse_host()
         path = unquote(self.path.split("?", 1)[0])
         stn = self.station
-        if path in ("/api/session", "/api/real") or path.startswith(("/api/session/", "/api/real/")):
+        if path in ("/api/session", "/api/real", "/api/bookings") or path.startswith(("/api/session/", "/api/real/", "/api/bookings/")):
             return self.session_api(path)
         if path == "/reviewer":
             form = self.read_form()
