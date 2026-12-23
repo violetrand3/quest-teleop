@@ -121,6 +121,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--go", metavar="ARM:WHERE", help="no headset: ARM (left/right) goes along its saved route to the spot WHERE "
                     "(from home), or WHERE=home back from a spot; then the program ends, both arms holding where they are (needs --routes-dir)")
     ap.add_argument("--exercise", help="simulation only: a practice exercise with a goal in the 3D view and a score (practice.py: reach, pick)")
+    ap.add_argument("--exercise-operator", default="", help="who practises: kept in the exercise's result (issue #45)")
     ap.add_argument("--scene-port", type=int, help="NERO simulation: the simulated cell for the headset page on this loopback port "
                     "(sim_scene.py: the arms, the desk and an exercise's objects, drawn in front of the operator)")
     ap.add_argument("--exercise-out", type=Path, help="with --exercise: its result here (JSON)")
@@ -274,15 +275,15 @@ def main(argv: list[str] | None = None) -> int:
         else:
             start_tool = {n: tuple(pair.fk(n, control.q[n][:control.N])[0]) for n in pair.names}
             world = None
-            if a.exercise == "pick" and hasattr(pair, "cell"):  # the block with physics (nero_physics.py); without it, the rule alone
+            if a.exercise in practice.PHYSICS_SIZE and hasattr(pair, "cell"):  # the block with physics (nero_physics.py); without it, the rule alone
                 try:
                     from nero_physics import BlockWorld
 
-                    world = BlockWorld(pair.cell, pair.names, practice.BLOCK)
+                    world = BlockWorld(pair.cell, pair.names, practice.PHYSICS_SIZE[a.exercise])
                 except Exception as e:
                     print(f"PRACTICE: the block without physics ({e})", flush=True)
             ex = practice.make(a.exercise, start_tool, sum(p[1] for p in start_tool.values()) / len(start_tool), a.operator_yaw,
-                               physics=world)
+                               physics=world, scale=a.scale)
             print(ex.intro(), flush=True)
     scene = None
     if a.scene_port and view is not None and not real:
@@ -450,7 +451,7 @@ def main(argv: list[str] | None = None) -> int:
                 closing.wait(delay)
 
     def viewer() -> None:
-        said = False
+        said, done_at = False, None  # the exercise's result printed; when it was done (it ends the session soon after)
         while view is not None and not closing.wait(1 / 30):  # 30 a second: the headset draws the simulated arms from it
             try:
                 qs = {n: list(q) for n, q in control.q.items()}
@@ -466,16 +467,21 @@ def main(argv: list[str] | None = None) -> int:
                     r = last["reports"]
                     ex.update(time.monotonic_ns() / 1e9, view.tool, {h: x.arm == "held" for h, x in r.items()} if r else None,
                               active=bool(r) and any(x.clutch == "ACTIVE" for x in r.values()), tool_q=view.tool_q,
+                              clutch={h: x.clutch == "ACTIVE" for h, x in r.items()} if r else None,
                               grip={n: (q[control.N] if len(q) > control.N else None) for n, q in control.q.items()})
                     objs = ex.objects(view.tool)
                     view.show_objects(objs)
-                if scene is not None:
-                    scene.publish(view.vd, objs)
+                now = time.monotonic()
                 if ex is not None and ex.done_s is not None and not said:
-                    said = True
-                    print(ex.summary(), flush=True)
+                    said, done_at = True, now
+                    print(practice.summary(ex), flush=True)
                     if a.exercise_out:
-                        practice.save(ex, a.exercise_out)
+                        practice.save(ex, a.exercise_out, a.exercise_operator)
+                ends_in = None if done_at is None or real else practice.END_AFTER_S - (now - done_at)
+                if ends_in is not None and ends_in <= 0 and not ended[0]:  # a simulation: the exercise is over, so is the session
+                    ended[0] = "the practice exercise is done"
+                if scene is not None:
+                    scene.publish(view.vd, objs, practice.panel(ex, time.monotonic_ns() / 1e9, view.tool, ends_in) if ex is not None else None)
             except Exception:
                 traceback.print_exc()
                 return
@@ -618,9 +624,9 @@ def main(argv: list[str] | None = None) -> int:
         th.join(timeout=2.0)
     server.stop()
     if ex is not None and ex.done_s is None:  # ended before the last target: what was reached
-        print(ex.summary(), flush=True)
+        print(practice.summary(ex), flush=True)
         if a.exercise_out:
-            practice.save(ex, a.exercise_out)
+            practice.save(ex, a.exercise_out, a.exercise_operator)
     if scene is not None:
         scene.close()
     if view is not None:

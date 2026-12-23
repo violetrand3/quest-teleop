@@ -183,7 +183,7 @@ address of its page on the station server, where every demo's videos play and do
 The session is no longer copied to your PC at its end (it was, until 2026-12-19): set `COPY_DEMOS=1` in your settings
 to have it copied as before, or download what you need from the page.
 
-### Practice in the simulation (training level 0)
+### Practice in the simulation (training levels 0 and 1)
 
 The training levels, from setup to recording on your own, are in `docs/training_levels.md`.
 
@@ -191,7 +191,13 @@ The training levels, from setup to recording on your own, are in `docs/training_
 `scripts/teleop practice nero-lab <exercise>` starts a simulation (no arm moves) with an exercise. In the headset,
 the simulated cell (the desk, both arms, the exercise's objects) is drawn in front of you, as if you stood behind the
 robot, instead of the lab's camera pictures; the status strip stays. The right thumbstick sideways makes it smaller or
-larger; pressing a thumbstick brings it back in front of you. The laptop's 3D view shows the same.
+larger; pressing a thumbstick brings it back in front of you. The laptop's 3D view is not opened (its address is in
+the terminal, for someone watching from the PC).
+
+A practice panel under the status strip shows the exercise's task, how many targets or blocks are done, the next
+step and the time against the limit. Once the exercise is done it shows PASS (green) or NOT PASSED (red) with the
+result, and the session ends by itself 10 seconds later; the result is saved first. Ctrl-C
+still ends it at any time.
 
 - `pick` (pick and place): a yellow block lies on the desk. Bring the open gripper around it, press the trigger to
   close it, carry the block to the green square and let go of the trigger over it. Two blocks per arm; pass: all four
@@ -201,13 +207,36 @@ larger; pressing a thumbstick brings it back in front of you. The laptop's 3D vi
   sides), and the gripper lets go when opened 1 cm a side. A block counts once it has landed and lies still on the
   desk with its middle inside the square; let go elsewhere, it lies where it lands: pick it up again. Knocked off the
   desk or pushed out of reach, a new one is laid out (counted as "lost").
+- `angle` (training level 1): a stick and a bar show where the gripper's tip must go, which way it must point (along
+  the stick) and where its fingers must open (along the bar). Bring it there and hold it half a second; the target
+  turns green when the place, the pointing and the wrist are all within 3 cm and 15 degrees. The status line says
+  which way to move, tilt and turn. Four targets per arm; pass: all eight within 4 minutes. The score also keeps how
+  far off the pointing and the wrist were.
+- `handover` (training level 1): a yellow bar lies on the desk on one arm's side. Pick it up by its own end with that
+  arm and hold it up near the middle (about 15 cm high). Turn the other arm's gripper sideways (pointing toward the
+  first) and close it on the bar's other end; once both grippers hold it, open the first. Carry the bar to the green
+  rectangle on the other side and let go over it. It counts only if both grippers held it at the same moment. Two
+  bars, one each way; pass: both within 6 minutes. (Handing over with both grippers pointing down brings the two
+  wrists too close for the clearance rules, and a gripper turned sideways cannot reach down to the desk.)
+- `regrip` (training level 1): balls as in `reach`, but 27-31 cm apart (40-46 cm of hand at the usual hand scale).
+  When your hand runs out of room, let go of the side grip (the arm stays where it is), bring your hand back and
+  grip again. The strip explains it the first time your hand goes far, then says
+  "re-grip". Three balls per arm; pass: all six within 3 minutes. The number of grips and the longest stretch (the
+  most your hand moved in one grip) are shown as information; a long reach is fine. The re-grip advice comes from 40
+  cm of hand movement in one grip.
+
+Every exercise also works out a smoothness mark (stop-and-go per metre moved, and safety stops). It is kept in the
+result file but not shown, and does not decide a pass, until it has been tuned on real tries; the result file also
+keeps each arm's tool positions over time (15 a second, with whether its side grip was held) for that.
 - `reach`: a ball appears, blue for the left arm, orange for the right; bring that arm's gripper tip into it and hold
   it there half a second, then the next one appears. Four balls per arm, around where each arm starts. A warm-up.
 
+- It asks who is practising (as a recording asks who is recording) and keeps the result under that name:
+  `scripts/teleop results nero-lab <name>` lists them with the training Level reached (`docs/training_levels.md`).
 - The clock starts the first time a hand holds its arm (not while the headset is put on).
 - The score: the time for each block or ball and in all, blocks dropped outside the square, how often a safety rule
   held an arm (the edge of its working area, keeping clear of the table or the other arm), and a pass. It shows in the
-  status line while practising and at the end; it is kept on the station's PC in `logs/practice_<session>.json`.
+  practice panel and the status line while practising and at the end; it is kept on the station's PC in `logs/practice_<session>.json`.
 - The headset draws the cell from `scripts/sim_scene.py` (the lab program serves it on port 28768; the session tunnels
   it to the laptop's 18768 and adb to the headset). Only in NERO simulations with the headset page.
 - `scripts/practice.py` holds the exercises; more can be added there.

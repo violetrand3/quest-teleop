@@ -9,6 +9,8 @@
     scripts/teleop install <station>        install this checkout's programs on the station's PC
     scripts/teleop reviewers <station> [list | add NAME | remove NAME]
     scripts/teleop recorded-by <station> <session> <name>   file a session under who really recorded it
+    scripts/teleop rollback <station> [--undo]   its real arms go back to the version promoted before (issue #48)
+    scripts/teleop results <station> <name>      a trainee's practice results, demos and training Level
                                             who may accept and reject demos on the station's demos page
 
 (python3 scripts/teleop_cli.py ... is the same, also where there is no bash: Windows.)
@@ -148,16 +150,107 @@ def release_notes(old: str, new: str) -> list[str]:
     return out or [f"    {git('rev-list', '--count', f'{old}..{new}') or '?'} commit(s)"]
 
 
+def release_fetch(branch: str) -> bool:
+    """GitHub's branch into origin/<branch> (also when it moved back), and its rollback tags"""
+    return subprocess.run(["git", "-C", str(ROOT), "fetch", "-q", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}",
+                           f"+refs/tags/rollback/{branch}/*:refs/tags/rollback/{branch}/*"], capture_output=True).returncode == 0
+
+
+def is_ancestor(a: str, b: str) -> bool:
+    return subprocess.run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", a, b], capture_output=True).returncode == 0
+
+
+def rollback(args: list[str]) -> int:
+    """scripts/teleop rollback <station> [--undo] (issue #48): the station's release branch goes back to the version
+    promoted before the current one, on GitHub, so every checkout on it (the station PC's, the operators') goes back
+    at its next session start, before the arms move, and installs it. The version taken off keeps a tag
+    (rollback/<branch>/<time>), which --undo puts back while nothing newer has been promoted. The next promotion,
+    an ordinary pull request into the branch, brings everything back with the fix."""
+    undo = "--undo" in args
+    rest = [a for a in args if a != "--undo"]
+    if len(rest) != 1:
+        print("usage: scripts/teleop rollback <station> [--undo]", file=sys.stderr)
+        return 2
+    st = {s.name: s for s in stations.load()}.get(rest[0])
+    if st is None or st.problem:
+        print(f"There is no usable station '{rest[0]}' (scripts/teleop stations).", file=sys.stderr)
+        return 2
+    branch = settings_vars(st.name).get("RELEASE_BRANCH", "")
+    if not branch:
+        print(f"{st.name} has no release branch (RELEASE_BRANCH in config/stations/{st.name}.conf): it runs whatever is"
+              " installed; install another version with scripts/teleop install from a checkout of it.", file=sys.stderr)
+        return 2
+    if not release_fetch(branch):
+        print(f"Cannot reach GitHub (git fetch of {branch} failed): nothing changed.", file=sys.stderr)
+        return 1
+    tip = git("rev-parse", "-q", "--verify", f"origin/{branch}")
+    s = stations.check(st)
+    if s.online and s.sessions:
+        print(f"A session has been running on {st.name} for {s.sessions[0]} min: end it first (scripts/teleop stop).", file=sys.stderr)
+        return 1
+    tags = git("tag", "--list", f"rollback/{branch}/*", "--sort=-refname").split()
+    if undo:
+        back = git("rev-parse", "-q", "--verify", f"{tags[0]}^{{commit}}") if tags else ""
+        if not back or back == tip or not is_ancestor(tip, back):
+            print(f"Nothing to undo: {branch} is not at a version a rollback took off"
+                  f"{' (a newer one was promoted since: promote again instead)' if back and back != tip else ''}.", file=sys.stderr)
+            return 1
+        target, verb, notes = back, "puts back", release_notes(tip, back)
+    else:
+        target = git("rev-parse", "-q", "--verify", f"{tip}^1")
+        if not target:
+            print(f"{branch} has no version before {tip[:7]}: nothing to go back to.", file=sys.stderr)
+            return 1
+        verb, notes = "takes off", release_notes(target, tip)
+    print(f"{branch} is now   {git('log', '-1', '--format=%h %cs %s', tip)}")
+    print(f"it would become {git('log', '-1', '--format=%h %cs %s', target)}")
+    print(f"That {verb} these pull requests:\n" + "\n".join(notes))
+    print(f"Every checkout on {branch} follows at its next session start, before the arms move (the station PC's too),"
+          " and installs it.")
+    try:
+        typed = input(f"Type the station's name ({st.name}) to go ahead: ").strip()
+    except EOFError:
+        typed = ""
+    if typed != st.name:
+        print("Nothing changed.")
+        return 1
+    if not undo:
+        tag = f"rollback/{branch}/{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}"
+        if subprocess.run(["git", "-C", str(ROOT), "tag", tag, tip]).returncode != 0 or \
+           subprocess.run(["git", "-C", str(ROOT), "push", "-q", "origin", f"refs/tags/{tag}"]).returncode != 0:
+            print(f"Could not keep the version taken off as tag {tag} on GitHub: nothing changed.", file=sys.stderr)
+            return 1
+    r = subprocess.run(["git", "-C", str(ROOT), "push", "-q", f"--force-with-lease=refs/heads/{branch}:{tip}", "origin",
+                        f"{target}:refs/heads/{branch}"])
+    if r.returncode != 0:
+        print(f"GitHub refused to move {branch} (it may be protected, or it changed meanwhile): nothing changed on it.", file=sys.stderr)
+        return 1
+    print(f"Done: {branch} is {target[:7]} on GitHub. The next session on {st.name} goes to it before the arms move.")
+    if git("branch", "--show-current") == branch and release_clean() and git("rev-parse", "HEAD") != target:
+        if subprocess.run(["git", "-C", str(ROOT), "reset", "-q", "--keep", target]).returncode == 0:
+            print(f"This checkout is now {target[:7]} too.")
+    return 0
+
+
 def release_check(branch: str, mode: str, argv: list[str]) -> tuple[bool, str]:
     """A station's release branch (issue #47; scripts/teleop's release_update and release_gate): a checkout on it,
     behind GitHub's, is brought to the newest one and this command runs again from it; the real arms (try, record)
     run only the newest one, or with TELEOP_UNRELEASED=1 a version being tried. (on the newest release, why not)"""
     on_branch = git("branch", "--show-current") == branch
-    fetched = subprocess.run(["git", "-C", str(ROOT), "fetch", "-q", "origin", branch], capture_output=True).returncode == 0
+    fetched = release_fetch(branch)
     head, tip = git("rev-parse", "HEAD"), git("rev-parse", "-q", "--verify", f"origin/{branch}")
     if on_branch and fetched and tip and head != tip:
-        if subprocess.run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", "HEAD", tip]).returncode != 0:
-            return False, f"this checkout's {branch} has commits that GitHub's has not: it is only ever updated from GitHub"
+        if not is_ancestor("HEAD", tip):
+            # GitHub's is older: rolled back (scripts/teleop rollback, issue #48), when a rollback tag holds this version
+            if not (git("tag", "--list", f"rollback/{branch}/*", "--contains", "HEAD") and is_ancestor(tip, "HEAD")):
+                return False, f"this checkout's {branch} has commits that GitHub's has not: it is only ever updated from GitHub"
+            if not release_clean():
+                return False, f"{branch} was rolled back on GitHub, but this checkout has changes that are not committed (git status)"
+            if subprocess.run(["git", "-C", str(ROOT), "reset", "-q", "--keep", tip]).returncode != 0:
+                return False, f"going back to the rolled-back {branch} failed"
+            print(f"{branch} was ROLLED BACK on GitHub: this checkout goes back to {git('log', '-1', '--format=%h %cs')}. Taken out:")
+            print("\n".join(release_notes(tip, head)), flush=True)
+            os.execv(sys.executable, [sys.executable, str(Path(__file__).resolve()), *argv])
         if not release_clean():
             return False, f"a newer {branch} is out, but this checkout has changes that are not committed (git status)"
         if subprocess.run(["git", "-C", str(ROOT), "merge", "-q", "--ff-only", tip]).returncode != 0:
@@ -718,6 +811,19 @@ def recorded_by(args: list[str]) -> int:
     return on_station(st, ["--recorded-by", args[1], args[2]])
 
 
+def results(args: list[str]) -> int:
+    """scripts/teleop results <station> <name>: a trainee's practice results, demos and training Level, as the
+    station keeps them (scripts/training.py; docs/training_levels.md; issue #45)"""
+    if len(args) != 2:
+        print("usage: scripts/teleop results <station> <name>   (the name typed at the practice or recording start)", file=sys.stderr)
+        return 2
+    st = {s.name: s for s in stations.load()}.get(args[0])
+    if st is None or st.problem:
+        print(f"There is no usable station '{args[0]}' (scripts/teleop stations).", file=sys.stderr)
+        return 2
+    return on_station(st, ["--results", args[1]])
+
+
 def on_station(st: stations.Station, flag: list[str]) -> int:
     """runs station_server.py with FLAG on the station PC, against its installed copy"""
     d = st.dir if st.dir.startswith("/") else f"$HOME/{st.dir}"
@@ -744,6 +850,10 @@ def main(argv: list[str] | None = None) -> int:
         return reviewers(args[1:])
     if args[0] == "recorded-by":
         return recorded_by(args[1:])
+    if args[0] == "rollback":
+        return rollback(args[1:])
+    if args[0] == "results":
+        return results(args[1:])
     if args[0] == "settings":
         rest = args[1:]
         mv = "--move-mine" in rest

@@ -126,6 +126,97 @@ class Launcher(Repo):
         self.assertEqual(r.stdout.strip(), "ARMS MOVE")
 
 
+class Rollback(Repo):
+    """scripts/teleop rollback <station> [--undo] (issue #48): the release branch goes back on GitHub, the version taken
+    off keeps a tag, and every checkout on the branch follows at its next session start"""
+
+    NERO = None
+
+    def setUp(self):
+        super().setUp()
+        self.promote(5, "Faster grippers", "v2")
+        self.git("pull", "-q", cwd=self.co)  # the station's checkout: on v2
+        self.ops = self.d / "ops"  # where the rollback is run from (an operator's checkout on the release branch)
+        self.git("clone", "-q", "-b", "nero-stable", str(self.d / "github.git"), str(self.ops))
+
+    def rollback(self, *args: str, typed: str = "nero-lab", session: bool = False) -> tuple[int, str]:
+        import stations
+
+        st = stations.Station("nero-lab", "NERO lab", "nero", "localhost", "nero-teleop")
+        status = stations.Status(True, installed="x", sessions=[3] if session else [])
+        with mock.patch.object(teleop_cli, "ROOT", self.ops), mock.patch.object(stations, "load", return_value=[st]), \
+             mock.patch.object(stations, "check", return_value=status), \
+             mock.patch.object(teleop_cli, "settings_vars", return_value={"RELEASE_BRANCH": "nero-stable"}), \
+             mock.patch("builtins.input", return_value=typed), mock.patch("builtins.print") as pr, mock.patch("sys.stderr"):
+            rc = teleop_cli.main(["rollback", "nero-lab", *args])
+        return rc, "\n".join(" ".join(map(str, c.args)) for c in pr.call_args_list)
+
+    def github(self) -> str:
+        return self.git("rev-parse", "nero-stable", cwd=self.d / "github.git")
+
+    def test_rollback_moves_the_branch_back_keeps_a_tag_and_undo_puts_it_back(self):
+        v2 = self.github()
+        rc, said = self.rollback()
+        self.assertEqual(rc, 0, said)
+        self.assertIn("takes off these pull requests", said)
+        self.assertIn("#5 Faster grippers", said)
+        self.assertEqual(self.github(), self.git("rev-parse", f"{v2}^1", cwd=self.co))
+        tags = self.git("tag", "--list", "rollback/nero-stable/*", cwd=self.d / "github.git").split()
+        self.assertEqual([self.git("rev-parse", f"{t}^{{commit}}", cwd=self.d / "github.git") for t in tags], [v2])
+        rc, said = self.rollback("--undo")
+        self.assertEqual(rc, 0, said)
+        self.assertIn("puts back these pull requests", said)
+        self.assertEqual(self.github(), v2)
+
+    def test_nothing_changes_without_the_station_name_or_while_a_session_runs(self):
+        v2 = self.github()
+        self.assertEqual(self.rollback(typed="yes")[0], 1)
+        self.assertEqual(self.rollback(session=True)[0], 1)
+        self.assertEqual(self.github(), v2)
+        self.assertEqual(self.git("tag", "--list", cwd=self.d / "github.git"), "")
+
+    def test_undo_is_refused_once_something_newer_was_promoted(self):
+        self.assertEqual(self.rollback()[0], 0)
+        self.promote(9, "The fix", "v3")
+        after = self.github()
+        rc, _ = self.rollback("--undo")
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.github(), after)
+
+    def test_the_station_checkout_follows_back_at_its_next_session_start(self):
+        self.assertEqual(self.rollback()[0], 0)
+        script = ('die() { echo "STOP: $*"; exit 2; }\nnote() { echo "  - $*"; }\n'
+                  + functions("release_fetch", "release_clean", "release_tip", "release_notes", "release_update", "release_gate")
+                  + '\nARGV=("$@"); release_update; echo "NOT AGAIN"')
+        r = subprocess.run(["bash", "-c", script, "teleop", "nero-record"], capture_output=True, text=True,
+                           env=dict(GIT_ENV, P=str(self.co), RELEASE_BRANCH="nero-stable"))
+        self.assertIn("ROLLED BACK", r.stdout, r.stdout + r.stderr)
+        self.assertIn("#5 Faster grippers", r.stdout)
+        self.assertIn("RAN v1 nero-record", r.stdout)  # the version before, run again
+        self.assertNotIn("NOT AGAIN", r.stdout)
+
+    def test_an_operator_checkout_follows_back_through_the_front_end(self):
+        self.assertEqual(self.rollback()[0], 0)
+        with mock.patch.object(teleop_cli, "ROOT", self.co), mock.patch.dict(os.environ, {"TELEOP_UNRELEASED": ""}), \
+             mock.patch("os.execv", side_effect=SystemExit) as ex, mock.patch("builtins.print") as pr:
+            with self.assertRaises(SystemExit):
+                teleop_cli.release_check("nero-stable", "record", ["record", "nero-lab"])
+        ex.assert_called_once()
+        self.assertIn("ROLLED BACK", " ".join(str(c.args[0]) for c in pr.call_args_list))
+        self.assertIn("RAN v1", (self.co / "scripts" / "teleop").read_text())
+
+    def test_local_commits_are_never_thrown_away(self):
+        self.write(self.co, "mine")
+        self.git("commit", "-q", "-am", "my own change", cwd=self.co)
+        script = ('die() { echo "STOP: $*"; exit 2; }\nnote() { echo "  - $*"; }\n'
+                  + functions("release_fetch", "release_clean", "release_tip", "release_notes", "release_update")
+                  + '\nARGV=("$@"); release_update; echo GOES ON')
+        r = subprocess.run(["bash", "-c", script, "teleop", "nero-record"], capture_output=True, text=True,
+                           env=dict(GIT_ENV, P=str(self.co), RELEASE_BRANCH="nero-stable"))
+        self.assertIn("has commits that GitHub's has not", r.stdout)
+        self.assertIn("RAN mine", (self.co / "scripts" / "teleop").read_text())
+
+
 class EveryRobot(unittest.TestCase):
     """every robot's own commands honour a station's release branch, so a new station only needs RELEASE_BRANCH"""
 

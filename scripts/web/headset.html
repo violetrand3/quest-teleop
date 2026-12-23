@@ -395,6 +395,51 @@ function drawStatus() {
 }
 setInterval(() => { statusDirty = true; }, 1000);
 
+// ---- the practice panel (scripts/practice.py panel(), issue #65): while an exercise runs in the simulated cell, its
+// task, how far along, the next step and the time; once done, PASS or NOT PASSED large, the result, and when it ends.
+const pracCanvas = document.createElement("canvas"); pracCanvas.width = 1280; pracCanvas.height = 520;
+const pracPanel = { tex: null, w: 1.0, aspect: 520 / 1280, x: 0, y: 0 };
+let pracKey = "";
+function wrapText(g, text, x, y, width, lh, lines) {   // the text in at most `lines` lines; the next line's y
+  const words = String(text || "").split(" "); let line = "", n = 0;
+  for (const w of words) {
+    if (line && g.measureText(line + " " + w).width > width) {
+      if (++n >= lines) { g.fillText(line + " ...", x, y); return y + lh; }
+      g.fillText(line, x, y); y += lh; line = w;
+    } else line = line ? line + " " + w : w;
+  }
+  if (line) { g.fillText(line, x, y); y += lh; }
+  return y;
+}
+function drawPractice(p) {
+  const g = pracCanvas.getContext("2d"), W = pracCanvas.width, H = pracCanvas.height;
+  g.fillStyle = p.done ? (p.passed ? "#0f3d1e" : "#4a1010") : "#14222e"; g.fillRect(0, 0, W, H);
+  g.textBaseline = "top"; g.fillStyle = "#fff"; g.font = "700 50px system-ui, sans-serif";
+  g.fillText("PRACTICE: " + String(p.name || "").toUpperCase(), 32, 24);
+  g.font = "600 38px system-ui, sans-serif"; g.textAlign = "right";
+  g.fillText(p.limit ? `${p.t} s of ${Math.round(p.limit)} s` : `${p.t} s`, W - 32, 30); g.textAlign = "left";
+  if (p.done) {
+    g.font = "800 120px system-ui, sans-serif"; g.fillStyle = p.passed ? "#7dff9a" : "#ff8a8a";
+    g.fillText(p.passed ? "PASS" : "NOT PASSED", 32, 96);
+    g.font = "30px system-ui, sans-serif"; g.fillStyle = "#e6eef5";
+    wrapText(g, p.result, 32, 240, W - 64, 38, 4);
+    g.font = "600 36px system-ui, sans-serif"; g.fillStyle = "#fff";
+    g.fillText(p.ends_in > 0 ? `Finished: this exercise ends by itself in ${p.ends_in} s` : "Finished: ending ...", 32, H - 60);
+  } else {
+    g.font = "30px system-ui, sans-serif"; g.fillStyle = "#cde";
+    wrapText(g, p.task, 32, 96, W - 64, 38, 4);
+    const y = 262, bw = W - 64, f = p.n ? Math.min(1, p.k / p.n) : 0;
+    g.fillStyle = "#2c3e4c"; g.fillRect(32, y, bw, 34); g.fillStyle = "#3fbf6a"; g.fillRect(32, y, bw * f, 34);
+    g.fillStyle = "#fff"; g.font = "600 28px system-ui, sans-serif"; g.fillText(`${p.k} of ${p.n} done`, 44, y + 3);
+    g.font = "600 36px system-ui, sans-serif";
+    wrapText(g, p.started ? p.now : "Hold a side grip to start", 32, 320, W - 64, 44, 4);
+  }
+  if (!pracPanel.tex) pracPanel.tex = newTexture();
+  gl.bindTexture(gl.TEXTURE_2D, pracPanel.tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, pracCanvas);
+}
+const pracShows = () => !!(simShows() && sim.state.p);
+
 function upload() {   // the newest pictures into their textures; called with the frame's target bound and its viewport set
   const target = gl.getParameter(gl.FRAMEBUFFER_BINDING), vp = gl.getParameter(gl.VIEWPORT);
   for (const p of panels) if (p.pending) {
@@ -405,15 +450,18 @@ function upload() {   // the newest pictures into their textures; called with th
     if (p.depth && !p.second) { remember(p); gl.bindFramebuffer(gl.FRAMEBUFFER, target); gl.viewport(vp[0], vp[1], vp[2], vp[3]); }
   }
   if (statusDirty && statusPanel) drawStatus();
+  if (pracShows()) { const k = JSON.stringify(sim.state.p); if (k !== pracKey) { pracKey = k; drawPractice(sim.state.p); } }
 }
 
 function drawPanels(viewProj, anchor, eye) {   // eye: "left" or "right" (which half of a stereo picture)
   gl.useProgram(prog); gl.bindVertexArray(quad); gl.activeTexture(gl.TEXTURE0);
   const base = mul(viewProj, anchor), now = performance.now();
   arrange();
-  for (const p of panels.concat(statusPanel ? [statusPanel] : [])) {
+  if (statusPanel) pracPanel.y = statusPanel.y - statusPanel.w * statusPanel.aspect / 2 - GAP - pracPanel.w * pracPanel.aspect / 2;
+  const extra = (statusPanel ? [statusPanel] : []).concat(pracShows() && pracPanel.tex ? [pracPanel] : []);
+  for (const p of panels.concat(extra)) {
     if (p.depth) continue;   // drawn by drawScene
-    if (p !== statusPanel && simShows()) continue;   // the simulated cell shows: the real lab's pictures are not drawn
+    if (p !== statusPanel && p !== pracPanel && simShows()) continue;   // the simulated cell shows: the real lab's pictures are not drawn
     const right = eye === "right", dx = p.stereo ? (right ? depth / 2 : -depth / 2) : 0;
     const m = place(p.x + dx, p.y, -DIST, -Math.atan2(p.x, DIST), p.w, p.w * p.aspect);   // each panel faces the eyes
     gl.uniformMatrix4fv(uM, false, mul(base, m));

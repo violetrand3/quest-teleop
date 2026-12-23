@@ -19,7 +19,7 @@ if [ -n "$CONF" ]; then KIND="real arms"; ARMS="--arms real --moves-real-arms"; 
 [ "${YAM_ROBOT:-yam}" = nero ] && ARMS="$ARMS --robot nero --cell $YAM_CELL --helper-sock ${NERO_HELPER_SOCK:-~/shamir-teleop/run/piper.sock} --nero-end ${NERO_END:-park}"
 # scripts/teleop practice <station> <exercise>: a simulation with a practice exercise (scripts/practice.py); its result
 # is kept on the lab PC in logs/practice_<session>.json
-case "${TELEOP_PRACTICE:-}" in ""|*[!a-z_]*) ;; *) [ -z "$CONF" ] && ARMS="$ARMS --exercise $TELEOP_PRACTICE --exercise-out logs/practice_$N.json";; esac
+case "${TELEOP_PRACTICE:-}" in ""|*[!a-z_]*) ;; *) [ -z "$CONF" ] && ARMS="$ARMS --exercise $TELEOP_PRACTICE --exercise-out logs/practice_$N.json${OPERATOR_NAME:+ --exercise-operator $OPERATOR_NAME}";; esac
 # Saved routes (docs/nero_routes.md): each hand's thumbstick sends its arm along a route to a spot and back, and records
 # new ones; they are read from and saved into routes/nero in the NERO PC's installed copy (scripts/teleop nero-routes)
 [ "${YAM_ROBOT:-yam}" = nero ] && ARMS="$ARMS --routes-dir routes/nero --spots=$(echo "${NERO_SPOTS:-}" | tr -d ' ') --route-speed ${NERO_ROUTE_SPEED:-0.35}"
@@ -234,7 +234,9 @@ fi
 python3 -u "$P/scripts/controller_wait.py" "$D/yam_src_$N.jsonl" --need 2 --serial "$S" $([ "$WEB" = 1 ] && echo --web) || { msg "No controller. Ending."; finish; exit 3; }
 sleep 4; ssh "${SSHO[@]}" "$H" "kill -USR1 \$(cat ~/$L/yam_pid_$N)"   # the app's start-up reference notices, once (as on the xArm)
 msg "READY ($KIND). Cameras: http://127.0.0.1:${RELAY_LOCAL_PORT:-18091}/   3D view of what the arms are commanded to do: http://127.0.0.1:$VIEW_PORT/"
-if [ -z "$CONF" ]; then  # simulation: the arms move only in that 3D view, so it opens by itself and is said plainly
+if [ -z "$CONF" ] && [ "$SCENE" = 1 ]; then  # simulation with the scene in the headset: the browser view is only for someone watching
+  msg "SIMULATION: the simulated arms are in the headset. To watch from this PC too: http://127.0.0.1:$VIEW_PORT/"
+elif [ -z "$CONF" ]; then  # simulation without it: the arms move only in that 3D view, so it opens by itself and is said plainly
   msg ""
   msg "  >>> SIMULATION: the arms move only in the 3D view:  http://127.0.0.1:$VIEW_PORT/  (opening it in your browser) <<<"
   msg ""

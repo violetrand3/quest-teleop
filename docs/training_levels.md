@@ -8,6 +8,10 @@ The levels are the same for every robot (NERO, YAM, xArm6); the exercises run in
 
 ## Summary
 
+A practice session asks "Who is practising?" and keeps the result under that name. `scripts/teleop results <station>
+<name>` shows a trainee's results (newest first), their recorded demos and how many reviewers accepted, and the Level
+reached as far as it can be worked out (`scripts/training.py`: Level 0 so far).
+
 | Level | Where | Who is there | Passed when | Afterwards, alone |
 |---|---|---|---|---|
 | Entry: setup | own PC | nobody | `scripts/teleop check` is all ok | Level 0 |
@@ -49,13 +53,17 @@ Exercises:
 
 What makes a real demo good or bad, each as an exercise (issues #15–#18):
 
-- **angle**: the gripper has to arrive tilted or turned the right way (#15);
-- **handover**: pass an object from one gripper to the other (#16);
-- **re-grip**: a target too far for one hand movement, reached by letting go and gripping again (#17);
-- **smoothness**: every exercise also scores jerky movement and safety stops (#18).
+- **angle**: the gripper has to arrive tilted or turned the right way (#15; `scripts/teleop practice <station> angle`);
+- **handover**: pass an object from one gripper to the other (#16; `scripts/teleop practice <station> handover`);
+- **re-grip**: targets far apart, reached by letting go and gripping again when the hand runs out of room (#17, #68; `scripts/teleop practice <station> regrip`). It passes on time; a long reach is fine;
+- **smoothness**: every exercise also works out a smoothness mark (#18), kept with its result but not shown yet (#69).
 
-**Passed when** each of the three exercises is passed **3 times out of the last 5**, with a smoothness score at or
-above the pass mark (set once #18 exists).
+**Passed when** each of the three exercises is passed **3 times out of the last 5**. The smoothness mark does not
+decide it (#64): re-gripping and careful positioning are normal.
+
+The smoothness mark (100, less 25 for each stop-and-go per metre the tools moved, less 5 for each safety stop) is
+not shown until it is tuned: on the first real tries, fast clean passes scored 18/100 with the live arm. Each
+result keeps the mark and each arm's tool positions over time (15 a second), so it can be tuned on real tries.
 
 **Afterwards, alone:** ask for a supervised slot on the real robot (booking: #22).
 
@@ -96,7 +104,6 @@ needed. Each demo is reviewed on the station's demos page; only reviewers accept
 
 ## Not here yet
 
-- **Results per trainee** (issue #19's third point): practice results are kept on the station's PC
-  (`logs/practice_<session>.json`) but not yet filed under the trainee's name, and nothing shows a trainee's level.
-  To do as its own issue.
-- The exercises of Level 1 (#15–#18) and booking (#22).
+- **Levels 2-3 per trainee:** `scripts/teleop results <station> <name>` works out Levels 0 and 1 from the practice
+  results (issues #45, #15-#18); Levels 2 and 3 are signed off by a trainer and are not kept anywhere yet.
+- Booking (#22).

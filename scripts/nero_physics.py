@@ -29,13 +29,15 @@ MAX_DT = 0.1  # s: a longer pause (a stalled view) is not caught up
 
 
 class BlockWorld:
-    """the block (edge `size`, m) in the cell `cell`, with the arms `names`; step() once per view update"""
+    """the block (edge `size`, m; or its three edges, a bar) in the cell `cell`, with the arms `names`; step() once
+    per view update"""
 
-    def __init__(self, cell: Path, names: Sequence[str], size: float, mass: float = 0.1):
+    def __init__(self, cell: Path, names: Sequence[str], size: float | Sequence[float], mass: float = 0.1):
         spec = cell_spec(cell)
-        body = spec.worldbody.add_body(name="practice_block", pos=[0.3, 0.0, size / 2])
+        half = [v / 2 for v in size] if isinstance(size, (tuple, list)) else [size / 2] * 3
+        body = spec.worldbody.add_body(name="practice_block", pos=[0.3, 0.0, half[2]])
         body.add_freejoint()
-        body.add_geom(name="practice_block", type=mujoco.mjtGeom.mjGEOM_BOX, size=[size / 2] * 3, mass=mass,
+        body.add_geom(name="practice_block", type=mujoco.mjtGeom.mjGEOM_BOX, size=half, mass=mass,
                       friction=[1.0, 0.01, 0.0002], condim=4, rgba=[0.95, 0.8, 0.2, 1])  # condim 4: it does not spin in place on the desk
         m = self.m = spec.compile()
         m.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_EQUALITY | mujoco.mjtDisableBit.mjDSBL_LIMIT
@@ -68,7 +70,7 @@ class BlockWorld:
         self.prev_q: dict = {}
         self.last_s: float | None = None
         self.prev_carried: tuple | None = None
-        self.reset((0.3, 0.0, size / 2), (0.0, 0.0, 0.0, 1.0))
+        self.reset((0.3, 0.0, half[2]), (0.0, 0.0, 0.0, 1.0))
 
     def _gap_per_grip(self) -> tuple:
         """the gap between one gripper's pads at command 0 and 1 (m): the gap is linear in the command"""
