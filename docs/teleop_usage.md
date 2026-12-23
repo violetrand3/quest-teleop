@@ -318,6 +318,12 @@ page (`/log`). The operator saves their key on their own PC once:
 It is kept in `~/.config/quest-teleop/keys/<station>.key`, readable only by its owner. `scripts/teleop check` says
 whether the station's server knows it.
 
+A remote session's data (the hands' movements, the cameras, the simulated scene) can go through the station's server
+instead of ssh tunnels (issue #85): `scripts/station_tunnel.py` on the operator's PC listens on the session's local
+ports and carries each connection over the server's one port, with the operator's key. The server lets it through only
+to the session's own ports, and only for the operator whose session runs through it. (Starting such a session through
+the server comes next, #86.)
+
 ### Who recorded what: a folder per person
 
 `record` (and `yam-record`, `nero-record`) asks "Who is recording?" before the go/no-go question. On your own PC, Enter
