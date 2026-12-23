@@ -77,6 +77,41 @@ class LabCheck(unittest.TestCase):
         self.assertEqual(r.stdout.strip(), "SESSION STARTS")
 
 
+@unittest.skipIf(shutil.which("bash") is None, "needs bash")
+class WholeRelease(unittest.TestCase):
+    """on the station's release branch, a promoted version is installed also when the session's own programs are the
+    same (a promotion that changed only the station server; issue #99)"""
+
+    def run_check(self, tip: str, head: str) -> subprocess.CompletedProcess:
+        script = (FAKES + "lab_differs() { :; }\nrelease_tip() { [ \"$TIP\" = 1 ]; }\nlab_is_head() { [ \"$HEAD\" = 1 ]; }\n"
+                  + functions("lab_check") + '\nlab_check; echo "SESSION STARTS"')
+        env = dict(os.environ, LOCAL="1", TIP=tip, HEAD=head, SYNC_OK="1", RELEASE_BRANCH="nero-stable")
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+
+    def test_a_promoted_version_is_installed_whatever_changed(self):
+        r = self.run_check(tip="1", head="0")
+        self.assertIn("Installing the newest nero-stable", r.stdout)
+        self.assertIn("INSTALLING", r.stdout)
+        self.assertIn("SESSION STARTS", r.stdout)
+
+    def test_nothing_when_it_is_installed_or_off_the_release(self):
+        for tip, head in (("1", "1"), ("0", "0")):
+            with self.subTest(tip=tip, head=head):
+                r = self.run_check(tip, head)
+                self.assertEqual(r.stdout.strip(), "SESSION STARTS")
+
+    def test_lab_is_head_compares_the_noted_version_with_this_commit(self):
+        d = Path(tempfile.mkdtemp())
+        subprocess.run(["git", "init", "-q", str(d)], check=True)
+        subprocess.run(["git", "-C", str(d), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty",
+                        "-m", "one"], check=True)
+        head = subprocess.run(["git", "-C", str(d), "rev-parse", "--short", "HEAD"], capture_output=True, text=True).stdout.strip()
+        for noted, same in ((f"{head} 2026-12-23, installed by x", True), ("1234567 2026-12-20, installed by x", False), ("", False)):
+            script = f'P={d}; lab_version() {{ echo "{noted}"; }}\n' + functions("lab_is_head") + "\nlab_is_head && echo SAME || echo DIFFERENT"
+            r = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+            self.assertEqual(r.stdout.strip(), "SAME" if same else "DIFFERENT", noted)
+
+
 @unittest.skipIf(shutil.which("bash") is None or shutil.which("git") is None, "needs bash and git")
 class SyncRefuses(unittest.TestCase):
     """the real lab_sync, which lab_check runs: it refuses unpushed work and a running session before copying anything"""

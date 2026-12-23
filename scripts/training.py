@@ -6,7 +6,10 @@ start), and each recorded demo under by_operator/<name>/ with the reviewers' ver
   Level 0 (simulation basics): `reach` passed once, and `pick` passed twice in a row with at most 2 blocks lost each.
   Level 1 (simulation skills): angle, handover and regrip (#15-#17) each passed 3 times in the last 5. The smoothness
                                mark (#18) is kept with each result but not shown until it is tuned (#69).
-  Levels 2-3: a trainer signs them off; not kept here yet.
+  Level 2 (real robot, supervised): a trainer (a reviewer) signs it off at the station (signoffs.json; issue #105).
+  Level 3 (recording on their own): from that sign-off, kept while at least 80 % of their last 20 reviewed demos
+                               recorded since are accepted; below 60 %, or after a safety incident, a trainer signs
+                               them back to supervised practice (--back).
 
 Pure functions: station_server.py --results reads the files and prints summary().
 """
@@ -21,6 +24,38 @@ PICK_IN_A_ROW = 2
 PICK_MAX_LOST = 2
 LEVEL1 = ("angle", "handover", "regrip")  # Level 1's exercises (docs/training_levels.md)
 LEVEL1_OF_LAST, LEVEL1_PASSES = 5, 3
+LEVEL3_LAST, LEVEL3_KEEP, LEVEL3_BACK, LEVEL3_MIN = 20, 0.80, 0.60, 5  # reviewed demos looked at; shares; fewest to judge
+
+
+def level2(signoffs: list[dict]) -> dict | None:
+    """the trainer's sign-off that holds now: the last one, when it passed Level 2; None when there is none or the
+    last one sent the trainee back to supervised practice"""
+    last = signoffs[-1] if signoffs else None
+    return last if last and last.get("what") == "passed" else None
+
+
+def level3(passed: dict, sessions: list[dict]) -> str:
+    """Level 3's state: the accepted share of the reviewed demos recorded since the sign-off (newest sessions first,
+    up to the last LEVEL3_LAST reviewed)"""
+    since = str(passed.get("at", ""))[:16].replace(" ", "T")
+    acc = rej = 0
+    for s in sorted(sessions, key=lambda x: str(x.get("started", "")), reverse=True):
+        if str(s.get("started", ""))[:16] < since:
+            continue
+        acc, rej = acc + s.get("accepted", 0), rej + s.get("rejected", 0)
+        if acc + rej >= LEVEL3_LAST:
+            break
+    n = acc + rej
+    if n < LEVEL3_MIN:
+        return f"records on their own; {n} reviewed demo(s) since the sign-off, too few to judge yet (at least {LEVEL3_MIN})"
+    share = acc / n
+    if share >= LEVEL3_KEEP:
+        return f"records on their own: {share:.0%} of {n} reviewed demos since the sign-off accepted (keeps it at {LEVEL3_KEEP:.0%})"
+    if share >= LEVEL3_BACK:
+        return (f"records on their own, but only {share:.0%} of {n} reviewed demos since the sign-off accepted "
+                f"(below {LEVEL3_KEEP:.0%}: a trainer should look at their demos)")
+    return (f"BACK TO SUPERVISED PRACTICE: only {share:.0%} of {n} reviewed demos since the sign-off accepted "
+            f"(below {LEVEL3_BACK:.0%}): a trainer signs them back (scripts/teleop signoff <station> <name> --back)")
 
 
 def practice_results(logs: Path, name: str) -> list[dict]:
@@ -103,7 +138,8 @@ def line(r: dict) -> str:
     return f"  {when:16}  {ex:8} {verdict:13} {detail}{f', held by a safety rule {held}x' if held else ''}"
 
 
-def summary(name: str, results: list[dict], sessions: list[dict], shown: int = 15, exercises: tuple = ()) -> list[str]:
+def summary(name: str, results: list[dict], sessions: list[dict], shown: int = 15, exercises: tuple = (),
+            signoffs: list[dict] | None = None) -> list[str]:
     """what `scripts/teleop results <station> <name>` prints"""
     out = [f"{name}: practice results (newest first){'' if results else ': none yet'}"]
     out += [line(r) for r in reversed(results[-shown:])]
@@ -114,7 +150,20 @@ def summary(name: str, results: list[dict], sessions: list[dict], shown: int = 1
     out.append(f"Level 0 ({LEVELS[0]}): " + ("PASSED" if ok0 else "not yet: " + "; ".join(missing)))
     ok1, lines1 = level1(results, exercises)
     out.append(f"Level 1 ({LEVELS[1]}): " + ("PASSED" if ok1 and ok0 else "not yet: " + "; ".join(lines1)))
-    out.append(f"Levels 2-3 ({LEVELS[2]}, {LEVELS[3]}): signed off by a trainer (not kept here yet)")
+    signoffs = signoffs or []
+    passed = level2(signoffs)
+    if passed:
+        out.append(f"Level 2 ({LEVELS[2]}): PASSED, signed off by {passed.get('by', '?')} on {passed.get('at', '?')}"
+                   + (f" ({passed['note']})" if passed.get("note") else "")
+                   + ("" if ok0 and ok1 else " (before Levels 0-1 were passed here)"))
+        out.append(f"Level 3 ({LEVELS[3]}): {level3(passed, sessions)}")
+    elif signoffs:
+        b = signoffs[-1]
+        out.append(f"Level 2 ({LEVELS[2]}): not now: back to supervised practice, by {b.get('by', '?')} on {b.get('at', '?')}"
+                   + (f" ({b['note']})" if b.get("note") else "") + "; a trainer signs it off again")
+    else:
+        out.append(f"Level 2 ({LEVELS[2]}): not yet: a trainer signs it off after a supervised session "
+                   "(scripts/teleop signoff <station> <name>)")
     demos = sum(s.get("demos", 0) for s in sessions)
     acc, rej = sum(s.get("accepted", 0) for s in sessions), sum(s.get("rejected", 0) for s in sessions)
     out.append("")
@@ -124,6 +173,7 @@ def summary(name: str, results: list[dict], sessions: list[dict], shown: int = 1
                    f" {demos - acc - rej} not reviewed yet{share}")
     else:
         out.append("Demos recorded: none under this name")
-    reached = (1 if ok1 else 0) if ok0 else None
-    out.append(f"Level reached: {reached if reached is not None else 'none yet (Level 0 is the first)'}")
+    reached = 2 if passed else ((1 if ok1 else 0) if ok0 else None)
+    out.append("Level reached: " + ("2: records the approved tasks on their own (Level 3, above)" if reached == 2
+                                    else str(reached) if reached is not None else "none yet (Level 0 is the first)"))
     return out

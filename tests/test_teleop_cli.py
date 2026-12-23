@@ -533,6 +533,17 @@ exec bash -c "$*"
             self.assertEqual(teleop_cli.main(["reviewers", "nero-lab", "add", "harshad"]), 0)
         self.assertIn("harshad", self.station_server.Reviewers(self.d).all())
 
+    def test_a_trainer_signs_off_from_another_pc(self):  # issue #105
+        with mock.patch("getpass.getpass", return_value=self.rkey), mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+            self.assertEqual(teleop_cli.main(["signoff", "nero-lab", "anna", "--note", "tube to the printer"]), 0)
+        e = self.station_server.SignOffs(self.d).of("anna")
+        self.assertEqual([(x["what"], x["by"], x["note"]) for x in e], [("passed", "shamir", "tube to the printer")])
+        with mock.patch("getpass.getpass", return_value=self.rkey), mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+            self.assertEqual(teleop_cli.main(["signoff", "nero-lab", "anna", "--back"]), 0)
+        self.assertEqual(self.station_server.SignOffs(self.d).of("anna")[-1]["what"], "back")
+        with mock.patch("sys.stderr"):
+            self.assertEqual(teleop_cli.main(["signoff", "nero-lab"]), 2)
+
     def test_a_wrong_key_is_still_refused(self):
         with mock.patch("getpass.getpass", return_value="not-the-key"), mock.patch("sys.stdout"), mock.patch("sys.stderr"):
             self.assertNotEqual(teleop_cli.main(["operators", "nero-lab", "add", "utsav"]), 0)
