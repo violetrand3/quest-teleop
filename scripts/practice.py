@@ -39,34 +39,47 @@ REACH_OFFSETS = ((0.0, 0.0, 0.10), (0.10, 0.0, 0.0), (0.0, 0.10, 0.0), (-0.06, -
 
 
 # ---- smoothness: every exercise also scores how the arms moved (training level 1, issue #18) ----------------------------
-V_MOVE = 0.02  # m/s: the tool faster than this is moving
+V_MOVE = 0.04  # m/s: the tool faster than this is moving; slower is fine positioning (near a target), not counted
 DIP = 0.4  # a moving tool slowing below this share of its peak speed, and speeding up again soon, hesitated
-DIP_MAX_S = 0.5  # s: a slow-down longer than this is a deliberate stop (at a target, a re-grip), not a hesitation
+DIP_MAX_S = 0.3  # s: a slow-down longer than this is a deliberate stop (at a target, a re-grip), not a hesitation
+SPEED_WINDOW_S = 0.25  # s: the speed is the distance moved over this long
+SAME_S = 0.25  # s: a tool at the very same place is waited for this long before it counts as stopped (the simulated
+# tool moves in steps, several looks apart)
 SMOOTH_PER_HES_M = 25.0  # mark points per hesitation per metre moved
 SMOOTH_PER_STOP = 5.0  # mark points per safety stop
-SMOOTH_PASS = 60  # the pass mark (training levels: Level 1)
+# Information only: it is shown with each result and does not decide a pass (issue #64). The numbers above were
+# checked against the hand movements of a first real try (2026-12-22): a calm reach scores about 90.
 
 
 @dataclass
 class Smoothness:
     """how smoothly the arms' tools moved while the side grip was held: hesitations (a quick slow-down and speed-up
     in the middle of a movement: stop-and-go) per metre moved, and the safety stops. A mark out of 100:
-    100 - SMOOTH_PER_HES_M x hesitations per metre - SMOOTH_PER_STOP x safety stops."""
+    100 - SMOOTH_PER_HES_M x hesitations per metre - SMOOTH_PER_STOP x safety stops. Letting go of the side grip
+    (re-gripping) starts a fresh movement and is never counted against it."""
 
     path_m: dict = field(default_factory=dict)
     hesitations: int = 0
     _last: dict = field(default_factory=dict)  # per arm: (time, position)
-    _v: dict = field(default_factory=dict)  # per arm: the speed, smoothed over a few looks
+    _v: dict = field(default_factory=dict)  # per arm: the speed over the last SPEED_WINDOW_S
+    _recent: dict = field(default_factory=dict)  # per arm: the looks of the last SPEED_WINDOW_S
     _peak: dict = field(default_factory=dict)  # per arm: the top speed of this movement
     _slow: dict = field(default_factory=dict)  # per arm: since when it is slow (after moving)
 
     def look(self, now_s: float, tool: Mapping[str, Sequence[float]], clutch: Mapping[str, bool] | None = None) -> None:
         for arm, p in tool.items():
-            last, self._last[arm] = self._last.get(arm), (now_s, tuple(p))
+            last = self._last.get(arm)
+            if last is not None and math.dist(p, last[1]) < 1e-6 and now_s - last[0] < SAME_S:
+                continue  # not a new position yet (the simulated tool moves in steps): nothing to judge
+            self._last[arm] = (now_s, tuple(p))
             if last is None or not 0.0 < now_s - last[0] <= 0.5:
                 continue
             d = math.dist(p, last[1])
-            v = self._v[arm] = 0.5 * self._v.get(arm, 0.0) + 0.5 * d / (now_s - last[0])
+            recent = [x for x in self._recent.get(arm, []) if now_s - x[0] <= SPEED_WINDOW_S] + [(now_s, tuple(p))]
+            self._recent[arm] = recent
+            if now_s - recent[0][0] < 0.5 * SPEED_WINDOW_S:
+                continue
+            v = self._v[arm] = math.dist(p, recent[0][1]) / (now_s - recent[0][0])
             if v > V_MOVE:
                 self.path_m[arm] = self.path_m.get(arm, 0.0) + d
             if clutch is not None and not clutch.get(arm, True):  # the hand let go: a new movement after it
@@ -89,13 +102,12 @@ class Smoothness:
 
     def result(self, safety_stops: int = 0) -> dict:
         m = sum(self.path_m.values())
-        return {"mark": self.mark(safety_stops), "pass_mark": SMOOTH_PASS, "hesitations": self.hesitations,
+        return {"mark": self.mark(safety_stops), "hesitations": self.hesitations,
                 "moved_m": round(m, 3), "safety_stops": safety_stops}
 
     def words(self, safety_stops: int = 0) -> str:
-        k = self.mark(safety_stops)
-        return (f"Smoothness {k}/100 ({'at or above' if k >= SMOOTH_PASS else 'below'} the pass mark {SMOOTH_PASS}): "
-                f"{self.hesitations} stop-and-go in {sum(self.path_m.values()):.1f} m moved, {safety_stops} safety stop(s).")
+        return (f"Smoothness {self.mark(safety_stops)}/100 (information, not part of the pass): {self.hesitations} "
+                f"stop-and-go in {sum(self.path_m.values()):.1f} m moved, {safety_stops} safety stop(s).")
 
 
 @dataclass

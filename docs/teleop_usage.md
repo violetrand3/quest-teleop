@@ -218,10 +218,10 @@ larger; pressing a thumbstick brings it back in front of you. The laptop's 3D vi
   "re-grip". Three balls per arm; pass: all six within 3 minutes, with at most two grips that stretched the hand
   past 25 cm.
 
-Every exercise also gives a smoothness mark out of 100 at its end, kept with its result: 100, less 25 for each
-stop-and-go per metre moved (a quick slow-down and speed-up in the middle of a movement) and 5 for each safety stop.
-A pause of more than half a second (holding a target, re-gripping) does not count against it. Level 1 asks for 60
-or more (`docs/training_levels.md`).
+Every exercise also gives a smoothness mark out of 100 at its end, kept with its result, as information (it does
+not decide a pass): 100, less 25 for each stop-and-go per metre moved (a quick slow-down and speed-up in the middle
+of a movement) and 5 for each safety stop. Slow fine positioning, pauses of more than 0.3 s and re-gripping do not
+count against it.
 - `reach`: a ball appears, blue for the left arm, orange for the right; bring that arm's gripper tip into it and hold
   it there half a second, then the next one appears. Four balls per arm, around where each arm starts. A warm-up.
 
