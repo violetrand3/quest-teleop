@@ -545,7 +545,13 @@ server_start_program() {   # <session> <confirmation file> [rec]: TELEOP_SERVER_
   printf 'cd ~/%s || exit 2\necho $$ > logs/yam_pid_%s\nexec %s -u scripts/yam_live.py %s\n' "$LAB_DIR" "$N" "$YAM_PYTHON" "$(lab_program_args)" \
     | ssh "${SSHO[@]}" "$LAB_HOST" "cat > ~/$LAB_DIR/logs/start_$N.sh" || die "could not write the start script"
   lab "cd ~/$LAB_DIR && (nohup setsid bash logs/start_$N.sh > logs/yam_$N.console.txt 2>&1 < /dev/null &)" || die "the lab program did not start"
-  for i in $(seq 1 30); do lab "test -s ~/$LAB_DIR/logs/yam_pid_$N" && { echo "STARTED $N"; exit 0; }; sleep 0.2; done
+  # started = the pid it wrote is yam_live.py: the start script writes it a moment before it becomes the program (on
+  # 2026-12-24 the server looked in that moment, called a started session not started, and left it to end by itself)
+  for i in $(seq 1 50); do
+    lab "p=\$(cat ~/$LAB_DIR/logs/yam_pid_$N 2>/dev/null) && ps -o args= -p \"\$p\" 2>/dev/null | grep -q yam_live.py" \
+      && { echo "STARTED $N"; exit 0; }
+    sleep 0.2
+  done
   die "the lab program did not start (no pid)"
 }
 ensure_usb_cams() {   # the YAM cameras' on-demand server on the lab host, with the cameras of YAM_USB_CAMS
