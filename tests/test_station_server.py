@@ -8,6 +8,7 @@ import json
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -127,6 +128,7 @@ class Server(unittest.TestCase):
 
     def test_a_reviewer_accepts_and_rejects_demos(self):
         self.addCleanup(lambda: (self.dir / "reviews" / "nerorec_20261217-211557.json").unlink(missing_ok=True))
+        self.addCleanup(lambda: (self.dir / "reviewers_log.jsonl").unlink(missing_ok=True))
         s, e = "nerorec_20261217-211557", "episode_0001"
         code, headers, _ = self.post(f"/review/{s}/{e}", {"verdict": "accepted", "note": "  clean grasp  ", "by": "Mallory"},
                                      self.as_("Harshad"))  # a typed name is ignored: the key says who
@@ -149,6 +151,10 @@ class Server(unittest.TestCase):
             self.assertEqual(json.loads(z.read(f"{s}/reviews.json"))[e]["verdict"], "rejected")
         self.assertEqual(sorted(p.name for p in (self.dir / "episodes" / s / e).iterdir()),
                          ["meta.json", "preview_rs_color.mp4", "view_rs_color.mp4"])  # the recording is untouched
+        log = self.get("/log")[2].decode()  # every verdict in the reviewer log (issue #73)
+        self.assertIn(f"<td>accepted</td><td>{s}/{e}</td><td>Harshad</td><td>the demos page from 127.0.0.1</td>", log)
+        self.assertIn(f"<td>rejected</td><td>{s}/{e}</td><td>Shamir</td>", log)
+        self.assertIn("<a href='/log'>reviewer log</a>", self.get("/")[2].decode())
 
     def test_a_review_that_is_refused(self):
         self.addCleanup(lambda: (self.dir / "reviews" / "nerorec_20261217-211557.json").unlink(missing_ok=True))
@@ -265,10 +271,60 @@ class ReviewerList(unittest.TestCase):
             self.assertEqual(station_server.main(["--dir", str(d), "--add-reviewer", "Shamir"]), 0)
         key = out.getvalue().split("\n\n")[1].strip()
         self.assertEqual(station_server.Reviewers(d).who(key), "Shamir")
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch("sys.stdin", io.StringIO(key + "\n")):
             self.assertEqual(station_server.main(["--dir", str(d), "--add-reviewer", "two words"]), 2)
             self.assertEqual(station_server.main(["--dir", str(d), "--remove-reviewer", "Nobody"]), 1)
             self.assertEqual(station_server.main(["--dir", str(d)]), 2)  # serving needs --station
+
+    def run_main(self, d, args, stdin=""):
+        import contextlib
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch("sys.stdin", io.StringIO(stdin)):
+            code = station_server.main(["--dir", str(d)] + args)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_only_a_reviewer_changes_the_list_and_every_change_is_logged(self):
+        d = Path(tempfile.mkdtemp())
+        code, out, _ = self.run_main(d, ["--add-reviewer", "Shamir"])  # the first one: no one to ask
+        self.assertEqual(code, 0)
+        key = out.split("\n\n")[1].strip()
+        code, _, err = self.run_main(d, ["--add-reviewer", "Mallory"], "not-a-reviewers-key-at-all\n")
+        self.assertEqual(code, 3)
+        self.assertIn("only a reviewer can add or remove reviewers", err)
+        self.assertEqual(self.run_main(d, ["--add-reviewer", "Mallory"], "\n")[0], 3)
+        self.assertNotIn("Mallory", station_server.Reviewers(d).all())
+        code, out, _ = self.run_main(d, ["--add-reviewer", "Harshad"], key + "\n")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.run_main(d, ["--remove-reviewer", "Harshad"], key + "\n")[0], 0)
+        log = station_server.Reviewers(d).entries()
+        self.assertEqual([(e["what"], e["name"], e["by"]) for e in log],
+                         [("added", "Shamir", "(the first reviewer: no one to ask)"),
+                          ("refused: add without a reviewer's key", "Mallory", ""),
+                          ("refused: add without a reviewer's key", "Mallory", ""),
+                          ("added", "Harshad", "Shamir"), ("removed", "Harshad", "Shamir")])
+        self.assertTrue(all(e["from"] == "on the station PC" for e in log))
+        with mock.patch.dict("os.environ", {"SSH_CLIENT": "100.64.0.7 51234 22"}):
+            self.run_main(d, ["--add-reviewer", "Harshad"], key + "\n")
+        self.assertEqual(station_server.Reviewers(d).entries()[-1]["from"], "over ssh from 100.64.0.7")
+        self.assertNotIn(key, (d / "reviewers_log.jsonl").read_text())
+
+    def test_a_list_changed_by_hand_shows_in_the_log(self):
+        d = Path(tempfile.mkdtemp())
+        rv = station_server.Reviewers(d)
+        rv.add("Shamir")
+        rv.check()  # a list from before the log: noted once
+        self.assertEqual(rv.entries()[-1]["what"], "list found when the log started: Shamir")
+        rv.check()
+        self.assertEqual(len(rv.entries()), 1)  # nothing new: nothing logged
+        all_ = rv.all()
+        all_["Mallory"] = {"key_sha256": "0" * 64, "added": "x"}
+        (d / "reviewers.json").write_text(json.dumps(all_))  # by hand
+        rv.check()
+        self.assertIn("LIST CHANGED OUTSIDE THE COMMAND", rv.entries()[-1]["what"])
+        self.assertIn("Mallory", rv.entries()[-1]["what"])
+        rv.check()
+        self.assertEqual(len(rv.entries()), 2)
 
 
 class RecordedBy(unittest.TestCase):

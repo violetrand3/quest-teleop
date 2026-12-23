@@ -282,6 +282,13 @@ never in the repository):
 
 `add` for someone who is already a reviewer gives them a new key (a lost or leaked one stops working).
 
+Only a reviewer changes the list: `add` and `remove` ask for your own reviewer key (not shown, and sent to the station
+as input, never in a command line). The very first reviewer needs none. Every change to the list, every refused try,
+and every accept or reject goes into `reviewers_log.jsonl` beside it, with who, when and from where; the demos page
+shows it ("reviewer log", `/log`). If `reviewers.json` is changed any other way (edited by hand), the log says so in
+red. With one shared account on the station PC this makes a wrong change visible, not impossible: that needs a
+separate account per person there.
+
 ### Who recorded what: a folder per person
 
 `record` (and `yam-record`, `nero-record`) asks "Who is recording?" before the go/no-go question. On your own PC, Enter
