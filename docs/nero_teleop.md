@@ -96,6 +96,9 @@ promoted for them (RELEASE_BRANCH in config/stations/nero-lab.conf; issue #47):
 - The simulation runs any version: a developer installs their branch's (`scripts/teleop sim nero-lab` from it); the
   next session on the real arms puts `nero-stable` back.
 - Without GitHub (no internet), the last `nero-stable` fetched is used.
+- **Which GitHub repository:** these commands use the git remote that has `nero-stable`: the one the branch tracks,
+  else the first remote that has it (`origin` first). A checkout whose `origin` is a personal copy of the repository
+  (with the team's repository as another remote) works too; `promote` and `rollback` say which one they use.
 - **Rollback**, when a promoted version misbehaves on the real arms: first end the session (that is what stops the
   arms). Then `scripts/teleop rollback nero-lab`, from a checkout at the lab PC or a laptop. It shows the pull
   requests it takes off, asks for the station's name, and opens a pull request into `nero-stable` with the files of
