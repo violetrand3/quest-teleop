@@ -8,6 +8,7 @@
     scripts/teleop record  <station> [min]  the real arms, recording demos: THEY MOVE (min: xArm6 only)
     scripts/teleop install <station>        install this checkout's programs on the station's PC
     scripts/teleop reviewers <station> [list | add NAME | remove NAME]
+                                            who may accept and reject demos on the station's demos page
     scripts/teleop recorded-by <station> <session> <name>   file a session under who really recorded it
     scripts/teleop operators <station> [add|remove NAME]  personal operator keys (a reviewer's key is asked; issue #80)
     scripts/teleop key <station>                 save the operator key a reviewer gave you, on this PC
@@ -16,7 +17,9 @@
     scripts/teleop results <station> <name>      a trainee's practice results, demos and training Level
     scripts/teleop signoff <station> <name> [--back] [--note TEXT]   a trainer signs off Level 2 (a reviewer's key)
     scripts/teleop rig <station>                 at the station PC: confirm (or not) a remote request for the real arms
-                                            who may accept and reject demos on the station's demos page
+    scripts/teleop book <station> <when> <minutes> [--note TEXT]   book a time slot (when: now, HH:MM, tomorrow HH:MM, ...)
+    scripts/teleop book <station> --cancel <id>   cancel your booking
+    scripts/teleop bookings <station>            its bookings, in this PC's time
 
 (python3 scripts/teleop_cli.py ... is the same, also where there is no bash: Windows.)
 
@@ -977,6 +980,146 @@ def ask_station_server(st: stations.Station, path: str, key: str, timeout: float
         return 0, {}
 
 
+def station_call(st: stations.Station, method: str, path: str, key: str, body: dict | None = None,
+                 timeout: float = 10.0) -> tuple[int, dict]:
+    """a request to the station's server with an operator key: (HTTP status, its answer), (0, {}) when it does not answer"""
+    import urllib.error
+    import urllib.request
+
+    data = json.dumps(body).encode() if body is not None else (b"" if method == "POST" else None)
+    req = urllib.request.Request(stations.server_url(st) + path.lstrip("/"), data=data, method=method,
+                                 headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except ValueError:
+            return e.code, {}
+    except (OSError, ValueError):
+        return 0, {}
+
+
+def parse_when(words: list[str], now: float | None = None) -> float | None:
+    """now | HH:MM (today; tomorrow if it has passed) | tomorrow HH:MM | YYYY-MM-DD HH:MM, in this PC's time: seconds"""
+    import datetime as dt
+
+    now = time.time() if now is None else now
+    w = " ".join(words).strip().lower()
+    if w == "now":
+        return now
+    today = dt.datetime.fromtimestamp(now)
+    for fmt in ("%Y-%m-%d %H:%M", "%H:%M", "tomorrow %H:%M"):
+        try:
+            t = dt.datetime.strptime(w, fmt)
+        except ValueError:
+            continue
+        if fmt == "%Y-%m-%d %H:%M":
+            return t.timestamp()
+        t = today.replace(hour=t.hour, minute=t.minute, second=0, microsecond=0)
+        if fmt.startswith("tomorrow") or t.timestamp() < now - 300:
+            t += dt.timedelta(days=1)
+        return t.timestamp()
+    return None
+
+
+def book(args: list[str]) -> int:
+    """scripts/teleop book <station> <when> <minutes> [--note TEXT] | book <station> --cancel <id> (issue #22): a time
+    slot on a station, with this PC's operator key (scripts/teleop key <station>); times in this PC's own time zone"""
+    import bookings
+
+    usage = ("usage: scripts/teleop book <station> <when> <minutes> [--note TEXT]\n"
+             "         when: now | HH:MM | tomorrow HH:MM | YYYY-MM-DD HH:MM (this PC's time)\n"
+             "       scripts/teleop book <station> --cancel <id>      (scripts/teleop bookings <station> lists them)")
+    note = ""
+    if "--note" in args:
+        i = args.index("--note")
+        note, args = " ".join(args[i + 1:]), args[:i]
+    if len(args) < 2:
+        print(usage, file=sys.stderr)
+        return 2
+    st = next((s for s in stations.load() if s.name == args[0]), None)
+    if st is None or st.problem:
+        print(f"No usable station '{args[0]}' (scripts/teleop stations).", file=sys.stderr)
+        return 2
+    k = operator_key(st.name)
+    if not k:
+        print(f"This PC has no operator key for {st.name}: ask a reviewer for one, then scripts/teleop key {st.name}", file=sys.stderr)
+        return 2
+    if args[1] == "--cancel":
+        if len(args) != 3:
+            print(usage, file=sys.stderr)
+            return 2
+        code, ans = station_call(st, "POST", f"/api/bookings/{args[2]}/cancel", k)
+        if code == 200:
+            print(f"Cancelled: {bookings.describe(ans['cancelled'])}")
+            return 0
+        print(f"Not cancelled: {ans.get('error') or f'its server did not answer ({stations.server_url(st)})'}", file=sys.stderr)
+        return 1
+    if not args[-1].isdigit() or len(args) < 3:
+        print(usage, file=sys.stderr)
+        return 2
+    t = parse_when(args[1:-1])
+    if t is None:
+        print(f"Not a time: {' '.join(args[1:-1])!r}\n{usage}", file=sys.stderr)
+        return 2
+    code, ans = station_call(st, "POST", "/api/bookings", k, {"start": t, "minutes": int(args[-1]), "note": note})
+    if code == 200:
+        print(f"Booked {st.name}: {bookings.describe(ans['booking'])}   (this PC's time; cancel: scripts/teleop book {st.name} --cancel {ans['booking']['id']})")
+        return 0
+    print(f"Not booked: {ans.get('error') or f'its server did not answer ({stations.server_url(st)})'}", file=sys.stderr)
+    return 1
+
+
+def list_bookings(args: list[str]) -> int:
+    """scripts/teleop bookings <station> (issue #22): its bookings not over yet, in this PC's own time"""
+    import bookings
+
+    st = next((s for s in stations.load() if s.name == (args or [""])[0]), None)
+    if st is None or st.problem or len(args) != 1:
+        print("usage: scripts/teleop bookings <station>   (scripts/teleop stations lists them)", file=sys.stderr)
+        return 2
+    s = stations.check(st)
+    if not s.online:
+        print(f"Cannot reach {st.name} ({s.detail}).", file=sys.stderr)
+        return 1
+    if not s.bookings:
+        print(f"{st.name}: no bookings. Book: scripts/teleop book {st.name} <when> <minutes>")
+        return 0
+    print(f"{st.name}: bookings, in this PC's time ({time.strftime('%Z')}):")
+    for b in s.bookings:
+        print(f"  {'NOW  ' if b['start'] <= time.time() else '     '}{bookings.describe(b)}")
+    return 0
+
+
+def booking_checks(st: stations.Station, s: stations.Status | None, me: str) -> list[Check]:
+    """a start during someone else's booking warns first; one booked to start soon is said (issue #22)"""
+    if s is None or not s.bookings:
+        return []
+    now, out = time.time(), []
+    held = next((b for b in s.bookings if b["start"] <= now < b["end"]), None)
+    until = lambda t: time.strftime("%H:%M", time.localtime(t))  # noqa: E731
+    if held and held["operator"] == me:
+        out.append(Check("ok", f"booked by you until {until(held['end'])}"))
+    elif held:
+        out.append(Check("warn", f"BOOKED by {held['operator']} until {until(held['end'])} (this PC's time)",
+                          f"scripts/teleop bookings {st.name}; ask them before using it"))
+    nxt = next((b for b in s.bookings if now <= b["start"] < now + 3600 and b["operator"] != me), None)
+    if nxt:
+        out.append(Check("warn", f"booked by {nxt['operator']} from {until(nxt['start'])}", "end your session by then"))
+    return out
+
+
+def my_operator_name(st: stations.Station) -> str:
+    """the operator this PC's key belongs to (scripts/teleop key), "" when it has none or the server does not answer"""
+    k = operator_key(st.name)
+    if not k:
+        return ""
+    code, ans = ask_station_server(st, "/api/operator", k)
+    return str(ans.get("operator", "")) if code == 200 else ""
+
+
 def key(args: list[str]) -> int:
     """scripts/teleop key <station> [--forget] (issue #80): saves the operator key a reviewer gave you, after checking it
     with the station's server, in ~/.config/quest-teleop/keys/<station>.key (only you can read it)"""
@@ -1188,6 +1331,8 @@ def remote_checks(st: stations.Station) -> tuple[list[Check] | None, str]:
         checks.append(Check("ok", f"its server knows this PC's operator key: {who}") if who else
                       Check("fix", "its server does not know this PC's operator key",
                             f"ask a reviewer for a new one, then: scripts/teleop key {st.name}"))
+    for c in booking_checks(st, s, who):  # its server refuses a session during someone else's booking (issue #22)
+        checks.append(Check("fix", c.what, c.how) if c.what.startswith("BOOKED") else c)
     checks += check_headset(find_adb())
     report(st, checks)
     blocked = [c for c in checks if c.state == "fix"]
@@ -1224,6 +1369,10 @@ def main(argv: list[str] | None = None) -> int:
         return signoff(args[1:])
     if args[0] == "rig":
         return rig(args[1:])
+    if args[0] == "book":
+        return book(args[1:])
+    if args[0] == "bookings":
+        return list_bookings(args[1:])
     if args[0] == "settings":
         rest = args[1:]
         mv = "--move-mine" in rest
@@ -1286,8 +1435,18 @@ def main(argv: list[str] | None = None) -> int:
         cam_checks, dropped = check_cameras(st, s, settings, mode)
         checks += cam_checks
         rec_cams = [c for c, r in camera_list(st, settings, mode).items() if r and c not in dropped]
+    booked = booking_checks(st, s, my_operator_name(st) if s is not None and s.bookings else "")
+    checks += booked
     report(st, checks)
     blocked = [c for c in checks if c.state == "fix"]
+    if mode not in ("check", "install") and not blocked and any(c.what.startswith("BOOKED") for c in booked):
+        try:  # someone else's slot: a lab session is not refused (a lab PC has no key to tell), but asked about first
+            yes = input("\nSomeone else has booked this station now. Start anyway? [y/N] ").strip().lower() in ("y", "yes")
+        except EOFError:
+            yes = False
+        if not yes:
+            print("Not started.")
+            return 1
     if mode == "check":
         print("\nReady to start." if not blocked else f"\nNot ready: {len(blocked)} thing(s) to fix (marked FIX above).")
         return 1 if blocked else 0
