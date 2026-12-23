@@ -31,6 +31,7 @@ FAKE_TELEOP = r'''#!/usr/bin/env bash
 echo "$1 $TELEOP_SESSION $OPERATOR_NAME $TELEOP_STATION $TELEOP_STATION_DIR" > "$INSTALLED/logs/teleop_args.txt"
 cp "$TELEOP_CONFIRM_FILE" "$INSTALLED/logs/seen_confirm.txt"
 [ "$OPERATOR_NAME" = failing ] && { echo "STOP: the left arm has a fault"; exit 2; }
+[ "$OPERATOR_NAME" = slow ] && sleep 3   # (the bring-up takes a while)
 cd "$INSTALLED" && (nohup setsid bash -c "echo \$\$ > logs/yam_pid_$TELEOP_SESSION; exec python3 -u scripts/yam_live.py" > logs/yam_$TELEOP_SESSION.console.txt 2>&1 < /dev/null &)
 for i in $(seq 1 30); do [ -s "$INSTALLED/logs/yam_pid_$TELEOP_SESSION" ] && { echo "STARTED $TELEOP_SESSION"; exit 0; }; sleep 0.1; done
 exit 3
