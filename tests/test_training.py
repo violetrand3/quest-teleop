@@ -76,8 +76,11 @@ class Level1(unittest.TestCase):
 
     def test_a_regrip_result_reads(self):
         line = training.line({"exercise": "regrip", "passed": True, "total_s": 90.0, "reached": 6, "targets": 6, "grips": 14,
-                              "stretched_too_far": 1, "written": "2026-12-23 12:00:00"})
-        self.assertIn("6/6 targets, 14 grips, stretched too far 1x", line)
+                              "longest_stretch_m": 0.53, "written": "2026-12-23 12:00:00"})
+        self.assertIn("6/6 targets, 14 grips, longest stretch 53 cm", line)
+        old = training.line({"exercise": "regrip", "passed": False, "reached": 6, "targets": 6, "grips": 10,
+                             "stretched_too_far": 4, "written": "2026-12-22 21:14:00"})
+        self.assertIn("stretched too far 4x", old)  # results from before #68
 
     def test_an_angle_result_reads(self):
         self.assertIn("8/8 targets, 4 deg off pointing, 7 at the wrist", training.line(self.angle()))

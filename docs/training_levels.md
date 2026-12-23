@@ -55,7 +55,7 @@ What makes a real demo good or bad, each as an exercise (issues #15–#18):
 
 - **angle**: the gripper has to arrive tilted or turned the right way (#15; `scripts/teleop practice <station> angle`);
 - **handover**: pass an object from one gripper to the other (#16; `scripts/teleop practice <station> handover`);
-- **re-grip**: a target too far for one hand movement, reached by letting go and gripping again (#17; `scripts/teleop practice <station> regrip`);
+- **re-grip**: targets far apart, reached by letting go and gripping again when the hand runs out of room (#17, #68; `scripts/teleop practice <station> regrip`). It passes on time; a long reach is fine;
 - **smoothness**: every exercise also gives a smoothness mark (#18), as information for the trainee and trainer.
 
 **Passed when** each of the three exercises is passed **3 times out of the last 5**. The smoothness mark does not
