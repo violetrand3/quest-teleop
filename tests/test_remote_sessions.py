@@ -35,7 +35,8 @@ FAKE_START = r'''#!/usr/bin/env bash
 cd "$(dirname "$0")/../.." && mkdir -p logs
 echo "$@ station=$TELEOP_STATION" > logs/started_with.txt
 [ "$2" = broken ] && { echo "the lab program could not start"; exit 2; }
-(nohup setsid python3 -u scripts/yam_live.py > logs/yam_$1.console.txt 2>&1 < /dev/null & echo $! > logs/yam_pid_$1)
+nohup setsid bash -c "echo \$\$ > logs/yam_pid_$1; exec python3 -u scripts/yam_live.py" > logs/yam_$1.console.txt 2>&1 < /dev/null &
+for i in $(seq 1 20); do [ -s logs/yam_pid_$1 ] && exit 0; sleep 0.1; done
 '''
 
 
@@ -56,6 +57,10 @@ class RemoteSessions(unittest.TestCase):
         self.addCleanup(self.stop_all)
         self.base = f"http://127.0.0.1:{self.servers[0].server_address[1]}"
         p = mock.patch.object(station_server, "practice_exercises", return_value=("reach", "pick", "broken"))
+        p.start()
+        self.addCleanup(p.stop)
+        # sessions started over ssh are seen in the PC's process list: none here, whatever else runs on this PC
+        p = mock.patch.object(station_server.Station, "status", return_value={"sessions": []})
         p.start()
         self.addCleanup(p.stop)
 
@@ -133,6 +138,12 @@ class RemoteSessions(unittest.TestCase):
         self.assertEqual(code, 500)
         self.assertIn("could not start", a["error"])
         self.assertEqual(self.stn.remote_owner(), "")
+
+    def test_refused_while_a_session_started_over_ssh_runs(self):
+        with mock.patch.object(station_server.Station, "status", return_value={"sessions": [{"robot": "nero", "minutes": 80}]}):
+            code, a = self.call("POST", "/api/session", self.key, {"exercise": "pick"})
+        self.assertEqual(code, 409, a)
+        self.assertFalse((self.d / "logs" / "started_with.txt").exists())  # nothing was started
 
     def test_only_nero_stations_for_now(self):
         (self.d / "config" / "stations" / "nero-lab.conf").write_text("TITLE=YAM\nROBOT=yam\nHOST=x\n")

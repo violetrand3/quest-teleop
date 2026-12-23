@@ -24,4 +24,7 @@ ps -eo args | grep -q '[s]cripts/yam_live.py' && { echo "a session is already ru
 # ~ and $(...) in the settings (YAM_PYTHON, YAM_CELL) are meant for a shell on this PC, as in the ssh command of
 # scripts/ops/yam_session.sh: eval does what that remote shell did. Everything else here is checked above.
 eval "test -x $YAM_PYTHON" || { echo "no NERO environment ($YAM_PYTHON)"; exit 2; }
-eval "(nohup setsid $YAM_PYTHON -u scripts/yam_live.py $(lab_program_args) > logs/yam_$N.console.txt 2>&1 < /dev/null & echo \$! > logs/yam_pid_$N)"
+# the program writes its own process id (setsid may start it as a new child: $! would then be a process that has ended)
+eval "nohup setsid bash -c 'echo \$\$ > logs/yam_pid_$N; exec $YAM_PYTHON -u scripts/yam_live.py $(lab_program_args)' > logs/yam_$N.console.txt 2>&1 < /dev/null &"
+for i in $(seq 1 20); do [ -s "logs/yam_pid_$N" ] && exit 0; sleep 0.1; done
+echo "the lab program did not start"; exit 2
