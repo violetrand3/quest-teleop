@@ -56,6 +56,10 @@ class Tunnel(unittest.TestCase):
         p = mock.patch.object(station_server, "TUNNEL_PORTS", {self.port})
         p.start()
         self.addCleanup(p.stop)
+        # the session's program "runs" (issue #87: a finished session's note is removed, so its tunnel no longer opens)
+        p = mock.patch.object(station_server.Station, "program_running", return_value=True)
+        p.start()
+        self.addCleanup(p.stop)
         self.servers = station_server.serve(station_server.Station("nero-lab", self.d), ["127.0.0.1"], 0)
         self.addCleanup(lambda: [(s.shutdown(), s.server_close()) for s in self.servers])
         self.url = f"http://127.0.0.1:{self.servers[0].server_address[1]}/"

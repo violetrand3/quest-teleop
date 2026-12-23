@@ -74,6 +74,17 @@ OP_COOKIE = "teleop_operator"  # issue #82: an operator signed in to see the dem
 LOCAL = {"127.0.0.1", "::1"}  # visitors at the station PC itself (or through an ssh tunnel): no sign-in needed
 TUNNEL_PORTS = {28766, 28767, 28768}  # issue #85: the session's own ports on this PC (hands, cameras, simulated scene)
 TUNNEL_UPGRADE = "teleop-tunnel"
+SESSION_LOCK = threading.Lock()
+
+
+def practice_exercises() -> tuple[str, ...]:
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import practice
+
+        return tuple(practice.EXERCISES)
+    except Exception:  # noqa: BLE001 (an older copy without practice.py: no exercises)
+        return ()
 OPERATORS_SEE_ALL = True  # for now operators see everyone's demos; False: only their own (issue #83)
 KEY = re.compile(r"^[A-Za-z0-9_-]{20,100}$")
 
@@ -278,10 +289,62 @@ class Station:
             tmp.replace(self.reviews_dir / f"{s}.json")
             return all_[e]
 
-    def remote_owner(self) -> str:
-        """the operator whose session runs through this server now, or "" (written when it starts, removed at its end)"""
+    def remote_session(self) -> dict:
+        """the session started through this server (issue #87) while its program runs, else {} (a finished one's note
+        is removed): {"operator", "session", "exercise", "started"}"""
         d = _read_json(self.remote_file)
-        return str(d.get("operator", "")) if isinstance(d, dict) else ""
+        if not isinstance(d, dict) or not d:
+            return {}
+        if not self.program_running(str(d.get("session", ""))):
+            self.remote_file.unlink(missing_ok=True)
+            return {}
+        return d
+
+    def remote_owner(self) -> str:
+        """the operator whose session runs through this server now, or "" """
+        return str(self.remote_session().get("operator", ""))
+
+    def program_pid(self, n: str) -> int:
+        try:
+            return int((self.dir / "logs" / f"yam_pid_{n}").read_text().strip())
+        except (OSError, ValueError):
+            return 0
+
+    def program_running(self, n: str) -> bool:
+        """the lab program of session n still runs (its process id, and it is yam_live.py)"""
+        pid = self.program_pid(n) if NAME.match(n or "-") else 0
+        if pid <= 0:
+            return False
+        try:
+            return b"yam_live.py" in Path(f"/proc/{pid}/cmdline").read_bytes()
+        except OSError:
+            return False
+
+    def start_practice(self, operator: str, exercise: str, where: str) -> tuple[int, dict]:
+        """starts a practice exercise in the simulation for an operator (issue #87): (HTTP status, answer)"""
+        if self.robot != "nero":
+            return 400, {"error": "sessions through the station's server are for NERO stations for now"}
+        if not re.fullmatch(r"[a-z_]+", exercise or "") or exercise not in practice_exercises():
+            return 400, {"error": f"no such exercise: {exercise!r} (one of {', '.join(practice_exercises())})"}
+        with SESSION_LOCK:
+            if self.remote_owner() or self.status().get("sessions"):
+                return 409, {"error": "a session is running on this station: try again when it has ended"}
+            n = f"nerosim_{time.strftime('%Y%m%d-%H%M%S')}"
+            env = dict(os.environ, TELEOP_STATION=self.name)
+            try:
+                r = subprocess.run(["bash", str(self.dir / "scripts" / "ops" / "remote_start.sh"), n, exercise, operator],
+                                   cwd=self.dir, env=env, capture_output=True, text=True, timeout=60)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                return 500, {"error": f"could not start: {e}"}
+            if r.returncode != 0:
+                return 409 if r.returncode == 3 else 500, {"error": (r.stdout + r.stderr).strip()[-500:] or "could not start"}
+            (self.dir / "logs").mkdir(exist_ok=True)
+            tmp = self.remote_file.with_name(".remote_session.json.part")
+            tmp.write_text(json.dumps({"operator": operator, "session": n, "exercise": exercise,
+                                       "started": time.strftime("%Y-%m-%d %H:%M:%S %z")}))
+            tmp.replace(self.remote_file)
+        self.operator_keys.log("remote session started: " + exercise, n, operator, where)
+        return 200, {"session": n}
 
     def video(self, s: str, e: str, f: str) -> Path | None:
         sdir = self.session_dir(s)
@@ -522,6 +585,8 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/tunnel/(\d+)", path)
         if m:
             return self.tunnel(int(m.group(1)))
+        if path.startswith("/api/session/"):
+            return self.session_api(path)
         try:
             if path not in ("/reviewer", "/api/status", "/api/operator"):  # everything else: signed in, or at the station PC
                 kind, name = self.viewer()
@@ -602,6 +667,69 @@ class Handler(BaseHTTPRequestHandler):
             return f"signed in as <b>{html.escape(name)}</b> (operator) {out}"
         return ""
 
+    def json_answer(self, code: int, d: dict) -> None:
+        self.send(code, json.dumps(d).encode(), "application/json")
+
+    def session_api(self, path: str) -> None:
+        """sessions through the station's server, for an operator's key (Authorization: Bearer; issue #87):
+        POST /api/session {"exercise": "pick"}   starts a practice exercise in the simulation, answers {"session": n}
+        GET  /api/session/<n>/console?from=<k>   its console from byte k: {"text", "next", "running"}
+        POST /api/session/<n>/enter              the Enter key of a session (acknowledge, start-up reference)
+        POST /api/session/<n>/stop               ends it (as Ctrl-C: the program ends the exercise and stops)
+        Only the operator who started a session reaches it."""
+        stn, who = self.station, self.operator()
+        if not who:
+            return self.json_answer(401, {"error": "not an operator's key"})
+        if path == "/api/session":
+            if self.command != "POST":
+                return self.json_answer(405, {"error": "POST"})
+            try:
+                n = int(self.headers.get("Content-Length") or "0")
+                body = json.loads(self.rfile.read(n) if 0 < n <= 4096 else b"{}")
+            except ValueError:
+                body = {}
+            code, ans = stn.start_practice(who, str(body.get("exercise", "")) if isinstance(body, dict) else "",
+                                           f"the station server from {self.client_address[0]}")
+            return self.json_answer(code, ans)
+        m = re.fullmatch(r"/api/session/([^/]+)/(console|enter|stop)", path)
+        if not m:
+            return self.json_answer(404, {"error": "no such thing"})
+        n, what = m.groups()
+        d = _read_json(stn.remote_file)
+        if not isinstance(d, dict) or d.get("session") != n or d.get("operator") != who:
+            if not (NAME.match(n) and (stn.dir / "logs" / f"yam_{n}.console.txt").exists() and _started_by(stn, n) == who):
+                return self.json_answer(404, {"error": f"no session {n} of {who} here"})
+        running = stn.program_running(n)
+        if what == "console":
+            q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            try:
+                k = max(0, int(q.get("from", ["0"])[0]))
+            except ValueError:
+                k = 0
+            f = stn.dir / "logs" / f"yam_{n}.console.txt"
+            try:
+                with f.open("rb") as fh:
+                    fh.seek(k)
+                    chunk = fh.read(65536)
+            except OSError:
+                chunk = b""
+            return self.json_answer(200, {"text": chunk.decode(errors="replace"), "next": k + len(chunk), "running": running})
+        if self.command != "POST":
+            return self.json_answer(405, {"error": "POST"})
+        if not running:
+            stn.remote_session()  # its note goes
+            return self.json_answer(409, {"error": f"session {n} has ended"})
+        import signal
+
+        sig = signal.SIGUSR1 if what == "enter" else signal.SIGINT
+        try:
+            os.kill(stn.program_pid(n), sig)
+        except OSError as e:
+            return self.json_answer(500, {"error": str(e)})
+        if what == "stop":
+            stn.operator_keys.log("remote session stopped", n, who, f"the station server from {self.client_address[0]}")
+        return self.json_answer(200, {"ok": True})
+
     def tunnel(self, port: int) -> None:
         """GET /tunnel/<port> with Upgrade: teleop-tunnel and an operator's key (issue #85): after "101 Switching
         Protocols" the connection carries bytes both ways to that port on this PC, as an ssh -L tunnel did. Only to the
@@ -677,6 +805,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.refuse_host()
         path = unquote(self.path.split("?", 1)[0])
         stn = self.station
+        if path == "/api/session" or path.startswith("/api/session/"):
+            return self.session_api(path)
         if path == "/reviewer":
             form = self.read_form()
             if form is None:
@@ -798,6 +928,14 @@ def tailscale_ip() -> str | None:
         return None
     ip = r.stdout.split()[0] if r.returncode == 0 and r.stdout.split() else None
     return ip if ip and re.fullmatch(r"100\.\d+\.\d+\.\d+", ip) else None
+
+
+def _started_by(stn: Station, n: str) -> str:
+    """who started session n through this server (from the log), or "" """
+    for e in reversed(stn.operator_keys.entries()):
+        if e.get("name") == n and str(e.get("what", "")).startswith("remote session started"):
+            return str(e.get("by", ""))
+    return ""
 
 
 def splice(a, b, a_buffered=None) -> None:
