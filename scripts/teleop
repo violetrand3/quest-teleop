@@ -280,6 +280,9 @@ lab_same_as() {   # the lab-side programs on the lab host are exactly those of c
   (cd "$P" && for x in $f; do   # a program this checkout has but that commit did not have yet is not compared
      git cat-file -e "$1:$x" 2>/dev/null && echo "$(git show "$1:$x" | sha256sum | cut -d' ' -f1)  $x"; done) \
     | ssh "${SSHO[@]}" "$LAB_HOST" "cd ~/$LAB_DIR 2>/dev/null && sha256sum -c --quiet > /dev/null 2>&1"; }
+lab_is_head() {   # the lab host's installed copy is this checkout's commit (by the version it notes)
+  local v; v=$(lab_version | head -1); v=${v%% *}
+  [ -n "$v" ] && [ "$(git -C "$P" rev-parse -q --verify "$v^{commit}" 2> /dev/null)" = "$(git -C "$P" rev-parse HEAD)" ]; }
 lab_order() {   # how the lab copy relates to this checkout: older, newer, same, unknown
   local v h c; v=$1; h=${v%% *}
   if [ -z "$v" ] || [[ "$v" == *"not committed"* ]] || ! git -C "$P" rev-parse -q --verify "$h^{commit}" > /dev/null; then
@@ -369,7 +372,16 @@ demos_page_up() {   # the station's demos page (scripts/ops/station_service.sh),
 }
 lab_check() {   # stops when the lab host would run different programs than this checkout (at the station PC: installs a newer one)
   local d v; d=$(lab_differs)
-  [ -z "$d" ] && return 0
+  if [ -z "$d" ]; then
+    # the station's release is installed whole, also when the session's own programs are the same: a promotion that
+    # changed only the station server or its start script was otherwise never installed (issue #99)
+    if release_tip && ! lab_is_head; then
+      v=$(lab_version | head -1)
+      echo "Installing the newest $RELEASE_BRANCH ($(version_here | tr -d '\n')) on the lab host first; it has ${v:-nothing recorded} ..."
+      (lab_sync --overwrite) || die "installing $RELEASE_BRANCH did not work (above)"
+    fi
+    return 0
+  fi
   if release_tip; then   # the station's release: installed over whatever is there (a version tried in the simulation, an older release)
     v=$(lab_version | head -1)
     echo "Installing the newest $RELEASE_BRANCH ($(version_here | tr -d '\n')) on the lab host first; it has ${v:-nothing recorded} ..."
