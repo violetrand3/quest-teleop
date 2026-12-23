@@ -240,6 +240,11 @@ def _status(st: Station, installed: str, found: list[tuple[str, int]], server: s
 
 
 def server_url(st: Station) -> str:
+    """the station's server; TELEOP_SERVER_URL=http://127.0.0.1:18800/ reaches it another way, e.g. through
+    ssh -N -L 18800:127.0.0.1:8800 <station PC> while a network rule keeps its port closed (issue #94)"""
+    o = os.environ.get("TELEOP_SERVER_URL", "").strip()
+    if re.fullmatch(r"https?://[\w.\-\[\]:]+/?", o):
+        return o.rstrip("/") + "/"
     h = st.host.split("@", 1)[-1]
     return f"http://{'127.0.0.1' if is_local(st.host) else h}:{st.port}/"
 
