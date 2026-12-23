@@ -49,8 +49,10 @@ SAME_S = 0.25  # s: a tool at the very same place is waited for this long before
 # tool moves in steps, several looks apart)
 SMOOTH_PER_HES_M = 25.0  # mark points per hesitation per metre moved
 SMOOTH_PER_STOP = 5.0  # mark points per safety stop
-# Information only: it is shown with each result and does not decide a pass (issue #64). The numbers above were
-# checked against the hand movements of a first real try (2026-12-22): a calm reach scores about 90.
+# Not shown, and does not decide a pass (issues #64, #69): with the live arm (its speed limit, slowing near each
+# target) fast clean passes scored 18/100 on 2026-12-22, though their hand movements replay at about 90. Each
+# result keeps the mark and each arm's tool trace (TRACE_HZ), so the numbers above can be tuned on real tries.
+TRACE_HZ = 15.0  # the tool trace kept with each result: this many positions a second per arm
 
 
 @dataclass
@@ -65,11 +67,21 @@ class Smoothness:
     _last: dict = field(default_factory=dict)  # per arm: (time, position)
     _v: dict = field(default_factory=dict)  # per arm: the speed over the last SPEED_WINDOW_S
     _recent: dict = field(default_factory=dict)  # per arm: the looks of the last SPEED_WINDOW_S
+    trace: dict = field(default_factory=dict)  # per arm: [s since the first look, x, y, z, side grip held 0/1], TRACE_HZ
+    _t0: float | None = None
+    _traced: dict = field(default_factory=dict)  # per arm: when its trace last took a position
     _peak: dict = field(default_factory=dict)  # per arm: the top speed of this movement
     _slow: dict = field(default_factory=dict)  # per arm: since when it is slow (after moving)
 
     def look(self, now_s: float, tool: Mapping[str, Sequence[float]], clutch: Mapping[str, bool] | None = None) -> None:
+        if self._t0 is None:
+            self._t0 = now_s
         for arm, p in tool.items():
+            tr = self.trace.setdefault(arm, [])
+            if not tr or now_s - self._traced[arm] >= 1.0 / TRACE_HZ - 1e-6:
+                self._traced[arm] = now_s
+                tr.append([round(now_s - self._t0, 3), *(round(float(v), 4) for v in p[:3]),
+                           int(bool((clutch or {}).get(arm, False)))])
             last = self._last.get(arm)
             if last is not None and math.dist(p, last[1]) < 1e-6 and now_s - last[0] < SAME_S:
                 continue  # not a new position yet (the simulated tool moves in steps): nothing to judge
@@ -105,7 +117,8 @@ class Smoothness:
     def result(self, safety_stops: int = 0) -> dict:
         m = sum(self.path_m.values())
         return {"mark": self.mark(safety_stops), "hesitations": self.hesitations,
-                "moved_m": round(m, 3), "safety_stops": safety_stops}
+                "moved_m": round(m, 3), "safety_stops": safety_stops, "shown": False, "trace_hz": TRACE_HZ,
+                "trace": self.trace}
 
     def words(self, safety_stops: int = 0) -> str:
         return (f"Smoothness {self.mark(safety_stops)}/100 (information, not part of the pass): {self.hesitations} "
@@ -1143,8 +1156,8 @@ def make(name: str, start: Mapping[str, Sequence[float]], middle_y: float = 0.0,
 
 
 def summary(ex) -> str:
-    """the exercise's own summary, and how smoothly the arms moved"""
-    return f"{ex.summary()} {ex.smooth.words(ex.held_events)}"
+    """the exercise's summary (the smoothness mark is kept in the result, not shown until tuned: issue #69)"""
+    return ex.summary()
 
 
 # ---- the practice panel in the headset (issue #65): the task, how far along, and the result --------------------------
@@ -1163,7 +1176,6 @@ def panel(ex, now_s: float, tool: Mapping[str, Sequence[float]], ends_in: float 
             "now": "" if done else re.sub(r" \| \d+ s$", "", ex.status(now_s, tool)),
             "t": round(t), "limit": r.get("time_limit_s"), "started": ex.t0 is not None, "done": done,
             "passed": bool(r.get("passed")), "result": ex.summary().split(": ", 1)[-1] if done else "",
-            "smoothness": ex.smooth.words(ex.held_events) if done else "",
             "ends_in": None if ends_in is None else max(0, math.ceil(ends_in))}
 
 

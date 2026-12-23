@@ -422,9 +422,7 @@ function drawPractice(p) {
     g.font = "800 120px system-ui, sans-serif"; g.fillStyle = p.passed ? "#7dff9a" : "#ff8a8a";
     g.fillText(p.passed ? "PASS" : "NOT PASSED", 32, 96);
     g.font = "30px system-ui, sans-serif"; g.fillStyle = "#e6eef5";
-    const y = wrapText(g, p.result, 32, 240, W - 64, 38, 3);
-    g.font = "26px system-ui, sans-serif"; g.fillStyle = "#b8c6d2";
-    wrapText(g, p.smoothness, 32, y + 8, W - 64, 32, 2);
+    wrapText(g, p.result, 32, 240, W - 64, 38, 4);
     g.font = "600 36px system-ui, sans-serif"; g.fillStyle = "#fff";
     g.fillText(p.ends_in > 0 ? `Finished: this exercise ends by itself in ${p.ends_in} s` : "Finished: ending ...", 32, H - 60);
   } else {

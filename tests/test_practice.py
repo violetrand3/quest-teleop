@@ -608,20 +608,25 @@ class Smoothness(unittest.TestCase):
         self.assertEqual(practice.Smoothness(path_m={"left": 0.1}, hesitations=10).mark(), 0)
         self.assertIn("information, not part of the pass", sm.words(2))
 
-    def test_every_exercise_keeps_it_in_its_result(self):
+    def test_every_exercise_keeps_it_in_its_result_but_does_not_show_it(self):
         for name in practice.EXERCISES:
             ex = practice.make(name, START)
             self.assertIn("smoothness", ex.result(), name)
-            self.assertIn("Smoothness", practice.summary(ex), name)
+            self.assertFalse(ex.result()["smoothness"]["shown"], name)
+            self.assertNotIn("Smoothness", practice.summary(ex), name)
         ex = practice.make("reach", START)
-        t = ex.current
-        for i in range(30):  # the tool moving 6 cm/s toward the first target, then a stutter
-            p = (START["left"][0] + 0.004 * i, START["left"][1], START["left"][2])
-            ex.update(i / 15, {"left": p}, clutch={"left": True})
-        self.assertGreater(ex.result()["smoothness"]["moved_m"], 0.05)
+        for i in range(30):  # the tool moving 6 cm/s, looked at 30 times a second
+            p = (START["left"][0] + 0.002 * i, START["left"][1], START["left"][2])
+            ex.update(i / 30, {"left": p}, clutch={"left": i < 20})
+        sm = ex.result()["smoothness"]
+        self.assertGreater(sm["moved_m"], 0.03)
+        tr = sm["trace"]["left"]
+        self.assertEqual(len(tr), 15)  # 15 a second, 1 s
+        self.assertEqual(tr[0], [0.0, START["left"][0], START["left"][1], START["left"][2], 1])
+        self.assertEqual(tr[-1][4], 0)  # the side grip let go by then
         with tempfile.TemporaryDirectory() as d:
             practice.save(ex, Path(d) / "r.json")
-            self.assertIn("smoothness", json.loads((Path(d) / "r.json").read_text()))
+            self.assertEqual(json.loads((Path(d) / "r.json").read_text())["smoothness"]["trace"]["left"], tr)
 
 
 class Panel(unittest.TestCase):
@@ -650,7 +655,8 @@ class Panel(unittest.TestCase):
         p = practice.panel(ex, 150.0, {"left": START["left"]}, ends_in=7.2)
         self.assertEqual((p["done"], p["passed"], p["t"], p["ends_in"], p["now"]), (True, True, 48, 8, ""))
         self.assertIn("all 8 targets in 48 s", p["result"])
-        self.assertIn("Smoothness", p["smoothness"])
+        self.assertNotIn("smoothness", p)
+        self.assertNotIn("Smoothness", p["result"])
         self.assertNotIn("Ctrl-C", ex.status(150.0, {"left": START["left"]}))
 
 

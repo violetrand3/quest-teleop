@@ -196,7 +196,7 @@ the terminal, for someone watching from the PC).
 
 A practice panel under the status strip shows the exercise's task, how many targets or blocks are done, the next
 step and the time against the limit. Once the exercise is done it shows PASS (green) or NOT PASSED (red) with the
-result and the smoothness mark, and the session ends by itself 10 seconds later; the result is saved first. Ctrl-C
+result, and the session ends by itself 10 seconds later; the result is saved first. Ctrl-C
 still ends it at any time.
 
 - `pick` (pick and place): a yellow block lies on the desk. Bring the open gripper around it, press the trigger to
@@ -225,10 +225,9 @@ still ends it at any time.
   most your hand moved in one grip) are shown as information; a long reach is fine. The re-grip advice comes from 40
   cm of hand movement in one grip.
 
-Every exercise also gives a smoothness mark out of 100 at its end, kept with its result, as information (it does
-not decide a pass): 100, less 25 for each stop-and-go per metre moved (a quick slow-down and speed-up in the middle
-of a movement) and 5 for each safety stop. Slow fine positioning, pauses of more than 0.3 s and re-gripping do not
-count against it.
+Every exercise also works out a smoothness mark (stop-and-go per metre moved, and safety stops). It is kept in the
+result file but not shown, and does not decide a pass, until it has been tuned on real tries; the result file also
+keeps each arm's tool positions over time (15 a second, with whether its side grip was held) for that.
 - `reach`: a ball appears, blue for the left arm, orange for the right; bring that arm's gripper tip into it and hold
   it there half a second, then the next one appears. Four balls per arm, around where each arm starts. A warm-up.
 
