@@ -990,6 +990,13 @@ PY
     else echo "All of them are already committed here."; fi;;
   nero-sim)   # simulated arms: no arm moves; the lab's cameras are shown (YAM_HEADSET=web: in the headset, the D415 as a 3D scene)
     release_update
+    if [ "${TELEOP_REMOTE:-0}" = 1 ]; then   # from a PC without ssh access (issue #89): the station's server does the lab's part
+      ps -eo args | grep -q '[b]ash .*teleop_live_session\|[b]ash .*yam_session' && die "another session is running on this PC; end it first"
+      [ "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"' | wc -l)" = 1 ] || die "need exactly one headset on USB (adb devices)"
+      headset_battery
+      n=nerosim_$(date +%Y%m%d-%H%M%S); echo "$n" > "$R/current_yam_session"
+      exec "$BASH" "$P/scripts/ops/yam_session.sh" "$n"
+    fi
     LAB_STARTS=$YAM_STARTS; lab_check; yam_free
     lab "test -x $YAM_PYTHON" || die "no NERO environment on $LAB_HOST ($YAM_PYTHON): scripts/teleop nero-setup first"
     lab "test -f $YAM_CELL/scene.xml" || die "RoboCore's compiled cell of the lab is not where NERO_CELL says ($YAM_CELL) on $LAB_HOST"

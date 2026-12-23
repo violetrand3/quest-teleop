@@ -329,7 +329,22 @@ only the exercise's name. `POST /api/session {"exercise": "pick"}` starts it and
 `GET /api/session/<name>/console?from=<byte>` reads its console as it is written; `POST /api/session/<name>/enter` and
 `.../stop` are the Enter key and Ctrl-C. Only the operator who started a session reaches it, one session runs at a time
 (also refused while a session started over ssh runs), and starts and stops are in the reviewer log. `scripts/teleop
-practice` does all this by itself in the next step of #21; until then these are for testing.
+practice` does all this by itself (issue #89, below).
+
+**Practising from a PC without ssh access** (a trainee outside the lab; issue #89). Such a PC needs only Tailscale
+access to the station server's port, a headset, this repository, and an operator key saved once with
+`scripts/teleop key <station>`. Then the same command as in the lab:
+
+```
+scripts/teleop practice nero-lab pick
+```
+
+It finds that this PC cannot reach the station over ssh, and goes through the station's server: the server starts the
+exercise in its simulation with the station's own settings, the session's console comes back here, Enter and Ctrl-C
+work as usual, and the headset's data goes through the server's port (`scripts/station_tunnel.py`). Nothing is
+installed from this PC: the station runs its own version (a difference is noted). It is the simulation only, NERO
+stations only for now, one session at a time on the station. The lab cameras are not shown (not needed in the
+simulation). `--remote` takes this way also from a PC that has ssh access (for testing).
 
 ### Who recorded what: a folder per person
 
