@@ -123,19 +123,29 @@ def _expand(s: str, v: dict[str, str]) -> str:
     return _EXPAND.sub(one, s)
 
 
-def _read_station(settings: Path, f: Path) -> tuple[bool, list[str], str]:
-    """(read, [TITLE, ROBOT, HOST, DIR, PORT], why not): by bash as the launcher reads it, or without bash"""
+def _read_station(settings: Path, f: Path, mine: Path | None = None) -> tuple[bool, list[str], str]:
+    """(read, [TITLE, ROBOT, HOST, DIR, PORT], why not): by bash as the launcher reads it, or without bash. mine: this
+    person's own settings (config/my_settings.conf), read after the shared ones as the session scripts read them, so a
+    station file's HOST=${NERO_LAB_HOST:-} finds an address set there (2026-12-24: the NERO PC's own checkout had its
+    NERO_LAB_HOST=localhost only there, and scripts/teleop rig found no usable station); its own TITLE ... PORT are
+    not the station's"""
     keys = ("TITLE", "ROBOT", "HOST", "DIR", "PORT")
+    mine = mine if mine is not None and mine.exists() else None
     if shutil.which("bash") is None:
         try:
             env = {k: x for k, x in os.environ.items() if k not in keys}  # a HOST of the shell's is not the station's
             env = read_shell_vars(settings.read_text(), env) if settings.exists() else env
+            if mine is not None:
+                kept = {k: env[k] for k in keys if k in env}
+                env = {k: x for k, x in read_shell_vars(mine.read_text(), env).items() if k not in keys} | kept
             v = read_shell_vars(f.read_text(), env)
         except OSError as e:
             return False, [], str(e)
         return True, [v.get(k) or ("8800" if k == "PORT" else "") for k in keys], ""
-    script = 'unset TITLE ROBOT HOST DIR PORT; . "$1" > /dev/null 2>&1; . "$2" || exit 3; printf "%s\\0" "${TITLE:-}" "${ROBOT:-}" "${HOST:-}" "${DIR:-}" "${PORT:-8800}"'
-    r = subprocess.run(["bash", "-c", script, "-", str(settings), str(f)], capture_output=True, text=True)
+    script = ('unset TITLE ROBOT HOST DIR PORT; . "$1" > /dev/null 2>&1; '
+              '_mine() { local TITLE ROBOT HOST DIR PORT; . "$1" > /dev/null 2>&1; }; [ -n "$3" ] && _mine "$3"; '
+              '. "$2" || exit 3; printf "%s\\0" "${TITLE:-}" "${ROBOT:-}" "${HOST:-}" "${DIR:-}" "${PORT:-8800}"')
+    r = subprocess.run(["bash", "-c", script, "-", str(settings), str(f), str(mine or "")], capture_output=True, text=True)
     if r.returncode != 0:
         return False, [], r.stderr.strip()[:200]
     return True, (r.stdout.split("\0") + [""] * 5)[:5], ""
@@ -145,13 +155,15 @@ PROFILES = robots.load()
 ROBOTS = {name: r.title for name, r in PROFILES.items()}  # the profiles (after the file readers above: robots.py reads them with it)
 
 
-def load(settings: Path = SETTINGS, stations_dir: Path = STATIONS_DIR, mine: Path = MY_STATIONS) -> list[Station]:
+def load(settings: Path = SETTINGS, stations_dir: Path = STATIONS_DIR, mine: Path = MY_STATIONS,
+         my_settings: Path | None = MY_SETTINGS) -> list[Station]:
     """Every station file, worked out as the launcher would (the settings first, then the station), with the
     operator's own address for it"""
     out, addr = [], my_addresses(mine)
     for f in sorted(stations_dir.glob("*.conf")):
         name = f.stem
-        ok, vals, why = _read_station(settings, f)
+        own = my_settings if os.environ.get("TELEOP_NO_MY_SETTINGS") != "1" else None  # (as scripts/ops/settings.sh)
+        ok, vals, why = _read_station(settings, f, own)
         if not ok:
             out.append(Station(name, "", "", "", "", problem=f"cannot read {f.name}: {why}"))
             continue
