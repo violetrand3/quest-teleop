@@ -289,6 +289,16 @@ shows it ("reviewer log", `/log`). If `reviewers.json` is changed any other way 
 red. With one shared account on the station PC this makes a wrong change visible, not impossible: that needs a
 separate account per person there.
 
+### Who can see the demos page
+
+At the station PC itself (or through an ssh tunnel to it) the page opens without signing in, as before. From any
+other PC it asks to sign in first, with a reviewer's or an operator's key (issue #82); the browser then remembers it:
+
+- **Reviewers** see everything, accept and reject demos, and see the reviewer and operator log.
+- **Operators** watch and download the demos. For now they see everyone's (`OPERATORS_SEE_ALL` in
+  scripts/station_server.py); later only their own. They do not see the log.
+- **Without a key**, only the sign-in page, and the station's state that `scripts/teleop check` reads (`/api/status`).
+
 ### Operator keys (for sessions through the station server)
 
 Each operator can have a personal key for a station, so that later they can run sessions through the station's
