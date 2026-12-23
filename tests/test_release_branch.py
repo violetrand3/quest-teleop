@@ -75,7 +75,7 @@ class Launcher(Repo):
     def run_fn(self, body: str, cwd: Path | None = None, **env: str) -> subprocess.CompletedProcess:
         script = ('die() { echo "STOP: $*"; exit 2; }\nnote() { echo "  - $*"; }\n'
                   'version_here() { git -C "$P" log -1 --format="%h %cs"; }\n'
-                  + functions("release_fetch", "release_clean", "release_tip", "release_notes", "release_update", "release_gate")
+                  + functions("release_remote", "release_fetch", "release_clean", "release_tip", "release_notes", "release_update", "release_gate")
                   + "\n" + body)
         e = dict(GIT_ENV, P=str(cwd or self.co), RELEASE_BRANCH="nero-stable", TELEOP_UNRELEASED="")
         e.update(env)
@@ -216,7 +216,7 @@ class Rollback(Repo):
         [head] = self.branches("rollback-nero-stable-")
         self.merge_pr(head, 20)
         script = ('die() { echo "STOP: $*"; exit 2; }\nnote() { echo "  - $*"; }\n'
-                  + functions("release_fetch", "release_clean", "release_tip", "release_notes", "release_update", "release_gate")
+                  + functions("release_remote", "release_fetch", "release_clean", "release_tip", "release_notes", "release_update", "release_gate")
                   + '\nARGV=("$@"); release_update; echo "NOT AGAIN"')
         r = subprocess.run(["bash", "-c", script, "teleop", "nero-record"], capture_output=True, text=True,
                            env=dict(GIT_ENV, P=str(self.co), RELEASE_BRANCH="nero-stable"))
@@ -271,6 +271,43 @@ class Rollback(Repo):
         body = gh[0][gh[0].index("--body") + 1]
         self.assertIn("- #7 Slower start", body)
         self.assertEqual(self.github(), before)  # the release branch moves only when the pull request is merged
+
+
+class AnotherRemote(Rollback):
+    """a laptop whose origin is a personal copy without the release branch, and the team repository under another
+    name (issue #77): the release commands find the remote that has the branch"""
+
+    def setUp(self):
+        super().setUp()
+        self.git("init", "-q", "--bare", str(self.d / "mine.git"))
+        self.git("remote", "rename", "origin", "team", cwd=self.ops)
+        self.git("remote", "add", "origin", str(self.d / "mine.git"), cwd=self.ops)
+        self.git("push", "-q", "origin", "HEAD:refs/heads/my-work", cwd=self.ops)
+        self.git("config", "--unset", "branch.nero-stable.remote", cwd=self.ops)
+
+    def test_rollback_and_promote_use_the_team_remote(self):
+        rc, said, gh = self.run_cmd("rollback")
+        self.assertEqual(rc, 0, said)
+        self.assertIn("the release branch on team", said)
+        self.assertEqual(len(self.branches("rollback-nero-stable-")), 1)  # pushed to the team repository
+        self.assertEqual(self.git("for-each-ref", "refs/heads/rollback-*", cwd=self.d / "mine.git"), "")
+
+    def test_the_session_start_updates_from_the_team_remote(self):
+        self.promote(8, "Gentler start", "v3")
+        self.git("config", "branch.nero-stable.remote", "team", cwd=self.ops)  # what git pull -u team sets
+        script = ('die() { echo "STOP: $*"; exit 2; }\nnote() { echo "  - $*"; }\n'
+                  + functions("release_remote", "release_fetch", "release_clean", "release_tip", "release_notes", "release_update")
+                  + '\nARGV=("$@"); release_update; echo "NOT AGAIN"')
+        r = subprocess.run(["bash", "-c", script, "teleop", "nero-record"], capture_output=True, text=True,
+                           env=dict(GIT_ENV, P=str(self.ops), RELEASE_BRANCH="nero-stable"))
+        self.assertIn("#8 Gentler start", r.stdout, r.stdout + r.stderr)
+        self.assertIn("RAN v3 nero-record", r.stdout)
+
+    def test_without_tracking_it_finds_the_remote_that_has_the_branch(self):
+        script = functions("release_remote") + '\nrelease_remote; echo "R=$_RELEASE_REMOTE"'
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                           env=dict(GIT_ENV, P=str(self.ops), RELEASE_BRANCH="nero-stable"))
+        self.assertIn("R=team", r.stdout, r.stderr)
 
 
 class EveryRobot(unittest.TestCase):

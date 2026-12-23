@@ -298,15 +298,27 @@ lab_order() {   # how the lab copy relates to this checkout: older, newer, same,
 # A station's release branch (RELEASE_BRANCH in its config/stations/ file; issue #47): the versions promoted for its real
 # arms, by a pull request from the development branch. A checkout on it is brought to the newest one at each session
 # start, and the real arms run only that version (or, with TELEOP_UNRELEASED=1, one being tried, saying so).
-release_fetch() {   # once per run: GitHub's newest RELEASE_BRANCH into origin/RELEASE_BRANCH, and its rollback tags (fails without GitHub)
+release_remote() {   # the git remote with RELEASE_BRANCH (issue #77): the one it tracks, else the first that has it
+  # (origin first), else origin. A laptop whose origin is a personal copy finds the team repository's remote.
+  [ -n "${_RELEASE_REMOTE:-}" ] && return 0
+  _RELEASE_REMOTE=$(git -C "$P" config "branch.$RELEASE_BRANCH.remote" 2> /dev/null)
+  if [ -z "$_RELEASE_REMOTE" ]; then
+    local r
+    for r in origin $(git -C "$P" remote 2> /dev/null | grep -vx origin); do
+      git -C "$P" ls-remote --exit-code --heads "$r" "$RELEASE_BRANCH" > /dev/null 2>&1 && { _RELEASE_REMOTE=$r; break; }
+    done
+  fi
+  _RELEASE_REMOTE=${_RELEASE_REMOTE:-origin}; }
+release_fetch() {   # once per run: GitHub's newest RELEASE_BRANCH into <remote>/RELEASE_BRANCH, and its rollback tags (fails without GitHub)
   [ -n "${_RELEASE_FETCHED:-}" ] && return "$_RELEASE_FETCHED"
-  git -C "$P" fetch -q origin "+refs/heads/$RELEASE_BRANCH:refs/remotes/origin/$RELEASE_BRANCH" \
+  release_remote
+  git -C "$P" fetch -q "$_RELEASE_REMOTE" "+refs/heads/$RELEASE_BRANCH:refs/remotes/$_RELEASE_REMOTE/$RELEASE_BRANCH" \
     "+refs/tags/rollback/$RELEASE_BRANCH/*:refs/tags/rollback/$RELEASE_BRANCH/*" 2> /dev/null; _RELEASE_FETCHED=$?; return "$_RELEASE_FETCHED"; }
 release_clean() { [ -z "$(git -C "$P" status --porcelain -uno -- scripts tests config docs ':!config/teleop_session.conf' 2> /dev/null)" ]; }
 release_tip() {   # 0: this checkout is the newest RELEASE_BRANCH (as last fetched), with nothing changed
   [ -n "${RELEASE_BRANCH:-}" ] && [ "$(git -C "$P" branch --show-current 2> /dev/null)" = "$RELEASE_BRANCH" ] && release_clean || return 1
   release_fetch
-  [ "$(git -C "$P" rev-parse HEAD)" = "$(git -C "$P" rev-parse -q --verify "origin/$RELEASE_BRANCH")" ]; }
+  [ "$(git -C "$P" rev-parse HEAD)" = "$(git -C "$P" rev-parse -q --verify "$_RELEASE_REMOTE/$RELEASE_BRANCH")" ]; }
 release_notes() {   # the pull requests merged from $1 to $2, one line each
   local c n=0 subj
   for c in $(git -C "$P" log --merges --format=%H "$1..$2" 2> /dev/null); do
@@ -317,12 +329,12 @@ release_notes() {   # the pull requests merged from $1 to $2, one line each
 release_update() {   # a checkout on RELEASE_BRANCH, behind GitHub's: brought to the newest one, then this command runs again from it
   [ -n "${RELEASE_BRANCH:-}" ] && [ "$(git -C "$P" branch --show-current 2> /dev/null)" = "$RELEASE_BRANCH" ] || return 0
   release_fetch || { note "cannot reach GitHub: not checked for a newer $RELEASE_BRANCH"; return 0; }
-  local old new; old=$(git -C "$P" rev-parse HEAD); new=$(git -C "$P" rev-parse -q --verify "origin/$RELEASE_BRANCH") || return 0
+  local old new; old=$(git -C "$P" rev-parse HEAD); new=$(git -C "$P" rev-parse -q --verify "$_RELEASE_REMOTE/$RELEASE_BRANCH") || return 0
   [ "$old" = "$new" ] && return 0
   if ! git -C "$P" merge-base --is-ancestor HEAD "$new"; then
     # GitHub's is older: rolled back (scripts/teleop rollback, issue #48), when a rollback tag holds this version
     [ -n "$(git -C "$P" tag --list "rollback/$RELEASE_BRANCH/*" --contains HEAD 2> /dev/null)" ] && git -C "$P" merge-base --is-ancestor "$new" HEAD \
-      || die "this checkout's $RELEASE_BRANCH has commits that GitHub's has not: it is only ever updated from GitHub (git status; git log origin/$RELEASE_BRANCH..)"
+      || die "this checkout's $RELEASE_BRANCH has commits that GitHub's has not: it is only ever updated from GitHub (git status; git log $_RELEASE_REMOTE/$RELEASE_BRANCH..)"
     release_clean || die "$RELEASE_BRANCH was rolled back on GitHub, but this checkout has changes that are not committed (git status): put them aside first"
     git -C "$P" reset -q --keep "$new" || die "going back to the rolled-back $RELEASE_BRANCH failed"
     echo "$RELEASE_BRANCH was ROLLED BACK on GitHub: this checkout goes back to $(git -C "$P" log -1 --format='%h %cs'). Taken out:"

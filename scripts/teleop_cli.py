@@ -153,9 +153,31 @@ def release_notes(old: str, new: str) -> list[str]:
     return out or [f"    {git('rev-list', '--count', f'{old}..{new}') or '?'} commit(s)"]
 
 
+_REMOTES: dict[str, str] = {}
+
+
+def release_remote(branch: str) -> str:
+    """the git remote with the release branch (issue #77, as scripts/teleop's release_remote): the one the branch tracks,
+    else the first remote that has it (origin first), else origin. A laptop whose origin is a personal copy of the
+    repository finds the team repository's remote."""
+    key = f"{ROOT}\n{branch}"
+    if key not in _REMOTES:
+        r = git("config", f"branch.{branch}.remote")
+        if not r:
+            names = git("remote").split()
+            for c in ["origin"] * ("origin" in names) + [n for n in names if n != "origin"]:
+                if subprocess.run(["git", "-C", str(ROOT), "ls-remote", "--exit-code", "--heads", c, branch],
+                                  capture_output=True).returncode == 0:
+                    r = c
+                    break
+        _REMOTES[key] = r or "origin"
+    return _REMOTES[key]
+
+
 def release_fetch(branch: str) -> bool:
-    """GitHub's branch into origin/<branch> (also when it moved back), and its rollback tags"""
-    return subprocess.run(["git", "-C", str(ROOT), "fetch", "-q", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}",
+    """GitHub's branch into <remote>/<branch> (also when it moved back), and its rollback tags"""
+    r = release_remote(branch)
+    return subprocess.run(["git", "-C", str(ROOT), "fetch", "-q", r, f"+refs/heads/{branch}:refs/remotes/{r}/{branch}",
                            f"+refs/tags/rollback/{branch}/*:refs/tags/rollback/{branch}/*"], capture_output=True).returncode == 0
 
 
@@ -163,9 +185,9 @@ def is_ancestor(a: str, b: str) -> bool:
     return subprocess.run(["git", "-C", str(ROOT), "merge-base", "--is-ancestor", a, b], capture_output=True).returncode == 0
 
 
-def _repo_slug() -> str:
-    """owner/name of the checkout's GitHub repository (from origin's address), or "" """
-    url = git("remote", "get-url", "origin")
+def _repo_slug(remote: str = "origin") -> str:
+    """owner/name of a remote's GitHub repository (from its address), or "" """
+    url = git("remote", "get-url", remote)
     m = re.search(r"github\.com[:/]([^/]+/[^/]+?)(?:\.git)?/?$", url)
     return m.group(1) if m else ""
 
@@ -186,10 +208,11 @@ def _release_pr(branch: str, base_tip: str, tree_of: str, parents: list[str], ki
         print(f"Could not make the {kind} commit: {r.stderr.strip()}", file=sys.stderr)
         return 1
     commit, head = r.stdout.strip(), f"{kind}-{branch}-{time.strftime('%Y%m%d-%H%M%S', time.gmtime())}"
-    if subprocess.run(["git", "-C", str(ROOT), "push", "-q", "origin", f"{commit}:refs/heads/{head}"]).returncode != 0:
-        print(f"Could not push the {kind} branch {head} to GitHub: nothing changed.", file=sys.stderr)
+    remote = release_remote(branch)
+    if subprocess.run(["git", "-C", str(ROOT), "push", "-q", remote, f"{commit}:refs/heads/{head}"]).returncode != 0:
+        print(f"Could not push the {kind} branch {head} to GitHub ({remote}): nothing changed.", file=sys.stderr)
         return 1
-    slug = _repo_slug()
+    slug = _repo_slug(remote)
     made = shutil.which("gh") and slug and subprocess.run(
         ["gh", "pr", "create", "-R", slug, "--base", branch, "--head", head, "--title", title,
          "--body", body + "\n\nMade by `scripts/teleop " + kind + "`."], capture_output=True, text=True)
@@ -248,7 +271,8 @@ def rollback(args: list[str]) -> int:
     if not release_fetch(branch):
         print(f"Cannot reach GitHub (git fetch of {branch} failed): nothing changed.", file=sys.stderr)
         return 1
-    tip = git("rev-parse", "-q", "--verify", f"origin/{branch}")
+    tip = git("rev-parse", "-q", "--verify", f"{release_remote(branch)}/{branch}")
+    print(f"(the release branch on {release_remote(branch)}: {git('remote', 'get-url', release_remote(branch))})")
     before = git("rev-parse", "-q", "--verify", f"{tip}^1")
     if not before:
         print(f"{branch} has no version before {tip[:7]}: nothing to go back to.", file=sys.stderr)
@@ -284,11 +308,13 @@ def promote(args: list[str]) -> int:
     st, branch, dev = _release_station(args[0])
     if st is None:
         return 2
-    if not release_fetch(branch) or subprocess.run(["git", "-C", str(ROOT), "fetch", "-q", "origin",
-                                                    f"+refs/heads/{dev}:refs/remotes/origin/{dev}"], capture_output=True).returncode:
+    r = release_remote(branch)
+    if not release_fetch(branch) or subprocess.run(["git", "-C", str(ROOT), "fetch", "-q", r,
+                                                    f"+refs/heads/{dev}:refs/remotes/{r}/{dev}"], capture_output=True).returncode:
         print(f"Cannot reach GitHub (git fetch of {branch} and {dev} failed): nothing changed.", file=sys.stderr)
         return 1
-    tip, new = git("rev-parse", f"origin/{branch}"), git("rev-parse", f"origin/{dev}")
+    tip, new = git("rev-parse", f"{r}/{branch}"), git("rev-parse", f"{r}/{dev}")
+    print(f"(the release branch on {r}: {git('remote', 'get-url', r)})")
     if git("rev-parse", f"{tip}^{{tree}}") == git("rev-parse", f"{new}^{{tree}}"):
         print(f"{branch} already has the files of {dev} ({new[:7]}): nothing to promote.")
         return 0
@@ -315,7 +341,7 @@ def release_check(branch: str, mode: str, argv: list[str]) -> tuple[bool, str]:
     run only the newest one, or with TELEOP_UNRELEASED=1 a version being tried. (on the newest release, why not)"""
     on_branch = git("branch", "--show-current") == branch
     fetched = release_fetch(branch)
-    head, tip = git("rev-parse", "HEAD"), git("rev-parse", "-q", "--verify", f"origin/{branch}")
+    head, tip = git("rev-parse", "HEAD"), git("rev-parse", "-q", "--verify", f"{release_remote(branch)}/{branch}")
     if on_branch and fetched and tip and head != tip:
         if not is_ancestor("HEAD", tip):
             # GitHub's is older: rolled back (scripts/teleop rollback, issue #48), when a rollback tag holds this version
