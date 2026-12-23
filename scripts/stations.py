@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import time
 import os
 import re
 import shutil
@@ -62,6 +63,7 @@ class Status:
     others: list[str] = dataclasses.field(default_factory=list)  # the other robots with a session on the same PC
     server: str = ""  # the station server's address when it answered ("": read over ssh)
     page: str = ""  # over ssh: the demos page's service, active | inactive | failed | none (not installed) | "" (not read)
+    bookings: list[dict] = dataclasses.field(default_factory=list)  # its bookings not over yet (issue #22)
 
 
 def my_addresses(path: Path = MY_STATIONS) -> dict[str, str]:
@@ -191,7 +193,7 @@ PAGE_ENV = 'export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}; '  # 
 PAGE_STATE = (PAGE_ENV + '[ -f ~/.config/systemd/user/' + PAGE_UNIT + ' ] && { systemctl --user is-active ' + PAGE_UNIT
               + ' 2>/dev/null || true; } || echo none')
 PROBE = ('cat ~/"$1"/SYNCED_FROM.txt 2>/dev/null | head -1; echo "--ps--"; ps -eo etimes=,args= 2>/dev/null; echo "--page--"; '
-         + PAGE_STATE)
+         + PAGE_STATE + '; echo "--bookings--"; cat ~/"$1"/bookings.json 2>/dev/null; true')
 
 
 def start_page(st: Station) -> str:
@@ -229,8 +231,14 @@ def status(st: Station, reached: bool, out: str, why: str) -> Status:
         return Status(False, why)
     head, _, ps = out.partition("--ps--\n")
     ps, _, page = ps.partition("--page--\n")
+    page, _, booked = page.partition("--bookings--\n")
     s = _status(st, head.strip(), sessions_in(ps.splitlines()))
     s.page = page.strip()
+    try:
+        s.bookings = sorted((b for b in json.loads(booked or "{}").get("bookings", []) if b["end"] > time.time()),
+                            key=lambda b: b["start"])
+    except (ValueError, AttributeError, KeyError, TypeError):
+        s.bookings = []
     return s
 
 
@@ -257,7 +265,9 @@ def from_server(st: Station, timeout: float = 3.0) -> Status | None:
         with urllib.request.urlopen(url + "api/status", timeout=timeout) as r:
             d = json.load(r)
         found = [(x["robot"], int(x["minutes"])) for x in d.get("sessions", [])]
-        return _status(st, str(d.get("installed", "")), found, url)
+        s = _status(st, str(d.get("installed", "")), found, url)
+        s.bookings = [b for b in d.get("bookings", []) if isinstance(b, dict) and {"operator", "start", "end"} <= set(b)]
+        return s
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -288,6 +298,9 @@ def describe(st: Station, s: Status | None, here: str) -> list[str]:
         ver = "programs the same version as this checkout"
     else:
         ver = f"programs {s.installed.split(',')[0]}, this checkout {here or '?'} (scripts/teleop install {st.name} installs it)"
+    held = next((b for b in s.bookings if b["start"] <= time.time() < b["end"]), None)
+    if held:
+        busy += f"; BOOKED by {held['operator']} until {time.strftime('%H:%M', time.localtime(held['end']))}"
     where = (f"    demos to watch and download: {s.server}" if s.server
              else "    (read over ssh: its station server did not answer from here)")
     return lines + [f"    online, {busy}; {ver}", where]

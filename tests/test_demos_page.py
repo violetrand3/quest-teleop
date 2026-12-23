@@ -32,7 +32,7 @@ class Probe(unittest.TestCase):
         with mock.patch.dict(os.environ, {"HOME": str(Path(__file__).parent)}):  # a home without the service file
             ok, out, _ = stations.probe("localhost", "no-such-dir")
         self.assertTrue(ok)
-        self.assertEqual(out.rpartition("--page--\n")[2].strip(), "none")
+        self.assertEqual(out.rpartition("--page--\n")[2].partition("--bookings--")[0].strip(), "none")
 
 
 class Check(unittest.TestCase):
