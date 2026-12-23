@@ -55,6 +55,13 @@ lab_end_lines() { ssh "${SSHO[@]}" "$H" "for i in \$(seq 1 $ENDWAIT); do grep -q
 lab_tunnel() { bg_exec ssh "${SSHO[@]:1}" -tt -o ExitOnForwardFailure=yes -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
   -L 127.0.0.1:$LINK_PORT:127.0.0.1:28766 -L 127.0.0.1:$VIEW_PORT:127.0.0.1:28767 $([ "$SCENE" = 1 ] && echo "-L 127.0.0.1:$SCENE_PORT:127.0.0.1:28768") "$H" "sleep infinity"; }
 TUNNEL_MARK="-L 127.0.0.1:$LINK_PORT:"   # in the tunnel's command line: it is ours (stopped at the end)
+lab_confirm() { scp -q "${SSHO[@]:1}" "$CONF" "$H:$L/confirm_$N.txt"; }   # the operator's confirmation, next to the program
+lab_demos_line() { ssh "${SSHO[@]}" "$H" "grep -m1 '^demos:' ~/$L/yam_$N.console.txt"; }
+lab_videos() { bash "$P/scripts/ops/episodes_videos.sh" "$N" >> "$D/yam_videos_$N.txt" 2>&1; }   # (it reaches the lab its own way)
+lab_clear_hint() {   # <arm>: how a latched arm fault is cleared, after looking at the arm
+  if [ "$LOCAL" = 1 ]; then echo "in another terminal on this PC: $NERO_TELE clear $1 && $NERO_TELE on $1"
+  else echo "in another terminal on this PC: ssh $H '$NERO_TELE clear $1 && $NERO_TELE on $1'"; fi
+}
 [ "${TELEOP_REMOTE:-0}" = 1 ] && { . "$P/scripts/ops/remote_mode.sh" || exit 2; }
 listening() {   # is something on this PC listening on 127.0.0.1:$1?  (ss on Linux; lsof where there is no ss: macOS)
   if command -v ss > /dev/null; then ss -ltn | grep -q "127.0.0.1:$1 "; else lsof -nP -iTCP:"$1" -sTCP:LISTEN 2> /dev/null | grep -q "127.0.0.1:$1 "; fi; }
@@ -103,10 +110,10 @@ finish() {   # $1 = notstarted: the lab program exited at start-up, so there is 
   [ "$SCENE" = 1 ] && adb -s "$S" reverse --remove tcp:$SCENE_PORT > /dev/null 2>&1
   python3 "$P/scripts/headset_power.py" release --serial "$S"   # controller_wait.py or the app's start kept it awake (prox_close)
   if [ "$REC" = 1 ]; then
-    msg "$(grep -m1 '^demos:' "$D/yam_end_$N.txt" 2>/dev/null || ssh "${SSHO[@]}" "$H" "grep -m1 '^demos:' ~/$L/yam_$N.console.txt")"
+    msg "$(grep -m1 '^demos:' "$D/yam_end_$N.txt" 2>/dev/null || lab_demos_line)"
     if [ "${MAKE_VIDEOS:-1}" = 1 ]; then
       msg "Making the videos on $H$([ "${COPY_DEMOS:-0}" = 1 ] && echo " and copying the demos here") ..."
-      if bash "$P/scripts/ops/episodes_videos.sh" "$N" >> "$D/yam_videos_$N.txt" 2>&1; then
+      if lab_videos; then
         [ "${COPY_DEMOS:-0}" = 1 ] && msg "Demos and videos on this PC: $P/data/episodes/$N/"
         demos_page
       else msg "The videos were not made; see $D/yam_videos_$N.txt"; fi
@@ -115,6 +122,7 @@ finish() {   # $1 = notstarted: the lab program exited at start-up, so there is 
 }
 
 demos_page() {   # where this session's demos are watched and downloaded: its station's server (scripts/station_server.py)
+  if [ "${TELEOP_REMOTE:-0}" = 1 ]; then msg "Watch and download the demos (signed in with your operator key): ${TELEOP_SERVER%/}/s/$N/"; return; fi
   local h=${H#*@} port=${TELEOP_STATION_PORT:-8800}
   [ "$LOCAL" = 1 ] && h=127.0.0.1
   if curl -s -m 4 -o /dev/null "http://$h:$port/api/status"; then msg "Watch and download the demos: http://$h:$port/s/$N/"
@@ -124,7 +132,7 @@ demos_page() {   # where this session's demos are watched and downloaded: its st
 
 msg "Starting the $ROBOT program on $H ($KIND) ..."
 lab_has_python || { msg "$([ "$ROBOT" = NERO ] && echo "The NERO environment's Python" || echo "I2RT's Python") ($LAB_PY) is not on $H. Ending."; exit 2; }
-if [ -n "$CONF" ]; then scp -q "${SSHO[@]:1}" "$CONF" "$H:$L/confirm_$N.txt" || { msg "cannot copy the confirmation to $H. Ending."; exit 2; }
+if [ -n "$CONF" ]; then lab_confirm || { msg "cannot copy the confirmation to $H. Ending."; exit 2; }
   ARMS="$ARMS --human-confirmation \"\$(tr '\n\"' '  ' < logs/confirm_$N.txt)\""; fi
 if [ "$REC" = 1 ]; then LAB_MSG=msg lab_record_args || exit 2; fi
 lab_start || { msg "The $ROBOT program could not be started. Ending."; exit 2; }
@@ -158,8 +166,7 @@ enter_pressed() {
       msg "NOT CLEARED: ${reply#not acknowledged: }" | cut -c1-400
       if [ "$ROBOT" = NERO ]; then
         for arm in left right; do
-          if [ "$LOCAL" = 1 ]; then cmd="$NERO_TELE clear $arm && $NERO_TELE on $arm"; else cmd="ssh $H '$NERO_TELE clear $arm && $NERO_TELE on $arm'"; fi
-          printf '%s' "$reply" | grep -q "$arm arm:" && msg "  the $arm arm, after looking at it, in another terminal on this PC: $cmd   then Enter here again"
+          printf '%s' "$reply" | grep -q "$arm arm:" && msg "  the $arm arm, after looking at it, $(lab_clear_hint $arm)   then Enter here again"
         done
       fi;;
     acknowledged:*) msg "Acknowledged: ${reply#acknowledged: }";;

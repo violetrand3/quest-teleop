@@ -908,6 +908,17 @@ SETUP
       [[ "${OPERATOR_NAME:-}" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] && [ -s "${TELEOP_CONFIRM_FILE:-}" ] || die "TELEOP_SERVER_START needs OPERATOR_NAME and TELEOP_CONFIRM_FILE"
       SERVER_START=1
     fi
+    if [ "${TELEOP_REMOTE:-0}" = 1 ]; then   # from a PC without ssh access (issue #119): the station's server asks the rig,
+      # then checks, brings up and starts it there with the station's settings (#117); this PC has the headset
+      [ "${TELEOP_REAL:-}" = "${1#nero-}" ] || die "TELEOP_REMOTE for the real arms needs TELEOP_REAL=${1#nero-} (scripts/teleop ${1#nero-} <station>)"
+      release_update
+      ps -eo args | grep -q '[b]ash .*teleop_live_session\|[b]ash .*yam_session' && die "another session is running on this PC; end it first"
+      [ "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"' | wc -l)" = 1 ] || die "need exactly one headset on USB (adb devices)"
+      headset_battery
+      n=$([ "$1" = nero-record ] && echo nerorec || echo nero)_$(date +%Y%m%d-%H%M%S); echo "$n" > "$R/current_yam_session"
+      printf '%s\n' "Remote operator ${OPERATOR_NAME:-?} asked for the real arms ($1) through the station's server at $(date '+%F %T %z'); the server records who confirmed it at the rig." > "$D/confirm_$n.txt"
+      exec "$BASH" "$P/scripts/ops/yam_session.sh" "$n" "$D/confirm_$n.txt" $([ "$1" = nero-record ] && echo rec)
+    fi
     release_update; release_gate
     # the server never installs (an install restarts the server itself): the installed copy must already be this version
     [ "$SERVER_START" = 0 ] || { [ -z "$(lab_differs)" ] && lab_is_head; } \
