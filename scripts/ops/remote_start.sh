@@ -12,7 +12,13 @@ case "$N$EXERCISE" in *[!a-z0-9_-]*) echo "a session or exercise name with other
 case "$OPERATOR" in ""|*[!a-z0-9_-]*) echo "not an operator's name: $OPERATOR"; exit 2;; esac
 [ -n "$EXERCISE" ] || { echo "no exercise"; exit 2; }
 [ -n "${TELEOP_STATION:-}" ] || { echo "TELEOP_STATION (the station) is not set"; exit 2; }
-. "$P/scripts/ops/settings.sh" || exit 2
+# The settings: an installed copy has no config/teleop_session.conf (the install leaves it out: on an operator's PC it
+# was that PC's own), so settings.sh is not used here. The shared file if it is there, then the station's own file,
+# which is installed and holds what differs on this station (issue #96). Never an operator's own settings.
+if [ -f "$P/config/teleop_session.conf" ]; then . "$P/config/teleop_session.conf" || exit 2; fi
+station_layer() { local TITLE ROBOT HOST DIR PORT; . "$1" || return 2; }   # its own names stay inside
+[ -f "$P/config/stations/$TELEOP_STATION.conf" ] || { echo "no station file config/stations/$TELEOP_STATION.conf"; exit 2; }
+station_layer "$P/config/stations/$TELEOP_STATION.conf" || exit 2
 # the NERO station's lab program, as scripts/teleop sets it up for nero-sim (its own settings: speed, scale, cell)
 export YAM_ROBOT=nero YAM_PYTHON=${NERO_PY:-"$P/.venv-nero/bin/python"} YAM_SPEED=${NERO_SPEED:-7.5} YAM_SCALE=${NERO_SCALE:-${YAM_SCALE:-0.667}}
 export YAM_CELL=${NERO_CELL:-'~/shamir-teleop/build/cell/$(tr -d "[:space:]" < ~/shamir-teleop/build/tmp/stack-cell-shamir)'}
