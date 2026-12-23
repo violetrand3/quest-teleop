@@ -359,6 +359,35 @@ class SettingsWithoutBash(unittest.TestCase):
         self.assertEqual((st.title, st.robot, st.host, st.dir, st.port, st.problem), ("NERO lab", "nero", "me@10.0.0.5", "nero-teleop", 8800, ""))
 
 
+class Reviewers(unittest.TestCase):
+    """adding or removing a reviewer asks for the operator's own reviewer key and sends it as input (issue #73)"""
+
+    def setUp(self):
+        self.st = stations.Station(name="nero-lab", title="NERO lab", host="tirth@100.64.0.9", dir="nero-teleop", robot="nero")
+
+    def run_it(self, args, key="the-reviewers-key-1234567"):
+        with mock.patch.object(teleop_cli.stations, "load", return_value=[self.st]), \
+                mock.patch.object(teleop_cli.getpass, "getpass", return_value=key) as ask, \
+                mock.patch.object(teleop_cli.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            code = teleop_cli.reviewers(args)
+        return code, ask, run
+
+    def test_add_sends_the_key_as_input_not_in_the_command(self):
+        code, ask, run = self.run_it(["nero-lab", "add", "harshad"])
+        self.assertEqual(code, 0)
+        ask.assert_called_once()
+        cmd, kw = run.call_args.args[0], run.call_args.kwargs
+        self.assertEqual(kw.get("input"), "the-reviewers-key-1234567\n")
+        self.assertNotIn("the-reviewers-key", " ".join(cmd))
+        self.assertIn("--add-reviewer", cmd[-1])
+        self.assertIn("harshad", cmd[-1])
+
+    def test_list_asks_for_nothing(self):
+        code, ask, run = self.run_it(["nero-lab", "list"])
+        ask.assert_not_called()
+        self.assertEqual(run.call_args.kwargs.get("stdin"), subprocess.DEVNULL)
+
+
 if __name__ == "__main__":
     unittest.main()
 

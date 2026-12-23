@@ -81,8 +81,12 @@ NERO_LAB_HOST names (`user@...`), else `NERO_LAB_ACCOUNT`, else whoever runs scr
 Pull requests are merged into `nero`, the development branch. The real arms run only **`nero-stable`**, the versions
 promoted for them (RELEASE_BRANCH in config/stations/nero-lab.conf; issue #47):
 
-- **Promoting a version:** try it in the simulation (`scripts/teleop sim nero-lab`, `practice`), then open a pull
-  request from `nero` into `nero-stable`, and merge it once it is approved. Only then does it reach the real arms.
+- **`nero-stable` and `nero` are protected on GitHub:** they change only by a merged pull request whose tests passed.
+- **Promoting a version:** try it in the simulation (`scripts/teleop sim nero-lab`, `practice`), then
+  `scripts/teleop promote nero-lab`. It lists the pull requests that are new for the station, asks for the station's
+  name, and opens a pull request that makes `nero-stable` exactly `nero`. Merge it once its tests pass: only then
+  does it reach the real arms. (Use it rather than a pull request from `nero` itself: after a rollback, a plain merge
+  of `nero` would keep the rollback's changes.)
 - **At each session start**, a checkout on `nero-stable` (the lab PC's, or an operator's) is brought to the newest one
   from GitHub, says which pull requests are new, and runs again from the new version; the lab PC's installed copy is
   then replaced with it (also over a version installed for a simulation), unless another session is running.
@@ -92,13 +96,16 @@ promoted for them (RELEASE_BRANCH in config/stations/nero-lab.conf; issue #47):
 - The simulation runs any version: a developer installs their branch's (`scripts/teleop sim nero-lab` from it); the
   next session on the real arms puts `nero-stable` back.
 - Without GitHub (no internet), the last `nero-stable` fetched is used.
-- **Rollback**, when a promoted version misbehaves on the real arms: `scripts/teleop rollback nero-lab` (from a
-  checkout, at the lab PC or a laptop; no session may run). It shows the pull requests it takes off, asks for the
-  station's name, keeps the version taken off as a tag (`rollback/nero-stable/<time>`) and moves `nero-stable` back
-  on GitHub to the version promoted before. Every checkout on `nero-stable` goes back at its next session start,
-  says "ROLLED BACK" with what was taken off, and installs it before the arms move. `scripts/teleop rollback nero-lab
-  --undo` puts the version taken off back, as long as nothing newer was promoted. The fix then comes as an ordinary
-  promotion: its pull request brings everything back, with the fix.
+- **Which GitHub repository:** these commands use the git remote that has `nero-stable`: the one the branch tracks,
+  else the first remote that has it (`origin` first). A checkout whose `origin` is a personal copy of the repository
+  (with the team's repository as another remote) works too; `promote` and `rollback` say which one they use.
+- **Rollback**, when a promoted version misbehaves on the real arms: first end the session (that is what stops the
+  arms). Then `scripts/teleop rollback nero-lab`, from a checkout at the lab PC or a laptop. It shows the pull
+  requests it takes off, asks for the station's name, and opens a pull request into `nero-stable` with the files of
+  the version before its last change. Merge it once its tests pass (about 2 minutes); every checkout on
+  `nero-stable` then takes it at its next session start, before the arms move, as an ordinary update. Running it
+  again (or `--undo`) takes the rollback back off. The fix then comes with `scripts/teleop promote nero-lab`, which
+  brings everything back with the fix.
 - Every robot's commands work this way (NERO, YAM, xArm): another station gets it with a line
   `RELEASE_BRANCH=<station>-stable` in its file in config/stations/, and that branch made on GitHub from the
   development branch. A station without the line runs whatever is installed, as before.
