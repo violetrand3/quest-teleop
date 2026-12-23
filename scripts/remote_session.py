@@ -58,12 +58,40 @@ def follow(server: str, key: str, n: str, out=sys.stdout, poll: float = 0.25) ->
             time.sleep(poll)
 
 
+def ask_real(server: str, key: str, kind: str, out=sys.stdout, poll: float = 2.0, sleep=time.sleep) -> int:
+    """asks for the real arms (kind: try | record) and waits until someone at the rig answers (issue #110): 0 when
+    confirmed, 3 refused or expired, 2 not allowed or busy. Ctrl-C cancels the request."""
+    code, ans = call(server, key, "POST", "/api/real", {"kind": kind}, timeout=20)
+    if code != 202:
+        print(ans.get("error") or f"the station's server answered {code}", file=out)
+        return 2
+    rid = ans["request"]
+    print(f"Asked for the real arms. Waiting for someone at the arms to confirm it at the station PC "
+          f"(scripts/teleop rig; up to {ans.get('wait_s', 600) // 60} min; Ctrl-C cancels) ...", file=out, flush=True)
+    try:
+        while True:
+            sleep(poll)
+            code, st = call(server, key, "GET", f"/api/real/{rid}", timeout=15)
+            state = st.get("state") if code == 200 else None
+            if state == "confirmed":
+                print(f"CONFIRMED at the rig by {st.get('by')}. {st.get('next', '')}".rstrip(), file=out, flush=True)
+                return 0
+            if state in ("refused", "expired", "cancelled"):
+                print({"refused": f"Refused at the rig by {st.get('by')}.", "expired": "Nobody confirmed it in time: not started.",
+                       "cancelled": "Cancelled."}[state], file=out, flush=True)
+                return 3
+    except KeyboardInterrupt:
+        call(server, key, "POST", f"/api/real/{rid}/cancel", timeout=15)
+        print("\nCancelled: the request for the real arms is withdrawn.", file=out)
+        return 3
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--server", required=True, help="the station's server, e.g. http://host:8800/")
     ap.add_argument("--key-file", required=True, type=Path, help="this PC's operator key (scripts/teleop key <station>)")
-    ap.add_argument("what", choices=("start", "follow", "running", "enter", "stop"))
-    ap.add_argument("session")
+    ap.add_argument("what", choices=("start", "follow", "running", "enter", "stop", "ask-real"))
+    ap.add_argument("session", help="the session's name (ask-real: try or record)")
     ap.add_argument("exercise", nargs="?", default="")
     a = ap.parse_args(argv)
     try:
@@ -71,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as e:
         print(f"no operator key ({e}): scripts/teleop key <station>", file=sys.stderr)
         return 2
+    if a.what == "ask-real":
+        return ask_real(a.server, key, a.session)
     if a.what == "start":
         code, ans = call(a.server, key, "POST", "/api/session", {"exercise": a.exercise, "session": a.session})
         if code != 200:

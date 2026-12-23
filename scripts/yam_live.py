@@ -107,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
                          "as the YAM ends at rest) or ready (they stay on and hold at ready)")
     ap.add_argument("--record-dir", type=Path, help="record demos here (thumb A starts / saves, B discards); needs --record-cam")
     ap.add_argument("--record-cam", action="append", default=[], help="NAME=http://127.0.0.1:<port>/<path>: a camera saved with every demo")
-    ap.add_argument("--record-max-s", type=float, default=300.0, help="a demo still recording after this long is saved and closed")
+    ap.add_argument("--record-max-s", type=float, default=300.0, help="a demo still recording after this long is saved and closed (0: no limit)")
     ap.add_argument("--record-min-free-gb", type=float, default=6.0)
     ap.add_argument("--routes-dir", type=Path, help="saved routes (arm_routes.py): read from and recorded into this folder; "
                     "each hand's thumbstick works its own arm's routes")

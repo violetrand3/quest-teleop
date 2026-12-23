@@ -276,6 +276,20 @@ class EpisodeRecorderTests(unittest.TestCase):
         self.assertEqual((out["saved"], out["camera_recorder_exit"], out["error"]), (2, 0, None))
         self.assertTrue((Path(self.tmp.name) / "sess" / "episode_0002" / "meta.json").exists())
 
+    def test_no_time_limit_with_0(self) -> None:  # DEMO_MAX_MIN=0 (issue #112): it goes on until it is ended
+        self.make(max_episode_s=0)
+        self.ticks(2)
+        self.press("a")
+        self.wait("rec#1")
+        self.ticks(40)
+        time.sleep(0.6)
+        self.ticks(5)
+        st = self.rec.status()
+        self.assertTrue(st.startswith("rec#1"), st)
+        self.assertNotIn("ENDS-IN", st)
+        out = self.rec.close()
+        self.assertEqual([(e["episode"], e["closed_by"]) for e in out["episodes"]], [(1, "session_end")])
+
     def test_a_failed_arm_read_is_recorded_as_missing_not_as_the_previous_pose(self) -> None:
         self.make()
         self.ticks(2)
