@@ -621,5 +621,35 @@ class Smoothness(unittest.TestCase):
             self.assertIn("smoothness", json.loads((Path(d) / "r.json").read_text()))
 
 
+class Panel(unittest.TestCase):
+    def test_every_exercise_fills_the_panel(self):
+        for name in practice.EXERCISES:
+            ex = practice.make(name, START)
+            p = practice.panel(ex, 0.0, {"left": START["left"]})
+            self.assertEqual(p["name"], name)
+            self.assertFalse(p["started"] or p["done"])
+            self.assertGreater(p["n"], 0, name)
+            self.assertTrue(p["task"] and not p["task"].startswith("PRACTICE"), name)
+            json.dumps(p)
+
+    def test_while_running_and_once_done(self):
+        ex = practice.make("reach", START)
+        ex.update(100.0, {"left": START["left"]}, clutch={"left": True})
+        for t in ex.targets[:3]:
+            t.reached_s = 5.0
+        p = practice.panel(ex, 137.0, {"left": START["left"]})
+        self.assertEqual((p["k"], p["n"], p["t"], p["started"], p["done"]), (3, 8, 37, True, False))
+        self.assertTrue(p["now"].startswith("reach target 4/8"))
+        self.assertNotRegex(p["now"], r"\| \d+ s$")
+        for t in ex.targets:
+            t.reached_s = 5.0
+        ex.done_s = 48.0
+        p = practice.panel(ex, 150.0, {"left": START["left"]}, ends_in=7.2)
+        self.assertEqual((p["done"], p["passed"], p["t"], p["ends_in"], p["now"]), (True, True, 48, 8, ""))
+        self.assertIn("all 8 targets in 48 s", p["result"])
+        self.assertIn("Smoothness", p["smoothness"])
+        self.assertNotIn("Ctrl-C", ex.status(150.0, {"left": START["left"]}))
+
+
 if __name__ == "__main__":
     unittest.main()
