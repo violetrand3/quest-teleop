@@ -6,17 +6,23 @@ tuned once a few trainees have gone through.
 
 The levels are the same for every robot (NERO, YAM, xArm6); the exercises run in that robot's simulation.
 
+**Where the simulation runs:** on the station PC, not the trainee's own PC (the NERO lab's model files are not given
+out). A trainee outside the lab practises from their own PC and headset through the station's server, with a personal
+operator key and no login on the station PC (`docs/teleop_usage.md`, "Practising from a PC without ssh access"). The
+station runs one session at a time, so trainees take turns on it.
+
 ## Summary
 
-A practice session asks "Who is practising?" and keeps the result under that name. `scripts/teleop results <station>
+A practice session asks "Who is practising?" and keeps the result under that name (through the station's server, the
+name is the operator key's). `scripts/teleop results <station>
 <name>` shows a trainee's results (newest first), their recorded demos and how many reviewers accepted, and the Level
-reached as far as it can be worked out (`scripts/training.py`: Level 0 so far).
+reached as far as it can be worked out (`scripts/training.py`: Levels 0 and 1 from the practice results).
 
 | Level | Where | Who is there | Passed when | Afterwards, alone |
 |---|---|---|---|---|
-| Entry: setup | own PC | nobody | `scripts/teleop check` is all ok | Level 0 |
-| 0: simulation basics | own PC, simulation | nobody | `reach` and `pick` passed | practise any time |
-| 1: simulation skills | own PC, simulation | nobody | the four skill exercises passed, smoothly | ask for a supervised slot |
+| Entry: setup | own PC and headset | nobody | `scripts/teleop check` is all ok, a practice session starts | Level 0 |
+| 0: simulation basics | own PC and headset, the station's simulation | nobody | `reach` and `pick` passed | practise any time |
+| 1: simulation skills | own PC and headset, the station's simulation | nobody | the four skill exercises passed, smoothly | ask for a supervised slot |
 | 2: real robot, supervised | the station, real arms | a trainer watching, a person at the rig | the trainer signs off after the checklist | Level 3 |
 | 3: recording | the station, real arms | a person at the rig | stays at Level 3 while reviewers accept enough demos | record the approved tasks |
 
@@ -24,11 +30,13 @@ reached as far as it can be worked out (`scripts/training.py`: Level 0 so far).
 
 ## Entry: setup
 
-A Meta Quest 3 or 3S, a PC (Linux today; Windows and Mac are issue #20) and a network link to the station.
+A Meta Quest 3 or 3S, a PC (Linux today; Windows and Mac are issue #20), a network link to the station's server
+(Tailscale) and an operator key from a reviewer.
 
-- Install as in `docs/getting_started.md`, then `scripts/teleop check <station>`.
-- **Passed when** every line is ok, and a plain simulation (`scripts/teleop sim <station>`) starts and the arms follow
-  the hands.
+- Install as in `docs/getting_started.md`, save the key with `scripts/teleop key <station>`, then
+  `scripts/teleop check <station>`.
+- **Passed when** every line is ok (the station's server answers and knows the key), and a practice session
+  (`scripts/teleop practice <station> reach`) starts and the simulated arms follow the hands.
 - The link to the station matters: above about 250 ms round trip, the real arms feel slow to follow. Fine for the
   simulation, a reason to wait before Level 2. (The check does not measure it yet.)
 
@@ -83,6 +91,11 @@ The trainer's checklist:
 
 **Passed when** the trainer has seen every item done cleanly, and the trainee recorded **5 demos of one task** that a
 reviewer accepts, with no safety incident (an arm hitting something, or the person at the rig having to step in).
+The trainer, a reviewer, records it with their reviewer key (issue #105), naming the tasks approved:
+
+```
+scripts/teleop signoff <station> <name> --note "the tasks approved, e.g. tube from the tray to the printer"
+```
 
 **Afterwards, alone:** Level 3.
 
@@ -92,7 +105,11 @@ The operator records demos of the tasks a trainer has approved for them, with a 
 needed. Each demo is reviewed on the station's demos page; only reviewers accept or reject.
 
 - **Stays at Level 3** while at least **80 %** of their last 20 reviewed demos are accepted.
-- **Back to Level 2** (a supervised session) after a safety incident, or when the accepted share falls below **60 %**.
+- **Back to Level 2** (a supervised session) after a safety incident, or when the accepted share falls below **60 %**:
+  a trainer records it with `scripts/teleop signoff <station> <name> --back --note "why"`, and signs Level 2 off again
+  after the supervised session.
+- `scripts/teleop results <station> <name>` shows the sign-off and the accepted share of the reviewed demos recorded
+  since it (the last 20; at least 5 to judge), against these two lines.
 - A new task: one supervised session on it first (Level 2's items 3–5 for that task).
 
 ## Using the levels to recruit
@@ -104,6 +121,4 @@ needed. Each demo is reviewed on the station's demos page; only reviewers accept
 
 ## Not here yet
 
-- **Levels 2-3 per trainee:** `scripts/teleop results <station> <name>` works out Levels 0 and 1 from the practice
-  results (issues #45, #15-#18); Levels 2 and 3 are signed off by a trainer and are not kept anywhere yet.
 - Booking (#22).

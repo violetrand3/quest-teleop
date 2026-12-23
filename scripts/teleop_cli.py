@@ -14,6 +14,7 @@
     scripts/teleop promote <station>             a pull request that gives its real arms the newest nero (issue #75)
     scripts/teleop rollback <station> [--undo]   a pull request that takes its last change back off (issues #48, #75)
     scripts/teleop results <station> <name>      a trainee's practice results, demos and training Level
+    scripts/teleop signoff <station> <name> [--back] [--note TEXT]   a trainer signs off Level 2 (a reviewer's key)
                                             who may accept and reject demos on the station's demos page
 
 (python3 scripts/teleop_cli.py ... is the same, also where there is no bash: Windows.)
@@ -1044,6 +1045,33 @@ def results(args: list[str]) -> int:
     return on_station(st, ["--results", args[1]])
 
 
+def signoff(args: list[str]) -> int:
+    """scripts/teleop signoff <station> <trainee> [--back] [--note TEXT]: a trainer (a reviewer, with their key) signs
+    off a trainee's Level 2 after a supervised session on the real robot, or with --back sends them back to it
+    (docs/training_levels.md; issue #105). Kept on the station PC and logged; scripts/teleop results shows it."""
+    back = "--back" in args
+    rest = [a for a in args if a != "--back"]
+    note = ""
+    if "--note" in rest:
+        i = rest.index("--note")
+        if i + 1 >= len(rest):
+            rest = []
+        else:
+            note, rest = rest[i + 1], rest[:i] + rest[i + 2:]
+    if len(rest) != 2:
+        print("usage: scripts/teleop signoff <station> <trainee> [--back] [--note \"the tasks approved, or why back\"]", file=sys.stderr)
+        return 2
+    st = {s.name: s for s in stations.load()}.get(rest[0])
+    if st is None or st.problem:
+        print(f"There is no usable station '{rest[0]}' (scripts/teleop stations).", file=sys.stderr)
+        return 2
+    import getpass
+
+    key = getpass.getpass("Your reviewer key (not shown): ")
+    return on_station(st, ["--sign-off", rest[1]] + (["--back"] if back else []) + (["--note", note] if note else []),
+                      key.strip() + "\n")
+
+
 def on_station(st: stations.Station, flag: list[str], stdin_text: str | None = None) -> int:
     """runs station_server.py with FLAG on the station PC, against its installed copy (stdin_text: its input)"""
     d = st.dir if st.dir.startswith("/") else f"$HOME/{st.dir}"
@@ -1136,6 +1164,8 @@ def main(argv: list[str] | None = None) -> int:
         return key(args[1:])
     if args[0] == "results":
         return results(args[1:])
+    if args[0] == "signoff":
+        return signoff(args[1:])
     if args[0] == "settings":
         rest = args[1:]
         mv = "--move-mine" in rest

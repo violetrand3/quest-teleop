@@ -114,7 +114,11 @@ class RemoteSessions(unittest.TestCase):
                 break
             time.sleep(0.05)
         self.assertFalse(self.call("GET", f"/api/session/{n}/console?from=0", self.key)[1]["running"])
+        self.assertFalse(self.stn.remote_file.exists())  # tidied when its console was read after the end (issue #103)
         self.assertEqual(self.stn.remote_owner(), "")  # ended: its note is gone, the tunnel no longer opens
+        self.call("GET", f"/api/session/{n}/console?from=0", self.key)  # read again: still its own operator's
+        ended = [e for e in self.stn.operator_keys.entries() if e["what"].startswith("remote session ended")]
+        self.assertEqual([(e["what"], e["name"], e["by"]) for e in ended], [("remote session ended: pick", n, "utsav")])  # once
         whats = [(e["what"], e["name"], e["by"]) for e in self.stn.operator_keys.entries()]
         self.assertIn(("remote session started: pick", n, "utsav"), whats)
         self.assertIn(("remote session stopped", n, "utsav"), whats)
@@ -185,7 +189,12 @@ class InstalledCopy(unittest.TestCase):
         fake.write_text('#!/usr/bin/env bash\necho "$@" > logs/args.txt\n')
         fake.chmod(0o755)
         self.assertFalse((d / "config" / "teleop_session.conf").exists())
-        env = {"PATH": os.environ["PATH"], "HOME": str(d), "TELEOP_STATION": "nero-lab", "NERO_PY": str(fake),
+        # a stand-in ps that sees no session: another test's stand-in lab program may still be running on this machine,
+        # and the "already running" refusal is not what this test checks (issue #107)
+        (d / "bin").mkdir()
+        (d / "bin" / "ps").write_text("#!/usr/bin/env bash\nexit 0\n")
+        (d / "bin" / "ps").chmod(0o755)
+        env = {"PATH": f"{d / 'bin'}:{os.environ['PATH']}", "HOME": str(d), "TELEOP_STATION": "nero-lab", "NERO_PY": str(fake),
                "NERO_CELL": str(d / "cell")}
         r = subprocess.run(["bash", str(d / "scripts" / "ops" / "remote_start.sh"), "nerosim_20261223-101500", "reach", "shamir"],
                            env=env, capture_output=True, text=True, timeout=30)
