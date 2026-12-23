@@ -32,8 +32,13 @@ echo "$1 $TELEOP_SESSION $OPERATOR_NAME $TELEOP_STATION $TELEOP_STATION_DIR" > "
 cp "$TELEOP_CONFIRM_FILE" "$INSTALLED/logs/seen_confirm.txt"
 [ "$OPERATOR_NAME" = failing ] && { echo "STOP: the left arm has a fault"; exit 2; }
 [ "$OPERATOR_NAME" = slow ] && sleep 3   # (the bring-up takes a while)
-cd "$INSTALLED" && (nohup setsid bash -c "echo \$\$ > logs/yam_pid_$TELEOP_SESSION; exec python3 -u scripts/yam_live.py" > logs/yam_$TELEOP_SESSION.console.txt 2>&1 < /dev/null &)
-for i in $(seq 1 30); do [ -s "$INSTALLED/logs/yam_pid_$TELEOP_SESSION" ] && { echo "STARTED $TELEOP_SESSION"; exit 0; }; sleep 0.1; done
+# racy: the pid is written a second before the process becomes the program (as the start script does, a moment)
+w=$([ "$OPERATOR_NAME" = racy ] && echo 1 || echo 0)
+cd "$INSTALLED" && (nohup setsid bash -c "echo \$\$ > logs/yam_pid_$TELEOP_SESSION; sleep $w; exec python3 -u scripts/yam_live.py" > logs/yam_$TELEOP_SESSION.console.txt 2>&1 < /dev/null &)
+[ "$OPERATOR_NAME" = racy ] && { echo "STARTED $TELEOP_SESSION"; exit 0; }   # (the old check: the pid file only)
+for i in $(seq 1 30); do [ -s "$INSTALLED/logs/yam_pid_$TELEOP_SESSION" ] && break; sleep 0.1; done
+[ "$OPERATOR_NAME" = halfway ] && { sleep 0.5; echo "STOP: something after the start failed"; exit 2; }   # started, then failed
+[ -s "$INSTALLED/logs/yam_pid_$TELEOP_SESSION" ] && { echo "STARTED $TELEOP_SESSION"; exit 0; }
 exit 3
 '''
 
@@ -127,6 +132,31 @@ class ServerStart(ServerHarness):
         self.assertIn("the left arm has a fault", a["output"])
         self.assertEqual(self.stn.real_request()["state"], "failed")
         self.assertEqual(self.stn.remote_owner(), "")
+
+
+    def started_as(self, name):
+        station_server.SignOffs(self.d).add(name, "passed", "shamir")
+        key = station_server.Operators(self.d).add(name)
+        rid = self.confirmed("try", key=key)
+        return key, self.call("POST", f"/api/real/{rid}/start", key, {"session": "nero_20261224-014311"})
+
+    def test_a_program_that_becomes_itself_a_moment_later_is_started(self):
+        key, (code, a) = self.started_as("racy")  # 2026-12-24: called not started, and left running without its operator
+        self.assertEqual(code, 200, a)
+        self.assertTrue(self.stn.program_running("nero_20261224-014311"))
+        self.assertEqual(self.stn.remote_owner(), "racy")
+        self.call("POST", "/api/session/nero_20261224-014311/stop", key)
+
+    def test_a_failed_start_stops_what_it_did_start(self):
+        _, (code, a) = self.started_as("halfway")
+        self.assertEqual(code, 500, a)
+        for _ in range(50):
+            if not self.stn.program_running("nero_20261224-014311"):
+                break
+            time.sleep(0.1)
+        self.assertFalse(self.stn.program_running("nero_20261224-014311"))
+        whats = [e["what"] for e in self.stn.operator_keys.entries()]
+        self.assertIn("real arms: the lab program that did start was stopped (it parks the arms)", whats)
 
 
 class ServerMode(unittest.TestCase):
