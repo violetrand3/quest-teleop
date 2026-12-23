@@ -136,7 +136,14 @@ class FrontEnd(unittest.TestCase):
     """scripts/teleop record <station> --remote: the plain warning, a yes, then the session through the server"""
 
     def setUp(self):
-        self.st = next(s for s in teleop_cli.stations.load() if s.name == "nero-lab")
+        import dataclasses
+
+        # (the repository has no station addresses: each PC adds its own, config/my_stations.conf)
+        self.st = dataclasses.replace(next(s for s in teleop_cli.stations.load() if s.name == "nero-lab"),
+                                      host="operator@station.invalid", problem="")
+        p = mock.patch.object(teleop_cli.stations, "load", return_value=[self.st])
+        p.start()
+        self.addCleanup(p.stop)
 
     def test_record_through_the_server_after_a_yes(self):
         with mock.patch.object(teleop_cli, "remote_checks", return_value=([], "utsav")), \
