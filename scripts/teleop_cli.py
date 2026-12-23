@@ -1057,6 +1057,60 @@ def on_station(st: stations.Station, flag: list[str], stdin_text: str | None = N
     return r.returncode
 
 
+def ssh_works(st: stations.Station) -> bool:
+    """can this PC run commands on the station's PC over ssh (lab members), or not (a remote trainee: issue #89)?"""
+    if stations.is_local(st.host):
+        return True
+    try:
+        return subprocess.run(["ssh", "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", st.host, "true"],
+                              capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def remote_practice(st: stations.Station, exercise: str) -> int:
+    """scripts/teleop practice <station> <exercise> from a PC without ssh access to the station (issue #89): the station's
+    server starts the exercise in its simulation, with the station's own settings, and carries the session's data;
+    this PC needs only the server's port and its operator key (scripts/teleop key <station>)"""
+    print(f"{st.name}: a practice session through its station server (this PC has no ssh access to it, or --remote).")
+    k = operator_key(st.name)
+    checks: list[Check] = []
+    s = stations.check(st)
+    if not s.online or not s.server:
+        checks.append(Check("fix", f"its station server does not answer from here ({stations.server_url(st)})",
+                            "is this PC's Tailscale connected, and does this PC have access to that port? (ask the lab)"))
+    else:
+        checks.append(Check("ok", f"its station server answers ({stations.server_url(st)})"))
+        checks.append(Check("fix", f"a session has been running there for {s.sessions[0]} min", "wait until it ends")
+                      if s.sessions else Check("ok", "no session running"))
+        head, _ = this_checkout()
+        if s.installed and s.installed.split()[0] != head:
+            checks.append(Check("warn", f"it runs {s.installed.split(',')[0]}, this checkout is {head}",
+                                "the station's version runs; if something does not work, tell the lab"))
+    who = ""
+    if not k:
+        checks.append(Check("fix", "this PC has no operator key for it", f"ask a reviewer for one, then: scripts/teleop key {st.name}"))
+    elif s.server:
+        code, ans = ask_station_server(st, "/api/operator", k)
+        who = str(ans.get("operator", "")) if code == 200 else ""
+        checks.append(Check("ok", f"its server knows this PC's operator key: {who}") if who else
+                      Check("fix", "its server does not know this PC's operator key",
+                            f"ask a reviewer for a new one, then: scripts/teleop key {st.name}"))
+    adb = find_adb()
+    checks += check_headset(adb)
+    report(st, checks)
+    blocked = [c for c in checks if c.state == "fix"]
+    if blocked:
+        print(f"\nNot started: {len(blocked)} thing(s) to fix first (marked FIX above).")
+        return 1
+    env = station_env(st, adb)
+    env.update(TELEOP_REMOTE="1", TELEOP_SERVER=stations.server_url(st), TELEOP_KEY_FILE=str(key_file(st.name)),
+               TELEOP_PRACTICE=exercise, OPERATOR_NAME=who)
+    print(f"\nPractice: {exercise}, in the simulation (no arm moves), as {who}. The goal and your score show in the headset.", flush=True)
+    print(f"\nStarting: {LEGACY[st.robot]['sim']} on {st.name}, through its station server\n", flush=True)
+    return legacy(st, "sim", [], env)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help", "help"):
@@ -1093,6 +1147,8 @@ def main(argv: list[str] | None = None) -> int:
     if mode == "practice":  # a simulation with an exercise and a score (scripts/practice.py): no arm moves
         import practice
 
+        remote = "--remote" in rest  # through the station's server even with ssh access (issue #89; for testing)
+        rest = [a for a in rest if a != "--remote"]
         exercise = rest[0] if rest else ""
         if exercise not in practice.EXERCISES:
             print(f"usage: scripts/teleop practice <station> <exercise>; the exercises: {', '.join(practice.EXERCISES)}", file=sys.stderr)
@@ -1118,6 +1174,8 @@ def main(argv: list[str] | None = None) -> int:
         if why:
             print(f"STOP: {why}", file=sys.stderr)
             return 1
+    if exercise and st.robot == "nero" and not st.problem and (remote or (operator_key(st.name) and not ssh_works(st))):
+        return remote_practice(st, exercise)
     checks, s = check_station(st)
     if mode == "install":
         report(st, checks)

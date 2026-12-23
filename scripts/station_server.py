@@ -320,8 +320,9 @@ class Station:
         except OSError:
             return False
 
-    def start_practice(self, operator: str, exercise: str, where: str) -> tuple[int, dict]:
-        """starts a practice exercise in the simulation for an operator (issue #87): (HTTP status, answer)"""
+    def start_practice(self, operator: str, exercise: str, where: str, session: str = "") -> tuple[int, dict]:
+        """starts a practice exercise in the simulation for an operator (issue #87): (HTTP status, answer). session: the
+        name the operator's PC chose (nerosim_<date>-<time>, as its own files are named; issue #89), else one is made"""
         if self.robot != "nero":
             return 400, {"error": "sessions through the station's server are for NERO stations for now"}
         if not re.fullmatch(r"[a-z_]+", exercise or "") or exercise not in practice_exercises():
@@ -329,7 +330,9 @@ class Station:
         with SESSION_LOCK:
             if self.remote_owner() or self.status().get("sessions"):
                 return 409, {"error": "a session is running on this station: try again when it has ended"}
-            n = f"nerosim_{time.strftime('%Y%m%d-%H%M%S')}"
+            n = session or f"nerosim_{time.strftime('%Y%m%d-%H%M%S')}"
+            if not re.fullmatch(r"nerosim_\d{8}-\d{6}", n) or (self.dir / "logs" / f"yam_{n}.console.txt").exists():
+                return 400, {"error": f"not a new simulation session's name: {n!r}"}
             env = dict(os.environ, TELEOP_STATION=self.name)
             try:
                 r = subprocess.run(["bash", str(self.dir / "scripts" / "ops" / "remote_start.sh"), n, exercise, operator],
@@ -688,8 +691,9 @@ class Handler(BaseHTTPRequestHandler):
                 body = json.loads(self.rfile.read(n) if 0 < n <= 4096 else b"{}")
             except ValueError:
                 body = {}
-            code, ans = stn.start_practice(who, str(body.get("exercise", "")) if isinstance(body, dict) else "",
-                                           f"the station server from {self.client_address[0]}")
+            body = body if isinstance(body, dict) else {}
+            code, ans = stn.start_practice(who, str(body.get("exercise", "")), f"the station server from {self.client_address[0]}",
+                                           str(body.get("session", "")))
             return self.json_answer(code, ans)
         m = re.fullmatch(r"/api/session/([^/]+)/(console|enter|stop)", path)
         if not m:
