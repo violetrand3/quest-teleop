@@ -13,7 +13,8 @@ Simulation only: yam_live.py --arms sim --exercise NAME runs one; scripts/teleop
             and WRIST_TOL, held HOLD s. The score adds how far off the pointing and the wrist were.
     regrip  reach's balls, but 27-31 cm apart: more than one comfortable hand movement (training level 1, issue
             #17). Let go of the side grip, bring the hand back and grip again on the way; a grip whose hand goes past
-            STROKE counts against the pass, and the strip explains re-gripping the first time it is needed.
+            REGRIP_ADVISE gets the strip's re-grip advice. The pass is on time only; the grips and the longest
+            stretch are information (issue #68).
     handover a bar picked up by one arm, taken by the other (both grippers closed on it at once), and laid on the
             other arm's side (training level 1, issue #16). Let go there without a handover, it does not count.
 
@@ -781,10 +782,9 @@ class Handover(PickPlace):
 
 
 # ---- regrip: targets too far for one hand movement (training level 1, issue #17) --------------------------------------
-STROKE = 0.25  # m of hand movement in one grip that is still comfortable (the arm's tool moves scale times that)
-STROKE_WARN = 0.8  # of STROKE: from here the strip says to re-grip
+REGRIP_ADVISE = 0.40  # m of hand movement in one grip from which the strip says to re-grip (a long reach is fine:
+# on the first real try, 2026-12-22, hands went up to 53 cm in one grip, comfortably)
 REGRIP_LIMIT = 180.0  # s for the whole exercise, to pass
-REGRIP_MAX_OVER = 2  # grips that went past STROKE, at most, to pass
 # Each target, from the arm's start: (forward, toward the middle, up) m; one after the other 0.27-0.31 m apart, so
 # 0.40-0.46 m of hand movement at the usual hand scale 0.667: two grips or more each. 2026-12-23, the NERO
 # simulation (tests/test_nero_regrip.py): each met within 4 mm, both arms, gripper kept pointing down.
@@ -797,11 +797,10 @@ class Regrip(Reach):
 
     scale: float = 0.667
     grips: int = 0
-    overreaches: int = 0  # grips whose hand went past STROKE
+    longest_m: float = 0.0  # the longest stretch: the most the hand moved from where it gripped, in one grip
     stroke: dict = field(default_factory=dict)  # per arm: the hand's movement in this grip (m)
     _from: dict = field(default_factory=dict)  # per arm: the tool where this grip began
     _on: dict = field(default_factory=dict)
-    _over: dict = field(default_factory=dict)
     taught: bool = False  # the long explanation was shown (it stays for the rest of that grip)
     _teaching: tuple | None = None  # (arm, grip number) during which it shows
 
@@ -824,18 +823,16 @@ class Regrip(Reach):
                     continue
                 if on and not self._on.get(arm):
                     self.grips += 1
-                    self._from[arm], self._over[arm] = tuple(tool[arm]), False
+                    self._from[arm] = tuple(tool[arm])
                 self._on[arm] = bool(on)
                 self.stroke[arm] = math.dist(tool[arm], self._from[arm]) / self.scale if on else 0.0
-                if on and self.stroke[arm] > STROKE and not self._over[arm]:
-                    self._over[arm] = True
-                    self.overreaches += 1
+                self.longest_m = max(self.longest_m, self.stroke[arm])
         super().update(now_s, tool, held, active, clutch=clutch)
 
     def regrip_words(self) -> str:
         """the re-grip advice, when the current arm's hand has gone far in this grip"""
         t = self.current
-        if t is None or self.stroke.get(t.arm, 0.0) < STROKE_WARN * STROKE:
+        if t is None or self.stroke.get(t.arm, 0.0) < REGRIP_ADVISE:
             return ""
         here = (t.arm, self.grips)
         if not self.taught or self._teaching == here:
@@ -866,30 +863,26 @@ class Regrip(Reach):
 
     @property
     def passed(self) -> bool:
-        return self.done_s is not None and self.done_s <= REGRIP_LIMIT and self.overreaches <= REGRIP_MAX_OVER
+        return self.done_s is not None and self.done_s <= REGRIP_LIMIT
 
     def result(self) -> dict:
         r = super().result()
-        r.update({"exercise": "regrip", "passed": self.passed, "grips": self.grips, "stretched_too_far": self.overreaches,
-                  "stroke_m": STROKE, "hand_scale": self.scale, "time_limit_s": REGRIP_LIMIT,
-                  "max_stretched_too_far": REGRIP_MAX_OVER})
+        r.update({"exercise": "regrip", "passed": self.passed, "grips": self.grips, "longest_stretch_m": round(self.longest_m, 3),
+                  "hand_scale": self.scale, "time_limit_s": REGRIP_LIMIT})
         return r
 
     def intro(self) -> str:
         return (f"PRACTICE regrip: touch each ball with that arm's gripper tip and hold it {HOLD:g} s; they are far "
-                f"apart, more than one comfortable hand movement. On the way, let go of the side grip (the arm stays), "
-                f"bring your hand back and grip again. Pass: all {len(self.targets)} within {REGRIP_LIMIT:.0f} s, "
-                f"stretching too far at most {REGRIP_MAX_OVER} times.")
+                f"apart. When your hand runs out of room, let go of the side grip (the arm stays), bring your hand "
+                f"back and grip again. Pass: all {len(self.targets)} within {REGRIP_LIMIT:.0f} s.")
 
     def summary(self) -> str:
         r = self.result()
         if r["total_s"] is None:
             return f"PRACTICE regrip: {r['reached']} of {r['targets']} targets reached (not finished)."
-        why = "" if r["passed"] else (f" (over {REGRIP_LIMIT:.0f} s)" if r["total_s"] > REGRIP_LIMIT
-                                      else f" (stretched too far more than {REGRIP_MAX_OVER} times)")
-        return (f"PRACTICE regrip: all {r['targets']} targets in {r['total_s']:.0f} s with {r['grips']} grips, stretched "
-                f"too far {r['stretched_too_far']} time(s), held by a safety rule {r['held_by_safety_rules']} time(s): "
-                f"{'PASS' if r['passed'] else 'not passed' + why}.")
+        return (f"PRACTICE regrip: all {r['targets']} targets in {r['total_s']:.0f} s with {r['grips']} grips, the "
+                f"longest stretch {r['longest_stretch_m'] * 100:.0f} cm of hand, held by a safety rule "
+                f"{r['held_by_safety_rules']} time(s): {'PASS' if r['passed'] else f'not passed (over {REGRIP_LIMIT:.0f} s)'}.")
 
 
 # ---- angle: arrive at the target turned and tilted the right way (training level 1, issue #15) --------------------------

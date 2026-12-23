@@ -91,7 +91,8 @@ def line(r: dict) -> str:
             detail += f", {r['let_go_without_handover']} laid down without a handover"
     elif ex == "regrip":
         detail = (f"{t}{r.get('reached', 0)}/{r.get('targets', '?')} targets, {r.get('grips', 0)} grips, "
-                  f"stretched too far {r.get('stretched_too_far', 0)}x")
+                  + (f"longest stretch {r['longest_stretch_m'] * 100:.0f} cm" if "longest_stretch_m" in r
+                     else f"stretched too far {r.get('stretched_too_far', 0)}x"))
     elif ex == "angle":
         off = "" if r.get("pointing_off_deg") is None else (f", {r['pointing_off_deg']:.0f} deg off pointing, "
                                                             f"{r.get('wrist_off_deg') or 0:.0f} at the wrist")
