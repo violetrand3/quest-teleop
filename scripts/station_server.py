@@ -92,9 +92,11 @@ class Reviewers:
     some other way (edited by hand): check() records that, and the demos page shows the log (/log). With one shared
     account on the station PC this makes a wrong change visible; it cannot make it impossible."""
 
+    KIND = "reviewers"
+
     def __init__(self, d: Path):
-        self.file = d / "reviewers.json"
-        self.logfile = d / "reviewers_log.jsonl"
+        self.file = d / f"{self.KIND}.json"
+        self.logfile = d / "reviewers_log.jsonl"  # one log for both lists (issue #80): entries say which ("kind")
 
     def _fingerprint(self) -> str:
         try:
@@ -104,7 +106,7 @@ class Reviewers:
 
     def log(self, what: str, name: str = "", by: str = "", where: str = "") -> None:
         line = {"at": time.strftime("%Y-%m-%d %H:%M:%S %z"), "what": what, "name": name, "by": by, "from": where,
-                "list": self._fingerprint()}
+                "kind": self.KIND, "list": self._fingerprint()}
         with REVIEW_LOCK, self.logfile.open("a") as f:
             f.write(json.dumps(line) + "\n")
 
@@ -125,12 +127,14 @@ class Reviewers:
 
     def check(self) -> None:
         """records a list changed outside the command (or found already there when the log starts)"""
-        now, es = self._fingerprint(), self.entries()
+        now = self._fingerprint()
+        es = [e for e in self.entries() if e.get("kind", "reviewers") == self.KIND]
+        pre = "" if self.KIND == "reviewers" else f"{self.KIND}: "
         if not es:
             if now:
-                self.log("list found when the log started: " + (", ".join(sorted(self.all())) or "none"))
+                self.log(pre + "list found when the log started: " + (", ".join(sorted(self.all())) or "none"))
         elif es[-1].get("list", "") != now:
-            self.log("LIST CHANGED OUTSIDE THE COMMAND (edited by hand?): now " + (", ".join(sorted(self.all())) or "none"))
+            self.log(pre + "LIST CHANGED OUTSIDE THE COMMAND (edited by hand?): now " + (", ".join(sorted(self.all())) or "none"))
 
     def all(self) -> dict:
         return _read_json(self.file)
@@ -147,7 +151,7 @@ class Reviewers:
         return found
 
     def _save(self, all_: dict) -> None:
-        tmp = self.file.with_name(".reviewers.json.part")
+        tmp = self.file.with_name(f".{self.KIND}.json.part")
         tmp.write_text(json.dumps(all_, indent=1))
         tmp.chmod(0o600)
         tmp.replace(self.file)
@@ -169,6 +173,14 @@ class Reviewers:
         return True
 
 
+class Operators(Reviewers):
+    """operators.json beside reviewers.json (issue #80): who may run sessions through the station server, each with a
+    personal key (only its hash is kept). Only a reviewer adds or removes an operator; every change is in the same log.
+    Names are as scripts/teleop files them (lower case), so their sessions and practice results are filed under them."""
+
+    KIND = "operators"
+
+
 class Station:
     """What the server reads: the installed copy `dir` and the station file of `name` in it"""
 
@@ -177,6 +189,7 @@ class Station:
         self.episodes = self.dir / "episodes"
         self.reviews_dir = self.dir / "reviews"  # reviews/<session>.json: kept apart from the recordings, never changed by them
         self.reviewers = Reviewers(self.dir)
+        self.operator_keys = Operators(self.dir)
         self.title, self.robot = name, ""
         f = self.dir / "config" / "stations" / f"{name}.conf"
         if not f.exists():  # a copy installed before stations existed: this program's own checkout
@@ -363,10 +376,10 @@ def log_page(stn: Station) -> bytes:
         f"<td>{html.escape(str(e.get('from', '')))}</td></tr>" for e in es)
     table = (f"<table><tr><th>When (station's clock)</th><th>What</th><th>Who or which demo</th><th>By</th><th>From</th></tr>{rows}</table>"
              if rows else "<p class='muted'>Nothing yet.</p>")
-    return page(f"{stn.title}: reviewer log", f"<h1>Reviewer log</h1><div class='sub'><a href='/'>Back to the demos</a></div>"
-                "<p>Every change to who is a reviewer, and every accept or reject. A line in red: the reviewer list was "
-                "changed some other way than with <code>scripts/teleop reviewers</code>, or someone tried without a "
-                f"reviewer's key.</p>{table}")
+    return page(f"{stn.title}: reviewer log", f"<h1>Reviewer and operator log</h1><div class='sub'><a href='/'>Back to the demos</a></div>"
+                "<p>Every change to who is a reviewer or has an operator key, and every accept or reject. A line in red: "
+                "a list was changed some other way than with <code>scripts/teleop reviewers</code> or "
+                f"<code>operators</code>, or someone tried without a reviewer's key.</p>{table}")
 
 
 def _reviewed(s: dict) -> str:
@@ -506,8 +519,13 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 return self.send(200, json.dumps(stn.reviews(m.group(1))).encode(), "application/json") \
                     if stn.session_dir(m.group(1)) else self.not_found()
+            if path == "/api/operator":  # issue #80: whose operator key this is (Authorization: Bearer <key>)
+                who = self.operator()
+                return self.send(200 if who else 401, json.dumps({"operator": who} if who else {"error": "not an operator's key"}).encode(),
+                                 "application/json")
             if path == "/log":
                 stn.reviewers.check()
+                stn.operator_keys.check()
                 return self.send(200, log_page(stn))
             if path == "/api/status":
                 return self.send(200, json.dumps(stn.status()).encode(), "application/json")
@@ -526,6 +544,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.not_found()
         except (BrokenPipeError, ConnectionResetError):
             return None  # the viewer closed the page or stopped a download
+
+    def operator(self) -> str | None:
+        """the operator whose key is in the Authorization header (Bearer), checked against operators.json"""
+        h = self.headers.get("Authorization") or ""
+        return self.station.operator_keys.who(h[7:].strip()) if h.startswith("Bearer ") else None
 
     def reviewer(self) -> str | None:
         """the signed-in reviewer: the key in this browser's cookie, checked against reviewers.json"""
@@ -733,6 +756,9 @@ def main(argv: list[str] | None = None) -> int:
     who.add_argument("--add-reviewer", metavar="NAME", help="make NAME a reviewer (or give them a new key): prints the key once")
     who.add_argument("--remove-reviewer", metavar="NAME", help="NAME is no longer a reviewer (their key stops working)")
     who.add_argument("--list-reviewers", action="store_true", help="who may accept and reject demos here")
+    who.add_argument("--add-operator", metavar="NAME", help="give NAME a personal operator key (a reviewer's key is asked): prints it once")
+    who.add_argument("--remove-operator", metavar="NAME", help="NAME's operator key stops working (a reviewer's key is asked)")
+    who.add_argument("--list-operators", action="store_true", help="who has an operator key here")
     who.add_argument("--recorded-by", nargs=2, metavar=("SESSION", "NAME"), help="file SESSION under NAME (who recorded it)")
     who.add_argument("--results", metavar="NAME", help="NAME's practice results, demos and training Level (training.py)")
     a = ap.parse_args(argv)
@@ -793,6 +819,44 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print(f"{a.remove_reviewer} is not a reviewer here.", file=sys.stderr)
         return 1
+    if a.add_operator is not None or a.remove_operator is not None:  # issue #80
+        ops, name = Operators(d), (a.add_operator or a.remove_operator or "").lower()
+        ops.check()
+        if not OPERATOR.match(name):
+            print("error: an operator's name is as scripts/teleop files it: lower case letters and digits first, then _ -",
+                  file=sys.stderr)
+            return 2
+        if not rv.all():
+            print("Not changed: add a reviewer first (scripts/teleop reviewers <station> add NAME): only a reviewer gives"
+                  " out operator keys.", file=sys.stderr)
+            return 3
+        key = (getpass.getpass("Your reviewer key (not shown): ") if sys.stdin.isatty() else sys.stdin.readline()).strip()
+        by = rv.who(key) or ""
+        what = "operator added" if a.add_operator is not None else "operator removed"
+        if not by:
+            ops.log(f"refused: {'add' if a.add_operator is not None else 'remove'} an operator without a reviewer's key", name, "", where_from())
+            print("Not changed: only a reviewer can give out or take back operator keys, with their own key.", file=sys.stderr)
+            return 3
+        if a.add_operator is not None:
+            again = name in ops.all()
+            okey = ops.add(name)
+            ops.log("operator new key" if again else what, name, by, where_from())
+            print(f"{name} {'has a new operator key (the old one no longer works)' if again else 'is now an operator'}. "
+                  f"Their key (shown only this once; send it to them privately):\n\n    {okey}\n\n"
+                  f"They save it on their PC with: scripts/teleop key <station>")
+            return 0
+        if ops.remove(name):
+            ops.log(what, name, by, where_from())
+            print(f"{name}'s operator key no longer works (their sessions and results stay).")
+            return 0
+        print(f"{name} has no operator key here.", file=sys.stderr)
+        return 1
+    if a.list_operators:
+        ops = Operators(d)
+        ops.check()
+        all_ = ops.all()
+        print("Operators: " + (", ".join(f"{n} (since {r.get('added', '?')[:10]})" for n, r in sorted(all_.items())) if all_ else "none yet"))
+        return 0
     if a.list_reviewers:
         all_ = rv.all()
         print("Reviewers: " + (", ".join(f"{n} (since {r.get('added', '?')[:10]})" for n, r in sorted(all_.items())) if all_ else "none yet"))

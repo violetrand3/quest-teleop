@@ -50,6 +50,7 @@ class Server(unittest.TestCase):
         cls.dir = d
         rv = station_server.Reviewers(d)
         cls.keys = {"Harshad": rv.add("Harshad"), "Shamir": rv.add("Shamir")}
+        cls.okey = station_server.Operators(d).add("utsav")
         cls.servers = station_server.serve(station_server.Station("nero-lab", d), ["127.0.0.1"], 0)
         cls.base = f"http://127.0.0.1:{cls.servers[0].server_address[1]}"
 
@@ -65,6 +66,13 @@ class Server(unittest.TestCase):
                 return r.status, dict(r.headers), r.read()
         except urllib.error.HTTPError as e:
             return e.code, dict(e.headers), e.read()
+
+    def test_the_server_says_whose_operator_key_it_is(self):
+        code, _, body = self.get("/api/operator", {"Authorization": f"Bearer {self.okey}"})
+        self.assertEqual((code, json.loads(body)), (200, {"operator": "utsav"}))
+        for h in ({}, {"Authorization": "Bearer not-an-operators-key-at-all"}, {"Authorization": f"Bearer {self.keys['Shamir']}"},
+                  {"Authorization": self.okey}):
+            self.assertEqual(self.get("/api/operator", h)[0], 401, h)
 
     def test_the_station_page_lists_its_sessions(self):
         code, _, body = self.get("/")
@@ -325,6 +333,59 @@ class ReviewerList(unittest.TestCase):
         self.assertIn("Mallory", rv.entries()[-1]["what"])
         rv.check()
         self.assertEqual(len(rv.entries()), 2)
+
+
+class Operators(unittest.TestCase):
+    """personal operator keys (issue #80): only a reviewer gives them out, every change is logged"""
+
+    def run_main(self, d, args, stdin=""):
+        import contextlib
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch("sys.stdin", io.StringIO(stdin)):
+            code = station_server.main(["--dir", str(d)] + args)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_only_a_reviewer_gives_out_operator_keys(self):
+        d = Path(tempfile.mkdtemp())
+        self.assertEqual(self.run_main(d, ["--add-operator", "utsav"], "\n")[0], 3)  # no reviewers yet
+        rkey = station_server.Reviewers(d).add("Shamir")
+        code, _, err = self.run_main(d, ["--add-operator", "utsav"], "not-a-reviewers-key-at-all\n")
+        self.assertEqual(code, 3)
+        self.assertIn("only a reviewer", err)
+        code, out, _ = self.run_main(d, ["--add-operator", "Utsav"], rkey + "\n")
+        self.assertEqual(code, 0, out)
+        okey = out.split("\n\n")[1].strip()
+        ops = station_server.Operators(d)
+        self.assertEqual(ops.who(okey), "utsav")  # filed in lower case, as scripts/teleop files names
+        self.assertIsNone(station_server.Reviewers(d).who(okey))  # an operator key is not a reviewer key
+        self.assertIsNone(ops.who(rkey))
+        self.assertNotIn(okey, (d / "operators.json").read_text())
+        self.assertEqual((d / "operators.json").stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.run_main(d, ["--add-operator", "two words"], rkey + "\n")[0], 2)
+        self.assertIn("utsav (since", self.run_main(d, ["--list-operators"])[1])
+        self.assertEqual(self.run_main(d, ["--remove-operator", "utsav"], rkey + "\n")[0], 0)
+        self.assertIsNone(ops.who(okey))
+        log = [(e["what"], e["name"], e["by"], e.get("kind")) for e in ops.entries()]
+        self.assertIn(("refused: add an operator without a reviewer's key", "utsav", "", "operators"), log)
+        self.assertIn(("operator added", "utsav", "Shamir", "operators"), log)
+        self.assertIn(("operator removed", "utsav", "Shamir", "operators"), log)
+        self.assertNotIn(okey, (d / "reviewers_log.jsonl").read_text())
+
+    def test_the_two_lists_are_checked_apart_in_one_log(self):
+        d = Path(tempfile.mkdtemp())
+        rv, ops = station_server.Reviewers(d), station_server.Operators(d)
+        rv.add("Shamir")
+        rv.check()
+        ops.add("utsav")
+        ops.check()  # the operators' list, found when its part of the log starts
+        rv.check()
+        self.assertEqual([e["what"] for e in rv.entries()],
+                         ["list found when the log started: Shamir", "operators: list found when the log started: utsav"])
+        (d / "operators.json").write_text(json.dumps({"mallory": {"key_sha256": "0" * 64}}))
+        ops.check()
+        rv.check()
+        self.assertIn("operators: LIST CHANGED OUTSIDE THE COMMAND", rv.entries()[-1]["what"])
+        self.assertEqual(len(rv.entries()), 3)
 
 
 class RecordedBy(unittest.TestCase):

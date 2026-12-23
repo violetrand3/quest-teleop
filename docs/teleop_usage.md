@@ -289,6 +289,25 @@ shows it ("reviewer log", `/log`). If `reviewers.json` is changed any other way 
 red. With one shared account on the station PC this makes a wrong change visible, not impossible: that needs a
 separate account per person there.
 
+### Operator keys (for sessions through the station server)
+
+Each operator can have a personal key for a station, so that later they can run sessions through the station's
+server without an ssh account on its PC (issue #21; this part is issue #80). A reviewer gives them out and takes them
+back; the station PC keeps only a hash of each, in `operators.json` beside `reviewers.json`:
+
+    scripts/teleop operators nero-lab                 # who has one
+    scripts/teleop operators nero-lab add utsav       # asks your reviewer key; prints utsav's key once: send it privately
+    scripts/teleop operators nero-lab remove utsav    # their key stops working; their sessions and results stay
+
+Names are lower case, as "Who is recording?" files them. Every change is in the reviewer and operator log on the demos
+page (`/log`). The operator saves their key on their own PC once:
+
+    scripts/teleop key nero-lab             # asks for it (not shown), checks it with the station's server, saves it
+    scripts/teleop key nero-lab --forget    # removes it from this PC
+
+It is kept in `~/.config/quest-teleop/keys/<station>.key`, readable only by its owner. `scripts/teleop check` says
+whether the station's server knows it.
+
 ### Who recorded what: a folder per person
 
 `record` (and `yam-record`, `nero-record`) asks "Who is recording?" before the go/no-go question. On your own PC, Enter

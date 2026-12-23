@@ -9,6 +9,8 @@
     scripts/teleop install <station>        install this checkout's programs on the station's PC
     scripts/teleop reviewers <station> [list | add NAME | remove NAME]
     scripts/teleop recorded-by <station> <session> <name>   file a session under who really recorded it
+    scripts/teleop operators <station> [add|remove NAME]  personal operator keys (a reviewer's key is asked; issue #80)
+    scripts/teleop key <station>                 save the operator key a reviewer gave you, on this PC
     scripts/teleop promote <station>             a pull request that gives its real arms the newest nero (issue #75)
     scripts/teleop rollback <station> [--undo]   a pull request that takes its last change back off (issues #48, #75)
     scripts/teleop results <station> <name>      a trainee's practice results, demos and training Level
@@ -408,6 +410,14 @@ def check_station(st: stations.Station) -> tuple[list[Check], stations.Status | 
     if dirty:
         out.append(Check("warn", "this checkout has program changes that are not committed",
                          "the station's start refuses them: commit and push, or undo them"))
+    k = operator_key(st.name)
+    if k and s.server:  # this PC's operator key (issue #80), checked with the station's server
+        code, ans = ask_station_server(st, "/api/operator", k)
+        if code == 200:
+            out.append(Check("ok", f"its server knows this PC's operator key: {ans.get('operator')}"))
+        elif code == 401:
+            out.append(Check("warn", "its server does not know this PC's operator key",
+                             f"ask a reviewer for a new one, then: scripts/teleop key {st.name}"))
     return out, s
 
 
@@ -908,6 +918,106 @@ def reviewers(args: list[str]) -> int:
     return r
 
 
+def operators(args: list[str]) -> int:
+    """scripts/teleop operators <station> [list | add NAME | remove NAME] (issue #80): who has a personal operator key
+    for sessions through the station server. Kept on the station PC only (operators.json); add and remove ask for your
+    own reviewer key, sent to the station as input."""
+    if not args or (args[1:2] and args[1] not in ("list", "add", "remove")) or (args[1:2] in (["add"], ["remove"]) and len(args) != 3):
+        print("usage: scripts/teleop operators <station> [list | add NAME | remove NAME]", file=sys.stderr)
+        return 2
+    st = {s.name: s for s in stations.load()}.get(args[0])
+    if st is None or st.problem:
+        print(f"There is no usable station '{args[0]}' (scripts/teleop stations).", file=sys.stderr)
+        return 2
+    what = args[1] if len(args) > 1 else "list"
+    flag = {"list": ["--list-operators"], "add": ["--add-operator", args[-1]], "remove": ["--remove-operator", args[-1]]}[what]
+    key = None
+    if what in ("add", "remove"):
+        try:
+            key = getpass.getpass("Your reviewer key (not shown): ")
+        except (EOFError, KeyboardInterrupt):
+            print(file=sys.stderr)
+            return 1
+    r = on_station(st, flag, None if key is None else key.strip() + "\n")
+    if r == 2:
+        print(f"(If {st.name}'s programs predate operator keys, it gets them with the next promotion.)", file=sys.stderr)
+    return r
+
+
+def key_file(station: str) -> Path:
+    """where this PC keeps its operator key for a station (issue #80): only readable by its owner, never in the repository"""
+    base = Path(os.environ.get("TELEOP_KEY_DIR") or Path.home() / ".config" / "quest-teleop" / "keys")
+    return base / f"{station}.key"
+
+
+def operator_key(station: str) -> str:
+    try:
+        return key_file(station).read_text().strip()
+    except OSError:
+        return ""
+
+
+def ask_station_server(st: stations.Station, path: str, key: str, timeout: float = 5.0) -> tuple[int, dict]:
+    """GET path from the station's server with an operator key: (HTTP status, its answer), (0, {}) when it does not answer"""
+    import urllib.error
+    import urllib.request
+
+    req = urllib.request.Request(stations.server_url(st) + path.lstrip("/"), headers={"Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.loads(e.read() or b"{}")
+        except ValueError:
+            return e.code, {}
+    except (OSError, ValueError):
+        return 0, {}
+
+
+def key(args: list[str]) -> int:
+    """scripts/teleop key <station> [--forget] (issue #80): saves the operator key a reviewer gave you, after checking it
+    with the station's server, in ~/.config/quest-teleop/keys/<station>.key (only you can read it)"""
+    forget = "--forget" in args
+    rest = [a for a in args if a != "--forget"]
+    if len(rest) != 1:
+        print("usage: scripts/teleop key <station> [--forget]", file=sys.stderr)
+        return 2
+    st = {s.name: s for s in stations.load()}.get(rest[0])
+    if st is None or st.problem:
+        print(f"There is no usable station '{rest[0]}' (scripts/teleop stations).", file=sys.stderr)
+        return 2
+    f = key_file(st.name)
+    if forget:
+        f.unlink(missing_ok=True)
+        print(f"This PC no longer has an operator key for {st.name}.")
+        return 0
+    try:
+        k = getpass.getpass(f"Your operator key for {st.name} (not shown): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print(file=sys.stderr)
+        return 1
+    if not k:
+        print("Nothing saved.")
+        return 1
+    code, ans = ask_station_server(st, "/api/operator", k)
+    if code == 401:
+        print(f"{st.name} does not know this key: nothing saved. (Ask a reviewer for a new one.)", file=sys.stderr)
+        return 1
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.parent.chmod(0o700)
+    tmp = f.with_name(f".{f.name}.part")
+    tmp.write_text(k + "\n")
+    tmp.chmod(0o600)
+    tmp.replace(f)
+    if code == 200:
+        print(f"Saved: {st.name} knows you as {ans.get('operator')}. ({f}, only you can read it)")
+    else:
+        print(f"Saved in {f}, but {st.name}'s server did not answer, so the key is not checked yet"
+              f" ({stations.server_url(st)}; scripts/teleop check {st.name} checks it later).")
+    return 0
+
+
 def recorded_by(args: list[str]) -> int:
     """scripts/teleop recorded-by <station> <session> <name>: file a session under the person who really recorded it
     (by_operator/<name>/ on the station; the demos page shows it), e.g. after someone pressed Enter for another's name."""
@@ -964,6 +1074,10 @@ def main(argv: list[str] | None = None) -> int:
         return rollback(args[1:])
     if args[0] == "promote":
         return promote(args[1:])
+    if args[0] == "operators":
+        return operators(args[1:])
+    if args[0] == "key":
+        return key(args[1:])
     if args[0] == "results":
         return results(args[1:])
     if args[0] == "settings":

@@ -388,6 +388,51 @@ class Reviewers(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs.get("stdin"), subprocess.DEVNULL)
 
 
+class OperatorKey(unittest.TestCase):
+    """scripts/teleop key <station> (issue #80): the operator key is checked with the station's server, then kept in a
+    file only its owner can read; scripts/teleop operators asks for the reviewer key like reviewers does"""
+
+    def setUp(self):
+        self.st = stations.Station(name="nero-lab", title="NERO lab", host="tirth@100.64.0.9", dir="nero-teleop", robot="nero")
+        self.dir = Path(tempfile.mkdtemp())
+        self.env = mock.patch.dict(os.environ, {"TELEOP_KEY_DIR": str(self.dir / "keys")})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def run_key(self, typed, answer):
+        with mock.patch.object(teleop_cli.stations, "load", return_value=[self.st]), \
+                mock.patch.object(teleop_cli.getpass, "getpass", return_value=typed), \
+                mock.patch.object(teleop_cli, "ask_station_server", return_value=answer) as ask, \
+                mock.patch("builtins.print"), mock.patch("sys.stderr"):
+            return teleop_cli.key(["nero-lab"]), ask
+
+    def test_a_known_key_is_saved_for_its_owner_only(self):
+        code, ask = self.run_key(" the-operators-key-1234567 ", (200, {"operator": "utsav"}))
+        self.assertEqual(code, 0)
+        self.assertEqual(ask.call_args.args[1:], ("/api/operator", "the-operators-key-1234567"))
+        f = self.dir / "keys" / "nero-lab.key"
+        self.assertEqual(f.read_text(), "the-operators-key-1234567\n")
+        self.assertEqual(f.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(teleop_cli.operator_key("nero-lab"), "the-operators-key-1234567")
+
+    def test_an_unknown_key_is_not_saved(self):
+        self.assertEqual(self.run_key("wrong-key-wrong-key-wrong", (401, {}))[0], 1)
+        self.assertFalse((self.dir / "keys" / "nero-lab.key").exists())
+
+    def test_without_the_server_it_is_saved_unchecked(self):
+        self.assertEqual(self.run_key("the-operators-key-1234567", (0, {}))[0], 0)
+        self.assertTrue((self.dir / "keys" / "nero-lab.key").exists())
+
+    def test_operators_sends_the_reviewer_key_as_input(self):
+        with mock.patch.object(teleop_cli.stations, "load", return_value=[self.st]), \
+                mock.patch.object(teleop_cli.getpass, "getpass", return_value="the-reviewers-key-1234567"), \
+                mock.patch.object(teleop_cli.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            self.assertEqual(teleop_cli.operators(["nero-lab", "add", "utsav"]), 0)
+        self.assertEqual(run.call_args.kwargs.get("input"), "the-reviewers-key-1234567\n")
+        self.assertNotIn("the-reviewers-key", " ".join(run.call_args.args[0]))
+        self.assertIn("--add-operator", run.call_args.args[0][-1])
+
+
 if __name__ == "__main__":
     unittest.main()
 
