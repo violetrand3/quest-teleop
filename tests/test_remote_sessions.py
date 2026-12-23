@@ -41,7 +41,9 @@ for i in $(seq 1 20); do [ -s logs/yam_pid_$1 ] && exit 0; sleep 0.1; done
 '''
 
 
-class RemoteSessions(unittest.TestCase):
+class ServerHarness(unittest.TestCase):
+    """a station server on a free port over a temporary installed copy, with operators utsav and mallory (no tests here)"""
+
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
         (self.d / "config" / "stations").mkdir(parents=True)
@@ -97,6 +99,7 @@ class RemoteSessions(unittest.TestCase):
             time.sleep(0.05)
         self.fail(f"{text!r} never came: {got!r}")
 
+class RemoteSessions(ServerHarness):
     def test_an_operator_starts_watches_and_stops_a_practice_session(self):
         code, a = self.call("POST", "/api/session", self.key, {"exercise": "pick"})
         self.assertEqual(code, 200, a)

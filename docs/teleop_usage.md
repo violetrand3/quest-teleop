@@ -331,6 +331,22 @@ only the exercise's name. `POST /api/session {"exercise": "pick"}` starts it and
 (also refused while a session started over ssh runs), and starts and stops are in the reviewer log. `scripts/teleop
 practice` does all this by itself (issue #89, below).
 
+**The real arms for an operator outside the lab** (issue #110; step A of three: asking and confirming, nothing starts
+yet). An operator whose Level 2 a trainer signed off (`scripts/teleop signoff`) asks the station's server for the real
+arms, to try or to record; anyone else is refused. One request at a time, and it waits at most 10 minutes for someone
+at the arms to answer it at the station PC's own keyboard:
+
+```
+scripts/teleop rig nero-lab
+```
+
+It shows who asks and for what, the checklist (at the arms for the whole session with the e-stop in reach, the way to
+ready and the desk clear, nothing else commanding the arms, able to stop the session at that PC), and asks the person's
+name and their yes. It refuses over ssh. Asking, the answer, a cancel and an expiry are all in the reviewer log. Until
+step B, a confirmed request only says so; for testing, the operator's side is
+`python3 scripts/remote_session.py --server <url> --key-file <key> ask-real record` (it waits for the answer; Ctrl-C
+withdraws it).
+
 **Practising from a PC without ssh access** (a trainee outside the lab; issue #89). Such a PC needs only Tailscale
 access to the station server's port, a headset, this repository, and an operator key saved once with
 `scripts/teleop key <station>`. Then the same command as in the lab:
