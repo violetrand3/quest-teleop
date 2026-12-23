@@ -30,6 +30,7 @@ from __future__ import annotations
 import dataclasses
 import glob
 import argparse
+import getpass
 import json
 import os
 import shutil
@@ -792,7 +793,14 @@ def reviewers(args: list[str]) -> int:
         return 2
     what = args[1] if len(args) > 1 else "list"
     flag = {"list": ["--list-reviewers"], "add": ["--add-reviewer", args[-1]], "remove": ["--remove-reviewer", args[-1]]}[what]
-    r = on_station(st, flag)
+    key = None
+    if what in ("add", "remove"):  # only a reviewer changes the list (issue #73): the key goes over ssh's input, never a command line
+        try:
+            key = getpass.getpass("Your reviewer key (not shown; just Enter if there are no reviewers yet): ")
+        except (EOFError, KeyboardInterrupt):
+            print(file=sys.stderr)
+            return 1
+    r = on_station(st, flag, None if key is None else key.strip() + "\n")
     if r == 2:
         print(f"(If {st.name}'s programs predate reviewers, install first: scripts/teleop install {st.name}.)", file=sys.stderr)
     return r
@@ -824,13 +832,13 @@ def results(args: list[str]) -> int:
     return on_station(st, ["--results", args[1]])
 
 
-def on_station(st: stations.Station, flag: list[str]) -> int:
-    """runs station_server.py with FLAG on the station PC, against its installed copy"""
+def on_station(st: stations.Station, flag: list[str], stdin_text: str | None = None) -> int:
+    """runs station_server.py with FLAG on the station PC, against its installed copy (stdin_text: its input)"""
     d = st.dir if st.dir.startswith("/") else f"$HOME/{st.dir}"
     script = f'python3 "{d}/scripts/station_server.py" --dir "{d}" ' + " ".join(stations._q(a) for a in flag)
     cmd = ["bash", "-c", script] if stations.is_local(st.host) else stations.SSH + [st.host, "bash -c " + stations._q(script)]
     try:
-        r = subprocess.run(cmd, timeout=60, stdin=subprocess.DEVNULL)
+        r = subprocess.run(cmd, timeout=60, **({"input": stdin_text, "text": True} if stdin_text is not None else {"stdin": subprocess.DEVNULL}))
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"{st.name}: {e}", file=sys.stderr)
         return 1
