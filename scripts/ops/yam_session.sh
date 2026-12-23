@@ -14,25 +14,7 @@ ROBOT=YAM; ENDWAIT=120   # the robot's name in what is said; half-seconds to wai
                                    YAM_SPEED=${NERO_SPEED:-7.5}; YAM_SCALE=${NERO_SCALE:-${YAM_SCALE:-0.667}}; ROBOT=NERO; ENDWAIT=300; }   # scripts/teleop nero-*: the NERO lab's PC; the cameras in the headset; what demos record
 H=$LAB_HOST; D=${TELEOP_DATA_DIR:-$P/data/sessions}; R=$P/run; N=$1; CONF=${2:-}; REC=$([ "${3:-}" = rec ] && echo 1 || echo 0); L=$LAB_DIR/logs
 YAM_RECORD_CAMS=${YAM_RECORD_CAMS:-rs_color}   # cameras saved with every demo (settings): rs_color, rs_depth, left_wrist, right_wrist, zed
-if [ -n "$CONF" ]; then KIND="real arms"; ARMS="--arms real --moves-real-arms"; else KIND="simulation, no hardware"; ARMS="--arms sim"; fi
-# The NERO lab (scripts/teleop nero-*): the same session with yam_live.py --robot nero and RoboCore's cell of the lab
-[ "${YAM_ROBOT:-yam}" = nero ] && ARMS="$ARMS --robot nero --cell $YAM_CELL --helper-sock ${NERO_HELPER_SOCK:-~/shamir-teleop/run/piper.sock} --nero-end ${NERO_END:-park}"
-# scripts/teleop practice <station> <exercise>: a simulation with a practice exercise (scripts/practice.py); its result
-# is kept on the lab PC in logs/practice_<session>.json
-case "${TELEOP_PRACTICE:-}" in ""|*[!a-z_]*) ;; *) [ -z "$CONF" ] && ARMS="$ARMS --exercise $TELEOP_PRACTICE --exercise-out logs/practice_$N.json${OPERATOR_NAME:+ --exercise-operator $OPERATOR_NAME}";; esac
-# Saved routes (docs/nero_routes.md): each hand's thumbstick sends its arm along a route to a spot and back, and records
-# new ones; they are read from and saved into routes/nero in the NERO PC's installed copy (scripts/teleop nero-routes)
-[ "${YAM_ROBOT:-yam}" = nero ] && ARMS="$ARMS --routes-dir routes/nero --spots=$(echo "${NERO_SPOTS:-}" | tr -d ' ') --route-speed ${NERO_ROUTE_SPEED:-0.35}"
-# NERO_THUMBSTICKS=off (settings): the thumbsticks do nothing, here and in the headset's page (scripts/teleop: YAM_WEB_STICKS)
-case "${NERO_THUMBSTICKS:-on}" in on|off) ;; *) echo "NERO_THUMBSTICKS must be on or off (config/teleop_session.conf)"; exit 2;; esac
-[ "${YAM_ROBOT:-yam}" = nero ] && [ "${NERO_THUMBSTICKS:-on}" = off ] && ARMS="$ARMS --no-thumbsticks"
-# NERO_GRIPPER_GAP=<m> (settings, 0 to 0.02): the two grippers may come this close (a tube handed from one to the other);
-# the rest of the arms keep the speed level's clearance. Unset: the fingertips 1 cm, the other parts the clearance
-if [ "${YAM_ROBOT:-yam}" = nero ] && [ -n "${NERO_GRIPPER_GAP:-}" ]; then
-  python3 -c 'import sys; v = float(sys.argv[1]); sys.exit(0 if 0 <= v <= 0.02 else 1)' "$NERO_GRIPPER_GAP" 2> /dev/null \
-    || { echo "NERO_GRIPPER_GAP must be metres from 0 to 0.02 (config/teleop_session.conf)"; exit 2; }
-  ARMS="$ARMS --gripper-gap $NERO_GRIPPER_GAP"
-fi
+. "$P/scripts/ops/lab_args.sh"; lab_args || exit 2   # KIND and ARMS (the same for a session the station's server starts)
 LAB_PY=${YAM_PYTHON:-/home/dev/yam/i2rt/.venv/bin/python}   # I2RT's environment on the lab host
 LINK_PORT=18766; VIEW_PORT=18767                               # this PC; the lab program listens on 28766 / 28767
 . "$P/scripts/ops/local_mode.sh"; local_ports                  # at the lab host itself: no SSH, no tunnels, the programs' own ports
@@ -140,7 +122,7 @@ if [ "$REC" = 1 ]; then
     esac
   done
 fi
-ssh "${SSHO[@]}" "$H" "cd ~/$LAB_DIR && mkdir -p logs && (nohup setsid $LAB_PY -u scripts/yam_live.py $ARMS --speed ${YAM_SPEED:-7.5} --scale ${YAM_SCALE:-0.667} $([ "${YAM_VELOCITY_FF:-1}" = 0 ] && echo --no-velocity-ff) --operator-yaw ${OPERATOR_YAW:-0} --log logs/yam_$N.jsonl > logs/yam_$N.console.txt 2>&1 < /dev/null & echo \$! > logs/yam_pid_$N)"
+ssh "${SSHO[@]}" "$H" "cd ~/$LAB_DIR && mkdir -p logs && (nohup setsid $LAB_PY -u scripts/yam_live.py $(lab_program_args) > logs/yam_$N.console.txt 2>&1 < /dev/null & echo \$! > logs/yam_pid_$N)"
 : > "$D/yam_$N.console.txt"
 # At the lab host itself the follower ends with the YAM program (--pid): there is no SSH connection whose end stops it.
 ssh "${SSHO[@]}" "$H" "tail -n +1 $([ "$LOCAL" = 1 ] && echo "--pid=\$(cat ~/$L/yam_pid_$N 2>/dev/null || echo \$\$)") -F ~/$L/yam_$N.console.txt 2>/dev/null" > "$D/yam_$N.console.txt" 2>/dev/null &

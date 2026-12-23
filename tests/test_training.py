@@ -149,7 +149,8 @@ class Commands(unittest.TestCase):
             self.assertEqual(teleop_cli.main(["results", "nero-lab"]), 2)
 
     def test_a_practice_session_passes_the_name_to_the_lab_program(self):
-        self.assertIn("--exercise-operator $OPERATOR_NAME", (ROOT / "scripts" / "ops" / "yam_session.sh").read_text())
+        self.assertIn("--exercise-operator $OPERATOR_NAME", (ROOT / "scripts" / "ops" / "lab_args.sh").read_text())
+        self.assertIn('lab_args.sh"; lab_args', (ROOT / "scripts" / "ops" / "yam_session.sh").read_text())
         teleop = (ROOT / "scripts" / "teleop").read_text()
         self.assertEqual(teleop.count('[ -n "${TELEOP_PRACTICE:-}" ] && ask_operator practising'), 2)  # nero-sim, yam-sim
 
