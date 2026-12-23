@@ -18,7 +18,9 @@ if [ -n "${TELEOP_STATION:-}" ] && [ -f "$P/config/stations/$TELEOP_STATION.conf
   _teleop_station_layer "$P/config/stations/$TELEOP_STATION.conf" || return 2
 fi
 unset -f _teleop_station_layer
-if [ -f "$P/config/my_settings.conf" ]; then . "$P/config/my_settings.conf" || return 2; fi
+# TELEOP_NO_MY_SETTINGS=1: layers 1 and 2 only (a session the station's server starts for a remote operator: the
+# station's own settings, not those of whoever uses the station PC; issue #117)
+if [ -f "$P/config/my_settings.conf" ] && [ "${TELEOP_NO_MY_SETTINGS:-}" != 1 ]; then . "$P/config/my_settings.conf" || return 2; fi
 # The robot's own commands (nero-record, stop, ... without the front end): the station's address as the front end
 # would use it, the operator's own line in config/my_stations.conf first (scripts/stations.py my_addresses)
 if [ -z "${TELEOP_STATION_HOST:-}" ] && [ -n "${TELEOP_STATION:-}" ] && [ -n "$_TS_ROBOT" ]; then

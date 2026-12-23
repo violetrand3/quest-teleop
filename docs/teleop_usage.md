@@ -331,8 +331,24 @@ only the exercise's name. `POST /api/session {"exercise": "pick"}` starts it and
 (also refused while a session started over ssh runs), and starts and stops are in the reviewer log. `scripts/teleop
 practice` does all this by itself (issue #89, below).
 
-**The real arms for an operator outside the lab** (issue #110; step A of three: asking and confirming, nothing starts
-yet). An operator whose Level 2 a trainer signed off (`scripts/teleop signoff`) asks the station's server for the real
+**The real arms for an operator outside the lab** (issues #110, #117, #119 and #121).
+From a PC without ssh access to the station, with an operator key whose Level 2 is signed off:
+
+    scripts/teleop record nero-lab        # or try; --remote uses the server even with ssh access (for testing)
+
+It says what will happen and asks for a yes; then it asks the station's server and waits until someone at the arms
+confirms it at the station PC (`scripts/teleop rig nero-lab`; Ctrl-C withdraws the request). The server brings the arms
+up and starts the session (a few minutes), and the session runs as usual: the headset's hands, its camera pictures and
+the console all go through the server's port. Ctrl-C ends it: the arms go back to ready and are parked; Ctrl-C while the
+arms are still being brought up stops the session as soon as it has started. The demos stay on the station; its server
+makes their videos, and they are on its demos page (signed in with the operator key).
+
+A slow link holds the arms (#121): while the operator's hands arrive more than `REMOTE_MAX_DELAY_MS` late (250 ms,
+the station's settings) for 0.3 s, each arm lets go and holds where it is, and the headset says LINK TOO SLOW. Once
+the link has been back under the limit for a second, the operator releases the side grip and grips again to go on
+(the arm never jumps to catch up). The estimate is the larger of half the round trip the operator's PC measures and
+how much later than the best seen a packet arrives; it is in the status line ("link NN ms") and the session's log.
+Sessions from a lab PC are not checked. An operator whose Level 2 a trainer signed off (`scripts/teleop signoff`) asks the station's server for the real
 arms, to try or to record; anyone else is refused. One request at a time, and it waits at most 10 minutes for someone
 at the arms to answer it at the station PC's own keyboard:
 
@@ -342,10 +358,17 @@ scripts/teleop rig nero-lab
 
 It shows who asks and for what, the checklist (at the arms for the whole session with the e-stop in reach, the way to
 ready and the desk clear, nothing else commanding the arms, able to stop the session at that PC), and asks the person's
-name and their yes. It refuses over ssh. Asking, the answer, a cancel and an expiry are all in the reviewer log. Until
-step B, a confirmed request only says so; for testing, the operator's side is
-`python3 scripts/remote_session.py --server <url> --key-file <key> ask-real record` (it waits for the answer; Ctrl-C
-withdraws it).
+name and their yes. It refuses over ssh. Asking, the answer, a cancel and an expiry are all in the reviewer log.
+
+Once confirmed (within 5 minutes), the operator's PC asks the server to start it. The server runs the station PC's own
+checkout (`LAB_CHECKOUT` in the station's file, on its release branch) `scripts/teleop nero-record` (or `nero-try`) in
+its server mode: the same release and version checks, the arm helper and fault checks, the cameras, the bring-up to
+ready and the lab program, with the station's own settings only (not the personal `config/my_settings.conf` of
+whoever uses that PC). It does not ask the questions the rig and the operator key answered, and needs no headset
+there. It never installs: if the station needs an install first, it says so (`scripts/teleop nero-sync` at the
+station PC). The session then runs as one from a lab PC: the lab program parks the arms at its end, `scripts/teleop
+stop` at the station PC stops it, the camera relay's port is carried for the headset's pictures, and a recording's
+videos are made when it ends. What the start said is kept in `logs/real_start_<session>.txt`.
 
 **Practising from a PC without ssh access** (a trainee outside the lab; issue #89). Such a PC needs only Tailscale
 access to the station server's port, a headset, this repository, and an operator key saved once with

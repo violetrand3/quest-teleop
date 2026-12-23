@@ -96,6 +96,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--operator-yaw", type=float, default=0.0)
     ap.add_argument("--input-fresh-ms", type=float, default=400.0)
     ap.add_argument("--duration", type=float, default=0.0, help="end after this many seconds (0 = until stopped)")
+    ap.add_argument("--max-link-delay-ms", type=float, default=0.0,
+                    help="hold the arms while the operator's hands arrive later than this (a session over the internet, "
+                         "issue #121; 0: not checked)")
     ap.add_argument("--link-lost-exit-s", type=float, default=0.0, help="end after this long without the operator's PC (default: 60 sim, 10 real)")
     ap.add_argument("--first-link-s", type=float, default=60.0,
                     help="the operator's PC must first connect within this long of the start (its tunnel and sender start after this "
@@ -146,6 +149,7 @@ def main(argv: list[str] | None = None) -> int:
         a.link_lost_exit_s = 10.0 if real else 60.0
     if not (0.1 <= a.scale <= 1.5 and -180 <= a.operator_yaw <= 180 and 100 <= a.input_fresh_ms <= 500 and a.duration >= 0
             and 0.05 <= a.park_speed <= 0.6 and 5 <= a.park_timeout_s <= 120 and 2 <= a.link_lost_exit_s <= 600
+            and (a.max_link_delay_ms == 0 or 50 <= a.max_link_delay_ms <= 2000)
             and 0.05 <= a.route_speed <= 1.2 and 0.02 <= a.route_tool_speed <= 0.30 and 2 <= a.first_link_s <= 600):  # fmt: skip
         print("error: argument outside its allowed range", file=sys.stderr)
         return 2
@@ -239,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
     rest = {n: pair.rest(n) for n in pair.names}
     control = BimanualControl(pair, arms_setup, lim)
     teleop = YamTeleop(control, a.scale, a.operator_yaw, a.input_fresh_ms)
-    channel = BimanualChannel()
+    channel = BimanualChannel(a.max_link_delay_ms)
     desk = None
     if a.routes_dir is not None:
         from arm_routes import RouteDesk
@@ -403,7 +407,8 @@ def main(argv: list[str] | None = None) -> int:
                     if log:  # "q": commanded, "meas": measured (real arms; the simulation reads back its command)
                         log.write(json.dumps({"t": round((now - start) / 1e9, 3), **{h: {"clutch": r.clutch, "arm": r.arm, "grip": r.gripper,
                                               "q": [round(v, 4) for v in control.q[h]], "meas": [round(v, 4) for v in pair.joints(h)] if real else None,
-                                              "notes": r.notes} for h, r in reports.items()}}) + "\n")  # fmt: skip
+                                              "notes": r.notes} for h, r in reports.items()},
+                                              **({} if channel.link is None else {"link_ms": channel.link.ms, "link_slow": channel.link.slow})}) + "\n")  # fmt: skip
                 elif phase[0] == "ending":  # the session ends: a recording is dropped, a move stops; an arm at a spot goes home along its route
                     sent = []
                     if desk is not None:
@@ -537,6 +542,8 @@ def main(argv: list[str] | None = None) -> int:
             if r is not None and phase[0] == "teleop":
                 hands = " | ".join(f"{h}: {x.clutch} {x.arm} grip={x.gripper}" + (f" [{'; '.join(x.notes)[:220]}]" if x.notes else "") for h, x in r.items())
                 ep = "" if episodes is None else f" | ep={episodes.status()}"
+                if channel.link is not None and channel.link.ms is not None:  # (a session over the internet: issue #121)
+                    ep += f" | link {channel.link.ms:.0f} ms" + (" TOO SLOW" if channel.link.slow else "")
                 # practice first: the headset shows the start of this line, and the exercise is what to look at
                 pr = f"PRACTICE {ex.status(time.monotonic_ns() / 1e9, view.tool)} | " if ex is not None and view is not None else ""
                 if pr and scene is None and hasattr(ex, "hand_goal") and ex.current is not None:  # no simulated cell in the headset: the ball where this hand must go

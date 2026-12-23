@@ -25,5 +25,28 @@ lab_args() {
   fi
 }
 lab_program_args() {
-  echo "$ARMS --speed ${YAM_SPEED:-7.5} --scale ${YAM_SCALE:-0.667} $([ "${YAM_VELOCITY_FF:-1}" = 0 ] && echo --no-velocity-ff) --operator-yaw ${OPERATOR_YAW:-0} --log logs/yam_$N.jsonl"
+  # a session the station's server starts for an operator outside the lab (issue #117): the arms hold while the link is
+  # too slow (REMOTE_MAX_DELAY_MS in the station's settings; issue #121)
+  local link=""; [ "${TELEOP_SERVER_START:-}" = 1 ] && link=" --max-link-delay-ms ${REMOTE_MAX_DELAY_MS:-250}"
+  echo "$ARMS$link --speed ${YAM_SPEED:-7.5} --scale ${YAM_SCALE:-0.667} $([ "${YAM_VELOCITY_FF:-1}" = 0 ] && echo --no-velocity-ff) --operator-yaw ${OPERATOR_YAW:-0} --log logs/yam_$N.jsonl"
+}
+# lab_record_args: adds to ARMS the recording of demos (scripts/teleop *-record): where, how long, and each camera from
+#   the program that has it (YAM_RECORD_CAMS, YAM_CAM_URL, YAM_STEREO); returns 2 with a message on a bad setting.
+#   Messages go through LAB_MSG (default echo). Moved here from yam_session.sh for sessions the server starts (issue #117).
+lab_record_args() {
+  ARMS="$ARMS --record-dir episodes/$N --record-max-s $((${DEMO_MAX_MIN:-5} * 60)) --record-min-free-gb ${MIN_FREE_GB:-6}"
+  # Each camera from the program that has it: the RealSense from YAM_CAM_URL (the colour-and-depth program in the 3D
+  # modes), the wrist webcams and the ZED's two eyes (one picture, side by side) from the camera server on 28097.
+  for c in ${YAM_RECORD_CAMS//,/ }; do
+    case "$c" in
+      rs_color) ARMS="$ARMS --record-cam $c=${YAM_CAM_URL:-http://127.0.0.1:28097/stream}/$c";;
+      zed) if [ "${YAM_STEREO:-}" = depth2 ]; then ${LAB_MSG:-echo} "Not recording the ZED: with YAM_STEREO=depth2 it is used for the 3D scene (record it with YAM_STEREO=depth)."
+           else ARMS="$ARMS --record-cam $c=http://127.0.0.1:28097/stream/$c"; fi;;
+      left_wrist|right_wrist) ARMS="$ARMS --record-cam $c=http://127.0.0.1:28097/stream/$c";;
+      # the distance of every pixel of rs_color (16-bit, millimetres): only the colour-and-depth program has it
+      rs_depth) case "${YAM_STEREO:-}" in depth|depth2) ARMS="$ARMS --record-cam $c=$YAM_CAM_URL/$c";;
+                  *) ${LAB_MSG:-echo} "YAM_RECORD_CAMS: rs_depth needs YAM_STEREO=depth (the program that reads the RealSense's depth sensor). Ending."; return 2;; esac;;
+      *) ${LAB_MSG:-echo} "YAM_RECORD_CAMS: unknown camera '$c' (rs_color, rs_depth, left_wrist, right_wrist, zed). Ending."; return 2;;
+    esac
+  done
 }

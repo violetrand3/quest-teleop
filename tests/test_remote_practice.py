@@ -93,12 +93,11 @@ class SessionScript(unittest.TestCase):
 
     def test_no_lab_action_outside_its_function(self):
         lines = (ROOT / "scripts" / "ops" / "yam_session.sh").read_text().splitlines()
-        direct = [ln for ln in lines if re.search(r'\bssh "\$\{SSHO', ln) and not re.match(r"\s*lab_\w+\(\) \{", ln)
-                  and "^demos:" not in ln]  # (the demos' line: recording sessions only, never remote)
+        direct = [ln for ln in lines if re.search(r'\b(ssh|scp) (-q )?"\$\{SSHO', ln) and not re.match(r"\s*lab_\w+\(\) \{", ln)]
         self.assertEqual(direct, [])
         remote = (ROOT / "scripts" / "ops" / "remote_mode.sh").read_text()
         for f in ("lab_has_python", "lab_start", "lab_follow", "lab_running", "lab_enter", "lab_stop", "lab_end_lines",
-                  "lab_tunnel"):
+                  "lab_tunnel", "lab_confirm", "lab_demos_line", "lab_videos", "lab_clear_hint"):
             self.assertIn(f"{f}() {{", "\n".join(lines))
             self.assertIn(f"{f}() {{", remote)
         code = "\n".join(ln.split("#", 1)[0] for ln in remote.splitlines())
