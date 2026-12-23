@@ -355,7 +355,7 @@ class SettingsWithoutBash(unittest.TestCase):
         (d / "s.conf").write_text("NERO_LAB_HOST=me@10.0.0.5\n")
         (d / "st" / "nero-lab.conf").write_text('TITLE="NERO lab"\nROBOT=nero   # x\nHOST=${NERO_LAB_HOST:-}\nDIR=${NERO_LAB_DIR:-nero-teleop}\n')
         with mock.patch.object(stations.shutil, "which", return_value=None), mock.patch.dict(os.environ, {"HOST": "my-laptop"}):
-            (st,) = stations.load(d / "s.conf", d / "st", d / "none")
+            (st,) = stations.load(d / "s.conf", d / "st", d / "none", d / "none")
         self.assertEqual((st.title, st.robot, st.host, st.dir, st.port, st.problem), ("NERO lab", "nero", "me@10.0.0.5", "nero-teleop", 8800, ""))
 
 
