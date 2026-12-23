@@ -72,6 +72,8 @@ REVIEWER = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,39}$")  # a reviewer's name in
 COOKIE = "teleop_reviewer"
 OP_COOKIE = "teleop_operator"  # issue #82: an operator signed in to see the demos
 LOCAL = {"127.0.0.1", "::1"}  # visitors at the station PC itself (or through an ssh tunnel): no sign-in needed
+TUNNEL_PORTS = {28766, 28767, 28768}  # issue #85: the session's own ports on this PC (hands, cameras, simulated scene)
+TUNNEL_UPGRADE = "teleop-tunnel"
 OPERATORS_SEE_ALL = True  # for now operators see everyone's demos; False: only their own (issue #83)
 KEY = re.compile(r"^[A-Za-z0-9_-]{20,100}$")
 
@@ -193,6 +195,7 @@ class Station:
         self.reviews_dir = self.dir / "reviews"  # reviews/<session>.json: kept apart from the recordings, never changed by them
         self.reviewers = Reviewers(self.dir)
         self.operator_keys = Operators(self.dir)
+        self.remote_file = self.dir / "logs" / "remote_session.json"  # the session run through this server (#85, #86)
         self.title, self.robot = name, ""
         f = self.dir / "config" / "stations" / f"{name}.conf"
         if not f.exists():  # a copy installed before stations existed: this program's own checkout
@@ -274,6 +277,11 @@ class Station:
             tmp.write_text(json.dumps(all_, indent=1))
             tmp.replace(self.reviews_dir / f"{s}.json")
             return all_[e]
+
+    def remote_owner(self) -> str:
+        """the operator whose session runs through this server now, or "" (written when it starts, removed at its end)"""
+        d = _read_json(self.remote_file)
+        return str(d.get("operator", "")) if isinstance(d, dict) else ""
 
     def video(self, s: str, e: str, f: str) -> Path | None:
         sdir = self.session_dir(s)
@@ -511,6 +519,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.refuse_host()
         path = unquote(self.path.split("?", 1)[0])
         stn = self.station
+        m = re.fullmatch(r"/tunnel/(\d+)", path)
+        if m:
+            return self.tunnel(int(m.group(1)))
         try:
             if path not in ("/reviewer", "/api/status", "/api/operator"):  # everything else: signed in, or at the station PC
                 kind, name = self.viewer()
@@ -590,6 +601,34 @@ class Handler(BaseHTTPRequestHandler):
         if kind == "operator":
             return f"signed in as <b>{html.escape(name)}</b> (operator) {out}"
         return ""
+
+    def tunnel(self, port: int) -> None:
+        """GET /tunnel/<port> with Upgrade: teleop-tunnel and an operator's key (issue #85): after "101 Switching
+        Protocols" the connection carries bytes both ways to that port on this PC, as an ssh -L tunnel did. Only to the
+        session's own ports (TUNNEL_PORTS), and only for the operator whose session runs through this server."""
+        who = self.operator()
+        if (self.headers.get("Upgrade") or "").lower() != TUNNEL_UPGRADE:
+            return self.send(400, b'{"error": "a tunnel needs Upgrade: teleop-tunnel"}', "application/json")
+        if not who:
+            return self.send(401, b'{"error": "not an operator\'s key"}', "application/json")
+        if port not in TUNNEL_PORTS:
+            return self.send(403, b'{"error": "not one of the session\'s ports"}', "application/json")
+        if self.station.remote_owner() != who:
+            return self.send(403, json.dumps({"error": f"no session of {who} runs through this station's server"}).encode(),
+                             "application/json")
+        import socket
+        try:
+            inner = socket.create_connection(("127.0.0.1", port), timeout=5)
+        except OSError:
+            return self.send(502, b'{"error": "the session\'s program does not listen there (yet)"}', "application/json")
+        self.send_response(101, "Switching Protocols")
+        self.send_header("Upgrade", TUNNEL_UPGRADE)
+        self.send_header("Connection", "Upgrade")
+        self.end_headers()
+        self.wfile.flush()
+        self.close_connection = True
+        outer = self.connection
+        splice(outer, inner, self.rfile)
 
     def operator(self) -> str | None:
         """the operator whose key is in the Authorization header (Bearer), checked against operators.json"""
@@ -759,6 +798,42 @@ def tailscale_ip() -> str | None:
         return None
     ip = r.stdout.split()[0] if r.returncode == 0 and r.stdout.split() else None
     return ip if ip and re.fullmatch(r"100\.\d+\.\d+\.\d+", ip) else None
+
+
+def splice(a, b, a_buffered=None) -> None:
+    """bytes both ways between two sockets until either side closes (a_buffered: a's reader, which may already
+    hold bytes read past the request's headers). Each small message is sent at once (no Nagle delay)."""
+    import socket
+
+    for x in (a, b):
+        x.settimeout(None)
+        try:
+            x.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+
+    def pump(src_read, dst) -> None:
+        try:
+            while True:
+                data = src_read(65536)
+                if not data:
+                    break
+                dst.sendall(data)
+        except OSError:
+            pass
+        finally:
+            for x in (a, b):
+                try:
+                    x.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    first = a_buffered.read1 if a_buffered is not None else a.recv
+    t = threading.Thread(target=pump, args=(first, b), daemon=True)
+    t.start()
+    pump(b.recv, a)
+    t.join(timeout=2)
+    b.close()
 
 
 def serve(station: Station, binds: list[str], port: int) -> list[ThreadingHTTPServer]:
