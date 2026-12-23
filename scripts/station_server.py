@@ -38,11 +38,13 @@ Tailscale network reach it. It needs only Python's standard library (the station
 from __future__ import annotations
 
 import argparse
+import getpass
 import hashlib
 import hmac
 import html
 import ipaddress
 import json
+import os
 import re
 import secrets
 import shutil
@@ -75,12 +77,60 @@ def _key_hash(key: str) -> str:
     return hashlib.sha256(key.encode()).hexdigest()
 
 
+def where_from() -> str:
+    """where a command on the station came from: the operator's PC over ssh, or the station itself"""
+    c = os.environ.get("SSH_CLIENT", "").split()
+    return f"over ssh from {c[0]}" if c else "on the station PC"
+
+
 class Reviewers:
     """reviewers.json in the installed copy: {name: {"key_sha256", "added"}}. Only on the station PC: the install
-    (scripts/teleop sync) never copies, moves or removes it."""
+    (scripts/teleop sync) never copies, moves or removes it.
+
+    reviewers_log.jsonl beside it (issue #73): one line per change to the list and per verdict, with who, when and
+    from where, and the list's fingerprint after it. A list that no longer matches the last fingerprint was changed
+    some other way (edited by hand): check() records that, and the demos page shows the log (/log). With one shared
+    account on the station PC this makes a wrong change visible; it cannot make it impossible."""
 
     def __init__(self, d: Path):
         self.file = d / "reviewers.json"
+        self.logfile = d / "reviewers_log.jsonl"
+
+    def _fingerprint(self) -> str:
+        try:
+            return hashlib.sha256(self.file.read_bytes()).hexdigest()
+        except OSError:
+            return ""
+
+    def log(self, what: str, name: str = "", by: str = "", where: str = "") -> None:
+        line = {"at": time.strftime("%Y-%m-%d %H:%M:%S %z"), "what": what, "name": name, "by": by, "from": where,
+                "list": self._fingerprint()}
+        with REVIEW_LOCK, self.logfile.open("a") as f:
+            f.write(json.dumps(line) + "\n")
+
+    def entries(self) -> list[dict]:
+        try:
+            lines = self.logfile.read_text().splitlines()
+        except OSError:
+            return []
+        out = []
+        for ln in lines:
+            try:
+                e = json.loads(ln)
+            except ValueError:
+                continue
+            if isinstance(e, dict):
+                out.append(e)
+        return out
+
+    def check(self) -> None:
+        """records a list changed outside the command (or found already there when the log starts)"""
+        now, es = self._fingerprint(), self.entries()
+        if not es:
+            if now:
+                self.log("list found when the log started: " + (", ".join(sorted(self.all())) or "none"))
+        elif es[-1].get("list", "") != now:
+            self.log("LIST CHANGED OUTSIDE THE COMMAND (edited by hand?): now " + (", ".join(sorted(self.all())) or "none"))
 
     def all(self) -> dict:
         return _read_json(self.file)
@@ -194,8 +244,10 @@ class Station:
         """{episode: {"verdict": accepted|rejected, "note", "by", "at", "history": [earlier ones]}} of a session"""
         return _read_json(self.reviews_dir / f"{s}.json")
 
-    def review(self, s: str, e: str, verdict: str, note: str, by: str) -> dict:
-        """records a reviewer's verdict on one demo (the one before it is kept in its history)"""
+    def review(self, s: str, e: str, verdict: str, note: str, by: str, where: str = "") -> dict:
+        """records a reviewer's verdict on one demo (the one before it is kept in its history), and in the log"""
+        self.reviewers.check()
+        self.reviewers.log(verdict, f"{s}/{e}", by, where)
         with REVIEW_LOCK:
             all_ = self.reviews(s)
             old = all_.get(e) or {}
@@ -297,8 +349,24 @@ def home(stn: Station, who: str | None = None, reviewer: str | None = None) -> b
     heading = f"Recorded sessions by {html.escape(who)}" if who else "Recorded sessions"
     return page(stn.title, f"<h1>{html.escape(stn.title)}</h1><div class='sub'>Station <b>{html.escape(stn.name)}</b>"
                 f"{' · robot ' + html.escape(stations.ROBOTS.get(stn.robot, stn.robot)) if stn.robot else ''}"
-                f" · {reviewer_line(reviewer, '/o/' + quote(who) + '/' if who else '/')}</div>"
+                f" · {reviewer_line(reviewer, '/o/' + quote(who) + '/' if who else '/')} · <a href='/log'>reviewer log</a></div>"
                 f"{state_html(st)}<h2>{heading}</h2>{pick}{table}")
+
+
+def log_page(stn: Station) -> bytes:
+    """the reviewer log, newest first: changes to the reviewer list and verdicts (issue #73)"""
+    es = stn.reviewers.entries()[::-1][:300]
+    rows = "".join(
+        f"<tr{' class=warn' if 'OUTSIDE' in e.get('what', '') or e.get('what', '').startswith('refused') else ''}>"
+        f"<td>{html.escape(str(e.get('at', ''))[:19])}</td><td>{html.escape(str(e.get('what', '')))}</td>"
+        f"<td>{html.escape(str(e.get('name', '')))}</td><td>{html.escape(str(e.get('by', '')))}</td>"
+        f"<td>{html.escape(str(e.get('from', '')))}</td></tr>" for e in es)
+    table = (f"<table><tr><th>When (station's clock)</th><th>What</th><th>Who or which demo</th><th>By</th><th>From</th></tr>{rows}</table>"
+             if rows else "<p class='muted'>Nothing yet.</p>")
+    return page(f"{stn.title}: reviewer log", f"<h1>Reviewer log</h1><div class='sub'><a href='/'>Back to the demos</a></div>"
+                "<p>Every change to who is a reviewer, and every accept or reject. A line in red: the reviewer list was "
+                "changed some other way than with <code>scripts/teleop reviewers</code>, or someone tried without a "
+                f"reviewer's key.</p>{table}")
 
 
 def _reviewed(s: dict) -> str:
@@ -438,6 +506,9 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 return self.send(200, json.dumps(stn.reviews(m.group(1))).encode(), "application/json") \
                     if stn.session_dir(m.group(1)) else self.not_found()
+            if path == "/log":
+                stn.reviewers.check()
+                return self.send(200, log_page(stn))
             if path == "/api/status":
                 return self.send(200, json.dumps(stn.status()).encode(), "application/json")
             m = re.fullmatch(r"/s/([^/]+)/?", path)
@@ -526,7 +597,7 @@ class Handler(BaseHTTPRequestHandler):
         if verdict not in ("accepted", "rejected"):
             return self.send(400, page("Not saved", "<h1>Not saved</h1><p>Press Accept or Reject.</p>"
                                        f"<p><a href='/s/{quote(m.group(1))}/'>Back</a></p>"))
-        stn.review(m.group(1), m.group(2), verdict, note, by)
+        stn.review(m.group(1), m.group(2), verdict, note, by, f"the demos page from {self.client_address[0]}")
         self.see_other(f"/s/{quote(m.group(1))}/#{quote(m.group(2))}")
 
     def file(self, f: Path) -> None:
@@ -690,18 +761,34 @@ def main(argv: list[str] | None = None) -> int:
                                          exercises=practice.EXERCISES)))
         return 0
     rv = Reviewers(d)
-    if a.add_reviewer is not None:
-        if not REVIEWER.match(a.add_reviewer):
+    rv.check()
+    by = ""
+    if a.add_reviewer is not None or a.remove_reviewer is not None:
+        if a.add_reviewer is not None and not REVIEWER.match(a.add_reviewer):
             print("error: a reviewer's name is one word: letters first, then letters, digits, . _ -", file=sys.stderr)
             return 2
+        if rv.all():  # only a reviewer changes the list (issue #73); the very first one needs no one's key
+            key = (getpass.getpass("Your reviewer key (not shown): ") if sys.stdin.isatty() else sys.stdin.readline()).strip()
+            by = rv.who(key) or ""
+            if not by:
+                rv.log("refused: " + ("add" if a.add_reviewer is not None else "remove") + " without a reviewer's key",
+                       a.add_reviewer or a.remove_reviewer, "", where_from())
+                print("Not changed: only a reviewer can add or remove reviewers, with their own key "
+                      "(scripts/teleop reviewers <station> add|remove NAME asks for it).", file=sys.stderr)
+                return 3
+        else:
+            by = "(the first reviewer: no one to ask)"
+    if a.add_reviewer is not None:
         again = a.add_reviewer in rv.all()
         key = rv.add(a.add_reviewer)
+        rv.log("new key" if again else "added", a.add_reviewer, by, where_from())
         print(f"{a.add_reviewer} is {'given a new key (the old one no longer works)' if again else 'now a reviewer'}. "
               f"Their key (shown only this once; send it to them privately):\n\n    {key}\n\n"
               "They open the demos page, click 'reviewers: sign in' and paste it (once a browser).")
         return 0
     if a.remove_reviewer is not None:
         if rv.remove(a.remove_reviewer):
+            rv.log("removed", a.remove_reviewer, by, where_from())
             print(f"{a.remove_reviewer} is no longer a reviewer (their key no longer works; their past verdicts stay).")
             return 0
         print(f"{a.remove_reviewer} is not a reviewer here.", file=sys.stderr)
