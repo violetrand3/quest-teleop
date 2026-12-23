@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -113,3 +115,17 @@ class State(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ServerAddress(unittest.TestCase):
+    """TELEOP_SERVER_URL reaches a station's server another way, e.g. through an ssh tunnel (issue #94)"""
+
+    def test_the_override(self):
+        st = stations.Station("nero-lab", "NERO", "nero", "lab@100.1.2.3", "nero-teleop", port=8800)
+        with mock.patch.dict(os.environ, {"TELEOP_SERVER_URL": ""}):
+            self.assertEqual(stations.server_url(st), "http://100.1.2.3:8800/")
+        with mock.patch.dict(os.environ, {"TELEOP_SERVER_URL": "http://127.0.0.1:18800"}):
+            self.assertEqual(stations.server_url(st), "http://127.0.0.1:18800/")
+        for odd in ("127.0.0.1:18800", "file:///etc/passwd", "http://x/path?q", "javascript:alert(1)"):
+            with mock.patch.dict(os.environ, {"TELEOP_SERVER_URL": odd}):
+                self.assertEqual(stations.server_url(st), "http://100.1.2.3:8800/", odd)
