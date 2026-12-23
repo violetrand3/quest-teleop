@@ -191,7 +191,13 @@ The training levels, from setup to recording on your own, are in `docs/training_
 `scripts/teleop practice nero-lab <exercise>` starts a simulation (no arm moves) with an exercise. In the headset,
 the simulated cell (the desk, both arms, the exercise's objects) is drawn in front of you, as if you stood behind the
 robot, instead of the lab's camera pictures; the status strip stays. The right thumbstick sideways makes it smaller or
-larger; pressing a thumbstick brings it back in front of you. The laptop's 3D view shows the same.
+larger; pressing a thumbstick brings it back in front of you. The laptop's 3D view is not opened (its address is in
+the terminal, for someone watching from the PC).
+
+A practice panel under the status strip shows the exercise's task, how many targets or blocks are done, the next
+step and the time against the limit. Once the exercise is done it shows PASS (green) or NOT PASSED (red) with the
+result and the smoothness mark, and the session ends by itself 10 seconds later; the result is saved first. Ctrl-C
+still ends it at any time.
 
 - `pick` (pick and place): a yellow block lies on the desk. Bring the open gripper around it, press the trigger to
   close it, carry the block to the green square and let go of the trigger over it. Two blocks per arm; pass: all four
@@ -230,7 +236,7 @@ count against it.
 - The clock starts the first time a hand holds its arm (not while the headset is put on).
 - The score: the time for each block or ball and in all, blocks dropped outside the square, how often a safety rule
   held an arm (the edge of its working area, keeping clear of the table or the other arm), and a pass. It shows in the
-  status line while practising and at the end; it is kept on the station's PC in `logs/practice_<session>.json`.
+  practice panel and the status line while practising and at the end; it is kept on the station's PC in `logs/practice_<session>.json`.
 - The headset draws the cell from `scripts/sim_scene.py` (the lab program serves it on port 28768; the session tunnels
   it to the laptop's 18768 and adb to the headset). Only in NERO simulations with the headset page.
 - `scripts/practice.py` holds the exercises; more can be added there.

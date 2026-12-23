@@ -451,7 +451,7 @@ def main(argv: list[str] | None = None) -> int:
                 closing.wait(delay)
 
     def viewer() -> None:
-        said = False
+        said, done_at = False, None  # the exercise's result printed; when it was done (it ends the session soon after)
         while view is not None and not closing.wait(1 / 30):  # 30 a second: the headset draws the simulated arms from it
             try:
                 qs = {n: list(q) for n, q in control.q.items()}
@@ -471,13 +471,17 @@ def main(argv: list[str] | None = None) -> int:
                               grip={n: (q[control.N] if len(q) > control.N else None) for n, q in control.q.items()})
                     objs = ex.objects(view.tool)
                     view.show_objects(objs)
-                if scene is not None:
-                    scene.publish(view.vd, objs)
+                now = time.monotonic()
                 if ex is not None and ex.done_s is not None and not said:
-                    said = True
+                    said, done_at = True, now
                     print(practice.summary(ex), flush=True)
                     if a.exercise_out:
                         practice.save(ex, a.exercise_out, a.exercise_operator)
+                ends_in = None if done_at is None or real else practice.END_AFTER_S - (now - done_at)
+                if ends_in is not None and ends_in <= 0 and not ended[0]:  # a simulation: the exercise is over, so is the session
+                    ended[0] = "the practice exercise is done"
+                if scene is not None:
+                    scene.publish(view.vd, objs, practice.panel(ex, time.monotonic_ns() / 1e9, view.tool, ends_in) if ex is not None else None)
             except Exception:
                 traceback.print_exc()
                 return

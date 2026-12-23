@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Mapping, Sequence
@@ -216,7 +217,7 @@ class Reach:
         if self.t0 is None:
             return f"reach: hold a side grip to start; the first ball is for the {self.current.arm} arm"
         if self.done_s is not None:
-            return f"reach DONE in {self.done_s:.0f} s ({'PASS' if self.passed else 'over the time'}): Ctrl-C ends"
+            return f"reach DONE in {self.done_s:.0f} s ({'PASS' if self.passed else 'over the time'}): it ends by itself in a few seconds"
         t = self.current
         el = 0.0 if self.t0 is None else now_s - self.t0
         d = self.distance(tool)
@@ -490,7 +491,7 @@ class PickPlace:
         if self.t0 is None:
             return f"pick: hold a side grip to start; the first block is for the {self.current.arm} arm"
         if self.done_s is not None:
-            return f"pick DONE in {self.done_s:.0f} s ({'PASS' if self.passed else 'over the time'}): Ctrl-C ends"
+            return f"pick DONE in {self.done_s:.0f} s ({'PASS' if self.passed else 'over the time'}): it ends by itself in a few seconds"
         r = self.current
         k = n - sum(x.placed_s is None for x in self.rounds) + 1
         el = f" | {now_s - self.t0:.0f} s"
@@ -716,7 +717,7 @@ class Handover(PickPlace):
         if self.t0 is None:
             return f"handover: hold a side grip to start; the {self.current.arm} arm picks up the bar first"
         if self.done_s is not None:
-            return f"handover DONE in {self.done_s:.0f} s ({'PASS' if self.passed else 'over the time'}): Ctrl-C ends"
+            return f"handover DONE in {self.done_s:.0f} s ({'PASS' if self.passed else 'over the time'}): it ends by itself in a few seconds"
         r = self.current
         k = n - sum(x.placed_s is None for x in self.rounds) + 1
         el = f" | {now_s - self.t0:.0f} s"
@@ -848,7 +849,7 @@ class Regrip(Reach):
         if self.t0 is None:
             return f"regrip: hold a side grip to start; the first ball is for the {self.current.arm} arm"
         if self.done_s is not None:
-            return f"regrip DONE in {self.done_s:.0f} s ({'PASS' if self.passed else 'not passed'}): Ctrl-C ends"
+            return f"regrip DONE in {self.done_s:.0f} s ({'PASS' if self.passed else 'not passed'}): it ends by itself in a few seconds"
         t = self.current
         d = self.distance(tool)
         tip = self.regrip_words()
@@ -1078,7 +1079,7 @@ class Angle:
         if self.t0 is None:
             return f"angle: hold a side grip to start; the first target is for the {self.current.arm} arm"
         if self.done_s is not None:
-            return f"angle DONE in {self.done_s:.0f} s ({'PASS' if self.passed else 'over the time'}): Ctrl-C ends"
+            return f"angle DONE in {self.done_s:.0f} s ({'PASS' if self.passed else 'over the time'}): it ends by itself in a few seconds"
         t, k = self.current, self._now
         el = now_s - self.t0
         where = ""
@@ -1151,6 +1152,26 @@ def make(name: str, start: Mapping[str, Sequence[float]], middle_y: float = 0.0,
 def summary(ex) -> str:
     """the exercise's own summary, and how smoothly the arms moved"""
     return f"{ex.summary()} {ex.smooth.words(ex.held_events)}"
+
+
+# ---- the practice panel in the headset (issue #65): the task, how far along, and the result --------------------------
+END_AFTER_S = 10.0  # s after an exercise is done that the session ends by itself (a simulation)
+
+
+def panel(ex, now_s: float, tool: Mapping[str, Sequence[float]], ends_in: float | None = None) -> dict:
+    """what the headset's practice panel shows: the exercise, its task, its progress and the next step, the time
+    against its limit, and once done whether it passed, its result and when the session ends"""
+    r = ex.result()
+    done = ex.done_s is not None
+    k = r.get("reached", r.get("placed", 0))
+    n = r.get("targets", r.get("blocks", r.get("rounds", 0)))
+    t = ex.done_s if done else (now_s - ex.t0 if ex.t0 is not None else 0.0)
+    return {"name": r.get("exercise", ""), "task": ex.intro().split(": ", 1)[-1], "k": k, "n": n,
+            "now": "" if done else re.sub(r" \| \d+ s$", "", ex.status(now_s, tool)),
+            "t": round(t), "limit": r.get("time_limit_s"), "started": ex.t0 is not None, "done": done,
+            "passed": bool(r.get("passed")), "result": ex.summary().split(": ", 1)[-1] if done else "",
+            "smoothness": ex.smooth.words(ex.held_events) if done else "",
+            "ends_in": None if ends_in is None else max(0, math.ceil(ends_in))}
 
 
 def save(ex, path, operator: str = "") -> None:

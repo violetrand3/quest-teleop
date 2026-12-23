@@ -119,8 +119,9 @@ class SceneServer:
         self.srv.daemon_threads = True
         threading.Thread(target=self.srv.serve_forever, name="sim-scene", daemon=True).start()
 
-    def publish(self, d: mujoco.MjData, objects: list | None = None) -> None:
-        """the newest state: each drawn shape's place and turn (from d, after mj_kinematics) and the exercise's objects"""
+    def publish(self, d: mujoco.MjData, objects: list | None = None, panel: dict | None = None) -> None:
+        """the newest state: each drawn shape's place and turn (from d, after mj_kinematics), the exercise's objects,
+        and what its panel shows (practice.panel)"""
         q = np.empty(4)
         g = []
         for i in self.ids:
@@ -128,7 +129,7 @@ class SceneServer:
             p = d.geom_xpos[i]
             g.append([i, round(float(p[0]), 4), round(float(p[1]), 4), round(float(p[2]), 4),
                       round(float(q[0]), 4), round(float(q[1]), 4), round(float(q[2]), 4), round(float(q[3]), 4)])
-        text = json.dumps({"g": g, "o": objects or []}, separators=(",", ":"))
+        text = json.dumps({"g": g, "o": objects or [], **({"p": panel} if panel else {})}, separators=(",", ":"))
         with self._cv:
             self._state, self._seq = text, self._seq + 1
             self._cv.notify_all()
