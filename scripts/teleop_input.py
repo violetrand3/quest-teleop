@@ -54,6 +54,7 @@ class InputSample:
     a: bool | None = None  # thumb buttons; used only for episode recording, never for motion. None = missing
     b: bool | None = None
     stick_x: float | None = None  # thumbstick left (-1) to right (+1); used only for saved routes (arm_routes), never for motion
+    link_slow: bool = False  # the link to the operator's PC is too slow to follow (yam_input.LinkDelay, issue #121)
     stick_click: bool | None = None  # the thumbstick pressed down
 
 
@@ -216,6 +217,8 @@ class Engagement:
                 return "continuity_generation_changed" + detail, False
         if not s.available:
             return "input_unavailable:" + ",".join(s.reasons), False
+        if s.link_slow:  # (never resumes by itself: the hand is released and gripped again once the link is back)
+            return "link_slow", False
         if now_ns - s.arrival_ns > self.input_fresh_ns:
             return "input_stale", False
         if s.p_m is None:

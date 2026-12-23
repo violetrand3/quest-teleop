@@ -25,7 +25,10 @@ lab_args() {
   fi
 }
 lab_program_args() {
-  echo "$ARMS --speed ${YAM_SPEED:-7.5} --scale ${YAM_SCALE:-0.667} $([ "${YAM_VELOCITY_FF:-1}" = 0 ] && echo --no-velocity-ff) --operator-yaw ${OPERATOR_YAW:-0} --log logs/yam_$N.jsonl"
+  # a session the station's server starts for an operator outside the lab (issue #117): the arms hold while the link is
+  # too slow (REMOTE_MAX_DELAY_MS in the station's settings; issue #121)
+  local link=""; [ "${TELEOP_SERVER_START:-}" = 1 ] && link=" --max-link-delay-ms ${REMOTE_MAX_DELAY_MS:-250}"
+  echo "$ARMS$link --speed ${YAM_SPEED:-7.5} --scale ${YAM_SCALE:-0.667} $([ "${YAM_VELOCITY_FF:-1}" = 0 ] && echo --no-velocity-ff) --operator-yaw ${OPERATOR_YAW:-0} --log logs/yam_$N.jsonl"
 }
 # lab_record_args: adds to ARMS the recording of demos (scripts/teleop *-record): where, how long, and each camera from
 #   the program that has it (YAM_RECORD_CAMS, YAM_CAM_URL, YAM_STEREO); returns 2 with a message on a bad setting.
