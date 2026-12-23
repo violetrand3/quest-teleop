@@ -321,8 +321,15 @@ whether the station's server knows it.
 A remote session's data (the hands' movements, the cameras, the simulated scene) can go through the station's server
 instead of ssh tunnels (issue #85): `scripts/station_tunnel.py` on the operator's PC listens on the session's local
 ports and carries each connection over the server's one port, with the operator's key. The server lets it through only
-to the session's own ports, and only for the operator whose session runs through it. (Starting such a session through
-the server is the next step of #21.)
+to the session's own ports, and only for the operator whose session runs through it.
+
+**Practice sessions started through the server** (issue #87). With an operator key, the station's server starts a
+practice exercise in the **simulation** (never the real arms), with the station's own settings: the operator's PC sends
+only the exercise's name. `POST /api/session {"exercise": "pick"}` starts it and answers its name;
+`GET /api/session/<name>/console?from=<byte>` reads its console as it is written; `POST /api/session/<name>/enter` and
+`.../stop` are the Enter key and Ctrl-C. Only the operator who started a session reaches it, one session runs at a time
+(also refused while a session started over ssh runs), and starts and stops are in the reviewer log. `scripts/teleop
+practice` does all this by itself in the next step of #21; until then these are for testing.
 
 ### Who recorded what: a folder per person
 
