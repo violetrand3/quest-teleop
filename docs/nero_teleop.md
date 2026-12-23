@@ -177,7 +177,7 @@ discards it; the demos are in ~/nero-teleop/episodes/<session>/ on the lab PC (c
   folded holds where it is (the helper keeps it on): look at it, then `tele.sh park`. Never switch the power off to
   stop them: the joints do not hold without it.
 - The headset and the terminal show the session's status line (each hand's state, the demo being recorded and, in
-  its last 30 s, `ENDS-IN-..s`): a demo is saved and closed after DEMO_MAX_MIN minutes (settings, 5; at most 15).
+  its last 30 s, `ENDS-IN-..s`): a demo is saved and closed after DEMO_MAX_MIN minutes (settings, 5; the NERO station: 0, no limit).
   Until 2026-12-07 a NERO session showed "starting" there all along (only YAM lines were read).
 - The program runs at exactly the speed level and hand scale the operator confirmed, or refuses to start. Until
   2026-12-07 a NERO session took the YAM's YAM_SPEED from the settings: a session confirmed at 15 ran at 7.5.
