@@ -322,7 +322,7 @@ A remote session's data (the hands' movements, the cameras, the simulated scene)
 instead of ssh tunnels (issue #85): `scripts/station_tunnel.py` on the operator's PC listens on the session's local
 ports and carries each connection over the server's one port, with the operator's key. The server lets it through only
 to the session's own ports, and only for the operator whose session runs through it. (Starting such a session through
-the server comes next, #86.)
+the server is the next step of #21.)
 
 ### Who recorded what: a folder per person
 
