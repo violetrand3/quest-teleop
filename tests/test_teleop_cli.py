@@ -489,3 +489,51 @@ class SettingsLayers(unittest.TestCase):
         self.assertEqual((self.root / "config" / "teleop_session.conf").read_text(), self.shared)
         self.assertEqual(len(list((self.root / "run").glob("teleop_session.conf.before_*"))), 1)
         self.assertEqual(self.bash("nero-lab"), "10||off|15|YAM|")  # the same values as before the move
+
+
+class KeysReachTheStation(unittest.TestCase):
+    """the reviewer's key typed here reaches the station PC through ssh's input (issue #92: ssh -n dropped it), with a
+    stand-in ssh that does what the real one does with -n (no input for the command) and runs the command here"""
+
+    FAKE_SSH = """#!/usr/bin/env bash
+no_input=0
+while [ $# -gt 0 ]; do case "$1" in -n) no_input=1; shift;; -o) shift 2;; -*) shift;; *) break;; esac; done
+shift   # the host
+[ "$no_input" = 1 ] && exec bash -c "$*" < /dev/null
+exec bash -c "$*"
+"""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        (self.d / "scripts").symlink_to(ROOT / "scripts")
+        bin_dir = self.d / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "ssh").write_text(self.FAKE_SSH)
+        (bin_dir / "ssh").chmod(0o755)
+        p = mock.patch.dict(os.environ, {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"})
+        p.start()
+        self.addCleanup(p.stop)
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import station_server
+
+        self.rkey = station_server.Reviewers(self.d).add("shamir")
+        self.st = stations.Station("nero-lab", "NERO", "nero", "lab@10.0.0.9", str(self.d), port=8800)
+        p = mock.patch.object(stations, "load", return_value=[self.st])
+        p.start()
+        self.addCleanup(p.stop)
+        self.station_server = station_server
+
+    def test_a_reviewer_gives_out_an_operator_key_from_another_pc(self):
+        with mock.patch("getpass.getpass", return_value=self.rkey), mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+            self.assertEqual(teleop_cli.main(["operators", "nero-lab", "add", "utsav"]), 0)
+        self.assertIn("utsav", self.station_server.Operators(self.d).all())
+
+    def test_a_reviewer_adds_a_reviewer_from_another_pc(self):
+        with mock.patch("getpass.getpass", return_value=self.rkey), mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+            self.assertEqual(teleop_cli.main(["reviewers", "nero-lab", "add", "harshad"]), 0)
+        self.assertIn("harshad", self.station_server.Reviewers(self.d).all())
+
+    def test_a_wrong_key_is_still_refused(self):
+        with mock.patch("getpass.getpass", return_value="not-the-key"), mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+            self.assertNotEqual(teleop_cli.main(["operators", "nero-lab", "add", "utsav"]), 0)
+        self.assertNotIn("utsav", self.station_server.Operators(self.d).all())
