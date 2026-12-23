@@ -4,8 +4,8 @@ The station keeps each practice result in logs/practice_<session>.json with who 
 start), and each recorded demo under by_operator/<name>/ with the reviewers' verdicts. From them:
 
   Level 0 (simulation basics): `reach` passed once, and `pick` passed twice in a row with at most 2 blocks lost each.
-  Level 1 (simulation skills): angle, handover and regrip (#15-#17) each passed 3 times in the last 5. Each result
-                               also shows its smoothness mark (#18), as information only (#64).
+  Level 1 (simulation skills): angle, handover and regrip (#15-#17) each passed 3 times in the last 5. The smoothness
+                               mark (#18) is kept with each result but not shown until it is tuned (#69).
   Levels 2-3: a trainer signs them off; not kept here yet.
 
 Pure functions: station_server.py --results reads the files and prints summary().
@@ -100,9 +100,7 @@ def line(r: dict) -> str:
     else:
         detail = t.rstrip(", ")
     held = r.get("held_by_safety_rules")
-    s = r.get("smoothness") or {}
-    smooth = f", smoothness {s['mark']}/100" if "mark" in s else ""
-    return f"  {when:16}  {ex:8} {verdict:13} {detail}{f', held by a safety rule {held}x' if held else ''}{smooth}"
+    return f"  {when:16}  {ex:8} {verdict:13} {detail}{f', held by a safety rule {held}x' if held else ''}"
 
 
 def summary(name: str, results: list[dict], sessions: list[dict], shown: int = 15, exercises: tuple = ()) -> list[str]:

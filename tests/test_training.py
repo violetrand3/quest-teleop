@@ -71,7 +71,7 @@ class Level1(unittest.TestCase):
         jerky = {**self.angle(), "smoothness": {"mark": 40}}
         self.assertTrue(training.level1_pass(jerky))
         self.assertIn("angle: passed 3 of the last 3", training.level1([jerky] * 3, ("angle",))[1][0])
-        self.assertIn("smoothness 40/100", training.line(jerky))
+        self.assertNotIn("smoothness", training.line(jerky))  # kept, not shown until tuned (#69)
         self.assertNotIn("pass mark", training.line(jerky))
 
     def test_a_regrip_result_reads(self):
