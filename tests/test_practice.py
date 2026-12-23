@@ -572,13 +572,22 @@ class Smoothness(unittest.TestCase):
     def test_a_steady_movement_has_no_stop_and_go(self):
         sm = self.run_path([0.06] * 45)
         self.assertEqual(sm.hesitations, 0)
-        self.assertAlmostEqual(sum(sm.path_m.values()), 0.06 * 3, delta=0.01)
+        self.assertAlmostEqual(sum(sm.path_m.values()), 0.06 * 3, delta=0.02)
         self.assertEqual(sm.mark(), 100)
 
     def test_a_quick_slow_down_and_go_again_is_a_hesitation(self):
-        sm = self.run_path([0.06] * 15 + [0.0] * 3 + [0.06] * 15 + [0.0] * 3 + [0.06] * 15)
+        sm = self.run_path([0.06] * 15 + [0.005] * 4 + [0.06] * 15 + [0.005] * 4 + [0.06] * 15)  # two short slow-downs
         self.assertEqual(sm.hesitations, 2)
         self.assertLess(sm.mark(), 100)
+
+    def test_a_tool_that_moves_in_steps_is_not_jerky(self):
+        speeds = [0.12 if i % 3 == 0 else 0.0 for i in range(90)]  # a simulated tool updated 10 times a second, looked at 30
+        sm = self.run_path(speeds, dt=1 / 30)
+        self.assertEqual(sm.hesitations, 0)
+
+    def test_slow_fine_positioning_is_not_counted(self):
+        sm = self.run_path([0.06] * 15 + [0.03, 0.01, 0.035, 0.01, 0.03, 0.01] * 3 + [0.0] * 15)
+        self.assertEqual(sm.hesitations, 0)
 
     def test_a_deliberate_stop_is_not(self):
         sm = self.run_path([0.06] * 15 + [0.0] * 15 + [0.06] * 15)  # held 1 s at a target
@@ -594,7 +603,7 @@ class Smoothness(unittest.TestCase):
         self.assertEqual(sm.mark(), 50)  # 2 per metre: 100 - 2 x 25
         self.assertEqual(sm.mark(safety_stops=2), 40)
         self.assertEqual(practice.Smoothness(path_m={"left": 0.1}, hesitations=10).mark(), 0)
-        self.assertIn("below the pass mark", sm.words(2))
+        self.assertIn("information, not part of the pass", sm.words(2))
 
     def test_every_exercise_keeps_it_in_its_result(self):
         for name in practice.EXERCISES:

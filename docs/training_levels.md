@@ -56,14 +56,14 @@ What makes a real demo good or bad, each as an exercise (issues #15–#18):
 - **angle**: the gripper has to arrive tilted or turned the right way (#15; `scripts/teleop practice <station> angle`);
 - **handover**: pass an object from one gripper to the other (#16; `scripts/teleop practice <station> handover`);
 - **re-grip**: a target too far for one hand movement, reached by letting go and gripping again (#17; `scripts/teleop practice <station> regrip`);
-- **smoothness**: every exercise also scores jerky movement and safety stops (#18).
+- **smoothness**: every exercise also gives a smoothness mark (#18), as information for the trainee and trainer.
 
-**Passed when** each of the three exercises is passed **3 times out of the last 5**, each of those passes with a
-smoothness mark of **60 or more** out of 100.
+**Passed when** each of the three exercises is passed **3 times out of the last 5**. The smoothness mark does not
+decide it (#64): re-gripping and careful positioning are normal, and the mark needs more real tries before it could.
 
-The smoothness mark (#18) comes with every exercise's result: 100, less 25 for each stop-and-go per metre the
-tools moved (a quick slow-down and speed-up in the middle of a movement, while the side grip is held; a stop of
-more than half a second, at a target or to re-grip, is not one), and less 5 for each safety stop.
+The smoothness mark comes with every exercise's result: 100, less 25 for each stop-and-go per metre the tools moved
+(a quick slow-down and speed-up in the middle of a movement while the side grip is held; slow fine positioning, a
+pause of more than 0.3 s, and re-gripping are not counted), and less 5 for each safety stop.
 
 **Afterwards, alone:** ask for a supervised slot on the real robot (booking: #22).
 
