@@ -56,6 +56,8 @@ def what_to_do(hand: str, blocked: str) -> str:
         return f"the headset does not see the {hand} controller: hold it in view (press a button to wake it)"
     if b in ("source_stale", "input_stale", "source_down", "no_input", "transport_disconnected"):
         return "no fresh input from the headset: is it on your head, with the teleop page in front?"
+    if b == "link_slow":
+        return "LINK TOO SLOW: holding. When it is back, release the side grip and hold it again"
     if b.startswith("grip held"):
         return "release the side grip, then hold it to move this arm"
     if b.startswith("released"):

@@ -1121,6 +1121,50 @@ def remote_practice(st: stations.Station, exercise: str) -> int:
     server starts the exercise in its simulation, with the station's own settings, and carries the session's data;
     this PC needs only the server's port and its operator key (scripts/teleop key <station>)"""
     print(f"{st.name}: a practice session through its station server (this PC has no ssh access to it, or --remote).")
+    checks, who = remote_checks(st)
+    if checks is None:
+        return 1
+    env = station_env(st, find_adb())
+    env.update(TELEOP_REMOTE="1", TELEOP_SERVER=stations.server_url(st), TELEOP_KEY_FILE=str(key_file(st.name)),
+               TELEOP_PRACTICE=exercise, OPERATOR_NAME=who)
+    print(f"\nPractice: {exercise}, in the simulation (no arm moves), as {who}. The goal and your score show in the headset.", flush=True)
+    print(f"\nStarting: {LEGACY[st.robot]['sim']} on {st.name}, through its station server\n", flush=True)
+    return legacy(st, "sim", [], env)
+
+
+def remote_real(st: stations.Station, mode: str, ask=None) -> int:
+    """scripts/teleop try|record <station> from a PC without ssh access to the station (issue #119): asks its server for
+    the REAL arms; someone at the arms confirms it at the station PC (scripts/teleop rig, issue #110); the server then
+    checks and brings up the arms and starts the session with the station's own settings (issue #117); the session's
+    data, the headset's camera pictures included, goes through the server's port"""
+    print(f"{st.name}: the REAL arms, through its station server (this PC has no ssh access to it, or --remote).")
+    checks, who = remote_checks(st)
+    if checks is None:
+        return 1
+    print(f"\nTHE REAL {st.robot.upper()} ARMS WILL MOVE, at the station, with its own settings, as {who}.")
+    print("  1. This PC asks the station's server; someone AT THE ARMS must confirm it at the station PC "
+          f"(scripts/teleop rig {st.name}), within 10 minutes.")
+    print("  2. The server then checks the arms and cameras and brings both arms to ready (a few minutes).")
+    print("  3. You operate them with the headset" + (" and record demos (right thumb A starts and saves one, B discards it)"
+                                                    if mode == "record" else "") + ".")
+    print("  Ctrl-C here ends it: the arms go back to ready and are parked. The person at the arms can stop it at any time.")
+    try:
+        yes = (ask or input)("Ask for the real arms now? [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:
+        yes = False
+    if not yes:
+        print("Not asked.")
+        return 1
+    env = station_env(st, find_adb())
+    env.update(TELEOP_REMOTE="1", TELEOP_REAL=mode, TELEOP_SERVER=stations.server_url(st), TELEOP_KEY_FILE=str(key_file(st.name)),
+               OPERATOR_NAME=who)
+    print(f"\nStarting: {LEGACY[st.robot][mode]} on {st.name}, through its station server\n", flush=True)
+    return legacy(st, mode, [], env)
+
+
+def remote_checks(st: stations.Station) -> tuple[list[Check] | None, str]:
+    """what a session through the station's server needs, checked and reported: its server, a free station, this PC's
+    operator key, one headset. (None, "") when something is to be fixed first; else the checks and the operator's name"""
     k = operator_key(st.name)
     checks: list[Check] = []
     s = stations.check(st)
@@ -1144,19 +1188,13 @@ def remote_practice(st: stations.Station, exercise: str) -> int:
         checks.append(Check("ok", f"its server knows this PC's operator key: {who}") if who else
                       Check("fix", "its server does not know this PC's operator key",
                             f"ask a reviewer for a new one, then: scripts/teleop key {st.name}"))
-    adb = find_adb()
-    checks += check_headset(adb)
+    checks += check_headset(find_adb())
     report(st, checks)
     blocked = [c for c in checks if c.state == "fix"]
     if blocked:
         print(f"\nNot started: {len(blocked)} thing(s) to fix first (marked FIX above).")
-        return 1
-    env = station_env(st, adb)
-    env.update(TELEOP_REMOTE="1", TELEOP_SERVER=stations.server_url(st), TELEOP_KEY_FILE=str(key_file(st.name)),
-               TELEOP_PRACTICE=exercise, OPERATOR_NAME=who)
-    print(f"\nPractice: {exercise}, in the simulation (no arm moves), as {who}. The goal and your score show in the headset.", flush=True)
-    print(f"\nStarting: {LEGACY[st.robot]['sim']} on {st.name}, through its station server\n", flush=True)
-    return legacy(st, "sim", [], env)
+        return None, ""
+    return checks, who
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1196,11 +1234,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     mode, name, rest = args[0], args[1], args[2:]
     exercise = ""
+    remote = "--remote" in rest  # through the station's server even with ssh access (issues #89, #119; for testing)
+    rest = [a for a in rest if a != "--remote"]
     if mode == "practice":  # a simulation with an exercise and a score (scripts/practice.py): no arm moves
         import practice
 
-        remote = "--remote" in rest  # through the station's server even with ssh access (issue #89; for testing)
-        rest = [a for a in rest if a != "--remote"]
         exercise = rest[0] if rest else ""
         if exercise not in practice.EXERCISES:
             print(f"usage: scripts/teleop practice <station> <exercise>; the exercises: {', '.join(practice.EXERCISES)}", file=sys.stderr)
@@ -1219,6 +1257,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{st.name} ({stations.ROBOTS[st.robot]}) has no '{mode}'. It has: "
               f"{', '.join(m for m, c in LEGACY[st.robot].items() if c)}.", file=sys.stderr)
         return 2
+    # the real arms from a PC without ssh access (issue #119): the station runs its own released version and checks it
+    # there (scripts/teleop's server mode, issue #117), so this PC's checkout is not held to the release branch
+    if mode in ("try", "record") and st.robot == "nero" and not st.problem and (remote or (operator_key(st.name) and not ssh_works(st))):
+        return remote_real(st, mode)
     release = "" if st.problem else settings_vars(st.name).get("RELEASE_BRANCH", "")
     on_release = False
     if release and mode != "check":

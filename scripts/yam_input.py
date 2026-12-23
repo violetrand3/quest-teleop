@@ -65,16 +65,54 @@ def _stick_x(v: Any) -> float | None:
     return x if -1.0 <= x <= 1.0 else None
 
 
+class LinkDelay:
+    """How late the operator's hands arrive (issue #121), for a session over the internet: the larger of half the round
+    trip the sender measured from its acks (link_rtt_ms in each packet: the link's own delay) and how much later than
+    the best seen this connection a packet arrives (a packet's send time on the sender's clock against its arrival
+    here; the clocks differ, so only the change counts: a stall, or a backlog arriving at once). Too slow: over the
+    limit for SLOW_S; back: under it for OK_S."""
+
+    SLOW_S, OK_S = 0.3, 1.0
+
+    def __init__(self, limit_ms: float):
+        self.limit_ms = limit_ms
+        self.ms: float | None = None  # the newest estimate
+        self.slow = False
+        self._base: tuple[str, int] | None = None  # (sender run, smallest arrival - send seen)
+        self._since: int | None = None  # the estimate has been on the other side of the limit since
+
+    def update(self, pkt: dict[str, Any], now_ns: int) -> bool:
+        lag = now_ns - int(pkt.get("send_mono_ns", now_ns))
+        run = str(pkt.get("sender_run", ""))
+        if self._base is None or self._base[0] != run or lag < self._base[1]:
+            self._base = (run, lag)
+        try:
+            rtt = float(pkt.get("link_rtt_ms") or 0.0)
+        except (TypeError, ValueError):
+            rtt = 0.0
+        self.ms = max(rtt / 2, (lag - self._base[1]) / 1e6)
+        if (self.ms > self.limit_ms) != self.slow:
+            self._since = now_ns if self._since is None else self._since
+            if now_ns - self._since >= (self.SLOW_S if not self.slow else self.OK_S) * 1e9:
+                self.slow, self._since = not self.slow, None
+        else:
+            self._since = None
+        return self.slow
+
+
 class BimanualChannel(InputChannel):
-    def __init__(self) -> None:
+    def __init__(self, max_link_delay_ms: float = 0.0) -> None:
         super().__init__()
         self._hands: dict[str, InputSample] = {}
+        self.link = LinkDelay(max_link_delay_ms) if max_link_delay_ms > 0 else None  # (0: not checked, the lab's own link)
 
     def on_packet(self, pkt: dict[str, Any], accepted: bool, now_ns: int) -> None:
         super().on_packet(pkt, accepted, now_ns)
         if accepted and pkt.get("type") == "pose":
             v = pt.validate_pose(pkt)
-            hands = {h: hand_sample(v.record, h, now_ns, v.source_seq, v.identity(), v.continuity_gen) for h in HANDS}
+            slow = self.link is not None and self.link.update(pkt, now_ns)
+            hands = {h: dataclasses.replace(hand_sample(v.record, h, now_ns, v.source_seq, v.identity(), v.continuity_gen),
+                                            link_slow=slow) for h in HANDS}
             with self._lock:
                 self._hands = hands
 

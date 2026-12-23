@@ -134,7 +134,8 @@ case "$CAMERAS" in ""|*[!a-z0-9_,]*|,*|*,|*,,*) echo "STOP: CAMERAS in the setti
 lab() { ssh -n "${SSHO[@]}" "$LAB_HOST" "$@"; }   # -n: never let ssh swallow what the operator types
 die() { echo "STOP: $*" >&2; exit 2; }
 note() { echo "  - $*"; }
-for t in adb $([ "$LOCAL" = 1 ] || echo ssh) rsync python3; do command -v "$t" > /dev/null || die "'$t' is not installed on this PC (see docs/getting_started.md)"; done
+for t in $([ "${TELEOP_SERVER_START:-}" = 1 ] || echo adb) $([ "$LOCAL" = 1 ] || echo ssh) rsync python3; do   # (a session the station server starts has no headset there: issue #117)
+   command -v "$t" > /dev/null || die "'$t' is not installed on this PC (see docs/getting_started.md)"; done
 command -v ss > /dev/null || command -v lsof > /dev/null || die "neither 'ss' nor 'lsof' is on this PC (see docs/getting_started.md)"
 [ "${BASH_VERSINFO[0]}" -ge 4 ] || die "this needs bash 4 or newer, and this is bash $BASH_VERSION (on macOS: brew install bash; see docs/getting_started.md)"
 listening() {   # is something on this PC listening on 127.0.0.1:$1?  (ss on Linux; lsof where there is no ss: macOS)
@@ -531,6 +532,22 @@ sys.exit(1 if block else 0)
 PY
 }
 
+server_start_program() {   # <session> <confirmation file> [rec]: TELEOP_SERVER_START: the lab program, started here and left
+  # running (the remote operator's PC follows it through the station's server), with the arguments yam_session.sh gives it
+  local N=$1 CONF=$2 REC KIND ARMS i; REC=$([ "${3:-}" = rec ] && echo 1 || echo 0)
+  . "$P/scripts/ops/lab_args.sh"; lab_args || die "a setting is wrong (above)"
+  if [ "$REC" = 1 ]; then lab_record_args || die "a recording setting is wrong (above)"; fi
+  # (plain ssh, not lab: lab's -n would send the file no input)
+  ssh "${SSHO[@]}" "$LAB_HOST" "mkdir -p ~/$LAB_DIR/logs && cat > ~/$LAB_DIR/logs/confirm_$N.txt" < "$CONF" || die "could not save the confirmation"
+  ARMS="$ARMS --human-confirmation \"\$(tr '\n\"' '  ' < logs/confirm_$N.txt)\""
+  # a start script, so the arguments are quoted once (as yam_session.sh's ssh command has them); the program writes its
+  # own pid (the server checks that it is yam_live.py), as scripts/ops/remote_start.sh does
+  printf 'cd ~/%s || exit 2\necho $$ > logs/yam_pid_%s\nexec %s -u scripts/yam_live.py %s\n' "$LAB_DIR" "$N" "$YAM_PYTHON" "$(lab_program_args)" \
+    | ssh "${SSHO[@]}" "$LAB_HOST" "cat > ~/$LAB_DIR/logs/start_$N.sh" || die "could not write the start script"
+  lab "cd ~/$LAB_DIR && (nohup setsid bash logs/start_$N.sh > logs/yam_$N.console.txt 2>&1 < /dev/null &)" || die "the lab program did not start"
+  for i in $(seq 1 30); do lab "test -s ~/$LAB_DIR/logs/yam_pid_$N" && { echo "STARTED $N"; exit 0; }; sleep 0.2; done
+  die "the lab program did not start (no pid)"
+}
 ensure_usb_cams() {   # the YAM cameras' on-demand server on the lab host, with the cameras of YAM_USB_CAMS
   local want="--port $YAM_USB_PORT" c
   for c in $YAM_USB_CAMS; do want="$want --cam $c"; done
@@ -881,12 +898,38 @@ SETUP
     rig_status; RELOAD=0; ensure_usb_cams; ensure_rgbd; ensure_cameras 3600 "$YAM_VIEWS" "$YAM_VIEW_ARGS"
     echo "Camera view: $URL$([ "$RELOAD" = 1 ] && echo '   (restarted: reload the page)')";;
   nero-try|nero-record)   # THE REAL NERO ARMS MOVE (through the lab's arm helper, which keeps its own speed cap and watchdogs)
+    # TELEOP_SERVER_START=1: started at the station PC by its server, for a remote operator whose request someone at the
+    # arms confirmed there (scripts/teleop rig; issue #117). The same checks, cameras and bring-up; what the remote PC
+    # and the rig answered instead: no headset here, the operator's name and the confirmation come from the server.
+    SERVER_START=0
+    if [ "${TELEOP_SERVER_START:-}" = 1 ]; then
+      [ "$LOCAL" = 1 ] || die "TELEOP_SERVER_START is only for the station PC itself"
+      [[ "${TELEOP_SESSION:-}" =~ ^$([ "$1" = nero-record ] && echo nerorec || echo nero)_[0-9]{8}-[0-9]{6}$ ]] || die "TELEOP_SESSION: not a session name for $1"
+      [[ "${OPERATOR_NAME:-}" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] && [ -s "${TELEOP_CONFIRM_FILE:-}" ] || die "TELEOP_SERVER_START needs OPERATOR_NAME and TELEOP_CONFIRM_FILE"
+      SERVER_START=1
+    fi
+    if [ "${TELEOP_REMOTE:-0}" = 1 ]; then   # from a PC without ssh access (issue #119): the station's server asks the rig,
+      # then checks, brings up and starts it there with the station's settings (#117); this PC has the headset
+      [ "${TELEOP_REAL:-}" = "${1#nero-}" ] || die "TELEOP_REMOTE for the real arms needs TELEOP_REAL=${1#nero-} (scripts/teleop ${1#nero-} <station>)"
+      release_update
+      ps -eo args | grep -q '[b]ash .*teleop_live_session\|[b]ash .*yam_session' && die "another session is running on this PC; end it first"
+      [ "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"' | wc -l)" = 1 ] || die "need exactly one headset on USB (adb devices)"
+      headset_battery
+      n=$([ "$1" = nero-record ] && echo nerorec || echo nero)_$(date +%Y%m%d-%H%M%S); echo "$n" > "$R/current_yam_session"
+      printf '%s\n' "Remote operator ${OPERATOR_NAME:-?} asked for the real arms ($1) through the station's server at $(date '+%F %T %z'); the server records who confirmed it at the rig." > "$D/confirm_$n.txt"
+      exec "$BASH" "$P/scripts/ops/yam_session.sh" "$n" "$D/confirm_$n.txt" $([ "$1" = nero-record ] && echo rec)
+    fi
     release_update; release_gate
+    # the server never installs (an install restarts the server itself): the installed copy must already be this version
+    [ "$SERVER_START" = 0 ] || { [ -z "$(lab_differs)" ] && lab_is_head; } \
+      || die "this station has a newer version to install first: at the station PC, scripts/teleop nero-sync (it restarts the demos page), then ask again"
     LAB_STARTS=$YAM_STARTS; lab_check; demos_page_up; yam_free
     case "${YAM_SPEED:-7.5}" in 5|7.5|10|15) ;; *) die "NERO_SPEED=${YAM_SPEED}: the real NERO arms run at 5, 7.5, 10 or 15 cm/s (10 and 15 with the helper started faster: docs/nero_teleop.md)";; esac
     ps -eo args | grep -q '[b]ash .*teleop_live_session\|[b]ash .*yam_session' && die "another session is running on this PC; end it first"
-    [ "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"' | wc -l)" = 1 ] || die "need exactly one headset on USB (adb devices)"
-    headset_battery
+    if [ "$SERVER_START" = 0 ]; then   # the remote operator's PC checked its own headset
+      [ "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"' | wc -l)" = 1 ] || die "need exactly one headset on USB (adb devices)"
+      headset_battery
+    fi
     lab "test -x $YAM_PYTHON" || die "no NERO environment on $LAB_HOST ($YAM_PYTHON): scripts/teleop nero-setup first"
     lab "test -f $YAM_CELL/scene.xml" || die "RoboCore's compiled cell of the lab is not where NERO_CELL says ($YAM_CELL) on $LAB_HOST"
     # read-only: the helper runs, both arms report and are free of faults (an arm that is off is switched on after the
@@ -913,13 +956,18 @@ $pre"
     echo "  - nothing else will command the NERO arms (RoboCore's stack is down: tele.sh down; no other session or agent)"
     echo "  - you face the wall, the way the arms work; both controllers are on"
     echo "  - $AFTER"
-    [ "$1" = nero-record ] && ask_operator
+    [ "$1" = nero-record ] && [ "$SERVER_START" = 0 ] && ask_operator
     CONFIRM_TEXT="Operator ${OPERATOR_NAME:+$OPERATOR_NAME as }$(id -un)@$(hostname -s) at the terminal prompt of scripts/teleop $1 on $(date '+%Y-%m-%d %H:%M:%S %Z'): both real NERO arms through the lab's arm helper, speed level ${YAM_SPEED:-7.5} cm/s, hand scale ${YAM_SCALE:-0.667}, until Ctrl-C. Shown as conditions that must all be true: someone is at the arms right now, agrees, and has the e-stop in reach; starting switches on any arm that is off and brings both arms to ready, left then right, at 20 deg/s; the way there and the desk around the arms are clear; nothing else will command the NERO arms (RoboCore's stack is down); the operator faces the wall, both controllers on; $AFTER. $END_SAYS"
-    ask_yes "Is all of this true? Start?"
+    if [ "$SERVER_START" = 1 ]; then   # what the server wrote: who asked, from where, and who confirmed it at the rig
+      CONFIRM_TEXT=$(tr -d '\000-\010\013-\037' < "$TELEOP_CONFIRM_FILE"); echo "Confirmed at the rig: $CONFIRM_TEXT"
+    else
+      ask_yes "Is all of this true? Start?"
+    fi
     if [ "${NERO_CAMERAS:-1}" = 1 ]; then
       rig_status; RELOAD=0; ensure_usb_cams; ensure_rgbd; ensure_cameras 21600 "$YAM_VIEWS" "$YAM_VIEW_ARGS"; echo "Camera view: $URL$([ "$RELOAD" = 1 ] && echo '   (restarted: reload the page)')"
     fi
-    n=$([ "$1" = nero-record ] && echo nerorec || echo nero)_$(date +%Y%m%d-%H%M%S); echo "$n" > "$R/current_yam_session"; echo "$CONFIRM_TEXT" > "$D/confirm_$n.txt"
+    n=$([ "$1" = nero-record ] && echo nerorec || echo nero)_$(date +%Y%m%d-%H%M%S); [ "$SERVER_START" = 1 ] && n=$TELEOP_SESSION
+    echo "$n" > "$R/current_yam_session"; echo "$CONFIRM_TEXT" > "$D/confirm_$n.txt"
     [ -n "${TELEOP_DRY_RUN:-}" ] && { echo "DRY RUN, nothing started: bring-up to ready, then yam_session.sh $n $D/confirm_$n.txt $([ "$1" = nero-record ] && echo rec)"; exit 0; }
     # THE ARMS MOVE: switched on if off, then each brought to ready (nero_real.bring_up: as tele.sh on / goto ready, 20 deg/s)
     echo "Bringing the arms to ready on the lab PC ..."
@@ -935,6 +983,7 @@ PY
     [ "$up" = READY ] || die "the arms were not brought to ready: ${up#NOT READY: }
 Look at the arms. Nothing else was started; an arm that moved holds where it is (the helper keeps it on)."
     [ "$1" = nero-record ] && operator_link "$n"
+    [ "$SERVER_START" = 1 ] && server_start_program "$n" "$D/confirm_$n.txt" $([ "$1" = nero-record ] && echo rec)
     exec "$BASH" "$P/scripts/ops/yam_session.sh" "$n" "$D/confirm_$n.txt" $([ "$1" = nero-record ] && echo rec);;
   nero-go)   # THE REAL NERO ARM MOVES: one arm by itself along its saved route, to a spot or home (no headset; docs/nero_routes.md)
     arm=${2:-}; to=${3:-}

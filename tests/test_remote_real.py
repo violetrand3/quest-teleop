@@ -53,7 +53,7 @@ class RealArms(ServerHarness):
         self.assertIn("with the e-stop in reach", out)
         st = self.call("GET", f"/api/real/{rid}", self.key)[1]
         self.assertEqual((st["state"], st["by"]), ("confirmed", "harshad"))
-        self.assertIn("not built yet", st["next"])
+        self.assertIn("/start", st["next"])
         self.assertIn("real arms asked for (record): waiting for someone at the rig", self.whats())
         self.assertIn("real arms CONFIRMED at the rig by harshad for utsav (record)", self.whats())
         # one at a time: busy while one is confirmed
