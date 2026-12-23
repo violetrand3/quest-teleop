@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -166,6 +167,45 @@ class StartScript(unittest.TestCase):
             r = self.run_it(*args)
             self.assertEqual(r.returncode, 2, (args, r.stdout))
         self.assertEqual(self.run_it("nerosim_1", "pick", "utsav", TELEOP_STATION="").returncode, 2)
+
+
+class InstalledCopy(unittest.TestCase):
+    """scripts/ops/remote_start.sh in a folder laid out as an installed copy is: no config/teleop_session.conf (the
+    install leaves it out) and no operator's own settings; the station's own file is there (issue #96)"""
+
+    def test_it_starts_with_the_stations_own_settings(self):
+        import shutil
+
+        d = Path(tempfile.mkdtemp())
+        for f in ("scripts/ops/remote_start.sh", "scripts/ops/lab_args.sh", "config/stations/nero-lab.conf"):
+            (d / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / f, d / f)
+        (d / "scripts" / "yam_live.py").write_text("")
+        fake = d / "fakepy"
+        fake.write_text('#!/usr/bin/env bash\necho "$@" > logs/args.txt\n')
+        fake.chmod(0o755)
+        self.assertFalse((d / "config" / "teleop_session.conf").exists())
+        env = {"PATH": os.environ["PATH"], "HOME": str(d), "TELEOP_STATION": "nero-lab", "NERO_PY": str(fake),
+               "NERO_CELL": str(d / "cell")}
+        r = subprocess.run(["bash", str(d / "scripts" / "ops" / "remote_start.sh"), "nerosim_20261223-101500", "reach", "shamir"],
+                           env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for _ in range(50):
+            if (d / "logs" / "args.txt").exists():
+                break
+            time.sleep(0.1)
+        args = (d / "logs" / "args.txt").read_text()
+        for want in ("--arms sim", "--robot nero", f"--cell {d}/cell", "--exercise reach", "--exercise-operator shamir",
+                     "--scene-port 28768", "--speed 7.5", "--scale 0.667", "--log logs/yam_nerosim_20261223-101500.jsonl"):
+            self.assertIn(want, args)
+        # the station's own file: what differs at this station
+        conf = (ROOT / "config" / "stations" / "nero-lab.conf").read_text()
+        if re.search(r"^NERO_THUMBSTICKS=off", conf, re.M):
+            self.assertIn("--no-thumbsticks", args)
+        m = re.search(r"^NERO_GRIPPER_GAP=([0-9.]+)", conf, re.M)
+        if m:
+            self.assertIn(f"--gripper-gap {m.group(1)}", args)
+        self.assertNotIn("--moves-real-arms", args)
 
 
 class SameArguments(unittest.TestCase):
