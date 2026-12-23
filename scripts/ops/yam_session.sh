@@ -126,23 +126,7 @@ msg "Starting the $ROBOT program on $H ($KIND) ..."
 lab_has_python || { msg "$([ "$ROBOT" = NERO ] && echo "The NERO environment's Python" || echo "I2RT's Python") ($LAB_PY) is not on $H. Ending."; exit 2; }
 if [ -n "$CONF" ]; then scp -q "${SSHO[@]:1}" "$CONF" "$H:$L/confirm_$N.txt" || { msg "cannot copy the confirmation to $H. Ending."; exit 2; }
   ARMS="$ARMS --human-confirmation \"\$(tr '\n\"' '  ' < logs/confirm_$N.txt)\""; fi
-if [ "$REC" = 1 ]; then
-  ARMS="$ARMS --record-dir episodes/$N --record-max-s $((${DEMO_MAX_MIN:-5} * 60)) --record-min-free-gb ${MIN_FREE_GB:-6}"
-  # Each camera from the program that has it: the RealSense from YAM_CAM_URL (the colour-and-depth program in the 3D
-  # modes), the wrist webcams and the ZED's two eyes (one picture, side by side) from the camera server on 28097.
-  for c in ${YAM_RECORD_CAMS//,/ }; do
-    case "$c" in
-      rs_color) ARMS="$ARMS --record-cam $c=${YAM_CAM_URL:-http://127.0.0.1:28097/stream}/$c";;
-      zed) if [ "${YAM_STEREO:-}" = depth2 ]; then msg "Not recording the ZED: with YAM_STEREO=depth2 it is used for the 3D scene (record it with YAM_STEREO=depth)."
-           else ARMS="$ARMS --record-cam $c=http://127.0.0.1:28097/stream/$c"; fi;;
-      left_wrist|right_wrist) ARMS="$ARMS --record-cam $c=http://127.0.0.1:28097/stream/$c";;
-      # the distance of every pixel of rs_color (16-bit, millimetres): only the colour-and-depth program has it
-      rs_depth) case "${YAM_STEREO:-}" in depth|depth2) ARMS="$ARMS --record-cam $c=$YAM_CAM_URL/$c";;
-                  *) msg "YAM_RECORD_CAMS: rs_depth needs YAM_STEREO=depth (the program that reads the RealSense's depth sensor). Ending."; exit 2;; esac;;
-      *) msg "YAM_RECORD_CAMS: unknown camera '$c' (rs_color, rs_depth, left_wrist, right_wrist, zed). Ending."; exit 2;;
-    esac
-  done
-fi
+if [ "$REC" = 1 ]; then LAB_MSG=msg lab_record_args || exit 2; fi
 lab_start || { msg "The $ROBOT program could not be started. Ending."; exit 2; }
 : > "$D/yam_$N.console.txt"
 lab_follow > "$D/yam_$N.console.txt" 2>/dev/null &
