@@ -132,7 +132,8 @@ class ServerMode(unittest.TestCase):
     """scripts/teleop nero-record's server mode refuses anywhere but the station PC itself, and the program's start"""
 
     def test_only_at_the_station_pc(self):
-        env = dict(os.environ, TELEOP_SERVER_START="1", NERO_LAB_HOST="someone@elsewhere.invalid", TELEOP_SESSION="nerorec_20261224-101500",
+        env = dict(os.environ, TELEOP_SERVER_START="1", TELEOP_STATION="nero-lab", TELEOP_STATION_ROBOT="nero",
+                   TELEOP_STATION_HOST="someone@elsewhere.invalid", TELEOP_NO_MY_SETTINGS="1", TELEOP_SESSION="nerorec_20261224-101500",
                    OPERATOR_NAME="utsav", TELEOP_CONFIRM_FILE="/dev/null")
         r = subprocess.run(["bash", str(ROOT / "scripts" / "teleop"), "nero-record"], env=env, capture_output=True, text=True,
                            timeout=60, stdin=subprocess.DEVNULL)
