@@ -289,6 +289,63 @@ shows it ("reviewer log", `/log`). If `reviewers.json` is changed any other way 
 red. With one shared account on the station PC this makes a wrong change visible, not impossible: that needs a
 separate account per person there.
 
+### Who can see the demos page
+
+At the station PC itself (or through an ssh tunnel to it) the page opens without signing in, as before. From any
+other PC it asks to sign in first, with a reviewer's or an operator's key (issue #82); the browser then remembers it:
+
+- **Reviewers** see everything, accept and reject demos, and see the reviewer and operator log.
+- **Operators** watch and download the demos. For now they see everyone's (`OPERATORS_SEE_ALL` in
+  scripts/station_server.py); later only their own. They do not see the log.
+- **Without a key**, only the sign-in page, and the station's state that `scripts/teleop check` reads (`/api/status`).
+
+### Operator keys (for sessions through the station server)
+
+Each operator can have a personal key for a station, so that later they can run sessions through the station's
+server without an ssh account on its PC (issue #21; this part is issue #80). A reviewer gives them out and takes them
+back; the station PC keeps only a hash of each, in `operators.json` beside `reviewers.json`:
+
+    scripts/teleop operators nero-lab                 # who has one
+    scripts/teleop operators nero-lab add utsav       # asks your reviewer key; prints utsav's key once: send it privately
+    scripts/teleop operators nero-lab remove utsav    # their key stops working; their sessions and results stay
+
+Names are lower case, as "Who is recording?" files them. Every change is in the reviewer and operator log on the demos
+page (`/log`). The operator saves their key on their own PC once:
+
+    scripts/teleop key nero-lab             # asks for it (not shown), checks it with the station's server, saves it
+    scripts/teleop key nero-lab --forget    # removes it from this PC
+
+It is kept in `~/.config/quest-teleop/keys/<station>.key`, readable only by its owner. `scripts/teleop check` says
+whether the station's server knows it.
+
+A remote session's data (the hands' movements, the cameras, the simulated scene) can go through the station's server
+instead of ssh tunnels (issue #85): `scripts/station_tunnel.py` on the operator's PC listens on the session's local
+ports and carries each connection over the server's one port, with the operator's key. The server lets it through only
+to the session's own ports, and only for the operator whose session runs through it.
+
+**Practice sessions started through the server** (issue #87). With an operator key, the station's server starts a
+practice exercise in the **simulation** (never the real arms), with the station's own settings: the operator's PC sends
+only the exercise's name. `POST /api/session {"exercise": "pick"}` starts it and answers its name;
+`GET /api/session/<name>/console?from=<byte>` reads its console as it is written; `POST /api/session/<name>/enter` and
+`.../stop` are the Enter key and Ctrl-C. Only the operator who started a session reaches it, one session runs at a time
+(also refused while a session started over ssh runs), and starts and stops are in the reviewer log. `scripts/teleop
+practice` does all this by itself (issue #89, below).
+
+**Practising from a PC without ssh access** (a trainee outside the lab; issue #89). Such a PC needs only Tailscale
+access to the station server's port, a headset, this repository, and an operator key saved once with
+`scripts/teleop key <station>`. Then the same command as in the lab:
+
+```
+scripts/teleop practice nero-lab pick
+```
+
+It finds that this PC cannot reach the station over ssh, and goes through the station's server: the server starts the
+exercise in its simulation with the station's own settings, the session's console comes back here, Enter and Ctrl-C
+work as usual, and the headset's data goes through the server's port (`scripts/station_tunnel.py`). Nothing is
+installed from this PC: the station runs its own version (a difference is noted). It is the simulation only, NERO
+stations only for now, one session at a time on the station. The lab cameras are not shown (not needed in the
+simulation). `--remote` takes this way also from a PC that has ssh access (for testing).
+
 ### Who recorded what: a folder per person
 
 `record` (and `yam-record`, `nero-record`) asks "Who is recording?" before the go/no-go question. On your own PC, Enter

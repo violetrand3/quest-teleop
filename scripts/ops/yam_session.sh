@@ -14,25 +14,7 @@ ROBOT=YAM; ENDWAIT=120   # the robot's name in what is said; half-seconds to wai
                                    YAM_SPEED=${NERO_SPEED:-7.5}; YAM_SCALE=${NERO_SCALE:-${YAM_SCALE:-0.667}}; ROBOT=NERO; ENDWAIT=300; }   # scripts/teleop nero-*: the NERO lab's PC; the cameras in the headset; what demos record
 H=$LAB_HOST; D=${TELEOP_DATA_DIR:-$P/data/sessions}; R=$P/run; N=$1; CONF=${2:-}; REC=$([ "${3:-}" = rec ] && echo 1 || echo 0); L=$LAB_DIR/logs
 YAM_RECORD_CAMS=${YAM_RECORD_CAMS:-rs_color}   # cameras saved with every demo (settings): rs_color, rs_depth, left_wrist, right_wrist, zed
-if [ -n "$CONF" ]; then KIND="real arms"; ARMS="--arms real --moves-real-arms"; else KIND="simulation, no hardware"; ARMS="--arms sim"; fi
-# The NERO lab (scripts/teleop nero-*): the same session with yam_live.py --robot nero and RoboCore's cell of the lab
-[ "${YAM_ROBOT:-yam}" = nero ] && ARMS="$ARMS --robot nero --cell $YAM_CELL --helper-sock ${NERO_HELPER_SOCK:-~/shamir-teleop/run/piper.sock} --nero-end ${NERO_END:-park}"
-# scripts/teleop practice <station> <exercise>: a simulation with a practice exercise (scripts/practice.py); its result
-# is kept on the lab PC in logs/practice_<session>.json
-case "${TELEOP_PRACTICE:-}" in ""|*[!a-z_]*) ;; *) [ -z "$CONF" ] && ARMS="$ARMS --exercise $TELEOP_PRACTICE --exercise-out logs/practice_$N.json${OPERATOR_NAME:+ --exercise-operator $OPERATOR_NAME}";; esac
-# Saved routes (docs/nero_routes.md): each hand's thumbstick sends its arm along a route to a spot and back, and records
-# new ones; they are read from and saved into routes/nero in the NERO PC's installed copy (scripts/teleop nero-routes)
-[ "${YAM_ROBOT:-yam}" = nero ] && ARMS="$ARMS --routes-dir routes/nero --spots=$(echo "${NERO_SPOTS:-}" | tr -d ' ') --route-speed ${NERO_ROUTE_SPEED:-0.35}"
-# NERO_THUMBSTICKS=off (settings): the thumbsticks do nothing, here and in the headset's page (scripts/teleop: YAM_WEB_STICKS)
-case "${NERO_THUMBSTICKS:-on}" in on|off) ;; *) echo "NERO_THUMBSTICKS must be on or off (config/teleop_session.conf)"; exit 2;; esac
-[ "${YAM_ROBOT:-yam}" = nero ] && [ "${NERO_THUMBSTICKS:-on}" = off ] && ARMS="$ARMS --no-thumbsticks"
-# NERO_GRIPPER_GAP=<m> (settings, 0 to 0.02): the two grippers may come this close (a tube handed from one to the other);
-# the rest of the arms keep the speed level's clearance. Unset: the fingertips 1 cm, the other parts the clearance
-if [ "${YAM_ROBOT:-yam}" = nero ] && [ -n "${NERO_GRIPPER_GAP:-}" ]; then
-  python3 -c 'import sys; v = float(sys.argv[1]); sys.exit(0 if 0 <= v <= 0.02 else 1)' "$NERO_GRIPPER_GAP" 2> /dev/null \
-    || { echo "NERO_GRIPPER_GAP must be metres from 0 to 0.02 (config/teleop_session.conf)"; exit 2; }
-  ARMS="$ARMS --gripper-gap $NERO_GRIPPER_GAP"
-fi
+. "$P/scripts/ops/lab_args.sh"; lab_args || exit 2   # KIND and ARMS (the same for a session the station's server starts)
 LAB_PY=${YAM_PYTHON:-/home/dev/yam/i2rt/.venv/bin/python}   # I2RT's environment on the lab host
 LINK_PORT=18766; VIEW_PORT=18767                               # this PC; the lab program listens on 28766 / 28767
 . "$P/scripts/ops/local_mode.sh"; local_ports                  # at the lab host itself: no SSH, no tunnels, the programs' own ports
@@ -53,6 +35,27 @@ mkdir -p "$D" "$R"
 SSHO=(-n -o BatchMode=yes -o ControlMaster=no -o ControlPath=none -o ConnectTimeout=10)
 S=$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"{print $1}'); [ "$(echo "$S" | grep -c .)" = 1 ] || { echo "need exactly one headset on adb"; exit 2; }
 msg() { printf '[%s] %s\n' "$(date +%H:%M:%S)" "$1"; }
+# What is done on the lab PC, one function each (over ssh; scripts/ops/remote_mode.sh does them through the station's
+# server instead: a practice session from a PC without ssh access, issue #89). The ones run in the background exec their
+# command, so the process id kept for them is the command's own (not at the lab host itself: there ssh is a function of
+# scripts/ops/local_mode.sh, which cannot be exec'd, and runs as before).
+bg_exec() { if [ "$(type -t "$1")" = file ]; then exec "$@"; else "$@"; fi; }
+lab_has_python() { ssh "${SSHO[@]}" "$H" "test -x $LAB_PY"; }
+lab_start() { ssh "${SSHO[@]}" "$H" "cd ~/$LAB_DIR && mkdir -p logs && (nohup setsid $LAB_PY -u scripts/yam_live.py $(lab_program_args) > logs/yam_$N.console.txt 2>&1 < /dev/null & echo \$! > logs/yam_pid_$N)"; }
+# At the lab host itself the follower ends with the YAM program (--pid): there is no SSH connection whose end stops it.
+lab_follow() { bg_exec ssh "${SSHO[@]}" "$H" "tail -n +1 $([ "$LOCAL" = 1 ] && echo "--pid=\$(cat ~/$L/yam_pid_$N 2>/dev/null || echo \$\$)") -F ~/$L/yam_$N.console.txt 2>/dev/null"; }
+lab_running() { ssh "${SSHO[@]}" "$H" "ps -o args= -p \$(cat ~/$L/yam_pid_$N 2>/dev/null) 2>/dev/null | grep -q yam_live.py"; }
+lab_enter() { ssh "${SSHO[@]}" "$H" "kill -USR1 \$(cat ~/$L/yam_pid_$N)"; }
+lab_stop() { ssh "${SSHO[@]}" "$H" "grep -q '^ENDING:' ~/$L/yam_$N.console.txt || kill -INT \$(cat ~/$L/yam_pid_$N) 2>/dev/null"; }
+lab_end_lines() { ssh "${SSHO[@]}" "$H" "for i in \$(seq 1 $ENDWAIT); do grep -q '^{\"result\"\|^COULD NOT LOWER' ~/$L/yam_$N.console.txt && break; sleep 0.5; done; grep '^Both arms are at rest\|^COULD NOT LOWER\|^demos:\|^{\"result\"' ~/$L/yam_$N.console.txt"; }
+# A terminal session (-tt, running "sleep infinity") and not -N: only then does ssh send each small message at once.
+# Over -N it held every hand record back until the one before it was confirmed (TCP's Nagle rule on ssh's own
+# connection): the arms got each command about 95 ms late, on top of the network (measured 2026-11-26: round trip
+# 228 ms over -N, 136 ms over -tt, the network itself 133 ms; in every session since 2026-11-17).
+lab_tunnel() { bg_exec ssh "${SSHO[@]:1}" -tt -o ExitOnForwardFailure=yes -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
+  -L 127.0.0.1:$LINK_PORT:127.0.0.1:28766 -L 127.0.0.1:$VIEW_PORT:127.0.0.1:28767 $([ "$SCENE" = 1 ] && echo "-L 127.0.0.1:$SCENE_PORT:127.0.0.1:28768") "$H" "sleep infinity"; }
+TUNNEL_MARK="-L 127.0.0.1:$LINK_PORT:"   # in the tunnel's command line: it is ours (stopped at the end)
+[ "${TELEOP_REMOTE:-0}" = 1 ] && { . "$P/scripts/ops/remote_mode.sh" || exit 2; }
 listening() {   # is something on this PC listening on 127.0.0.1:$1?  (ss on Linux; lsof where there is no ss: macOS)
   if command -v ss > /dev/null; then ss -ltn | grep -q "127.0.0.1:$1 "; else lsof -nP -iTCP:"$1" -sTCP:LISTEN 2> /dev/null | grep -q "127.0.0.1:$1 "; fi; }
 for p in $LINK_PORT $VIEW_PORT $([ "$WEB" = 1 ] && echo $WEB_PORT) $([ "$SCENE" = 1 ] && echo $SCENE_PORT); do listening $p && { msg "Port $p on this PC is in use (another session?). Ending."; exit 2; }; done
@@ -66,8 +69,8 @@ finish() {   # $1 = notstarted: the lab program exited at start-up, so there is 
   T=$(cat "$R/yam_power.pid" 2>/dev/null); ps -o args= -p "$T" 2>/dev/null | grep -q headset_power.py && kill "$T"; rm -f "$R/yam_power.pid" "$BATT"
   if [ "${1:-}" = notstarted ]; then
     T=$(cat "$R/yam_tx.pid" 2>/dev/null); kill -INT "$T" 2>/dev/null
-    T=$(cat "$R/yam_tunnel.pid" 2>/dev/null); ps -o args= -p "$T" 2>/dev/null | grep -q -- "-L 127.0.0.1:$LINK_PORT:" && kill "$T"
-    ssh "${SSHO[@]}" "$H" "ps -o args= -p \$(cat ~/$L/yam_pid_$N 2>/dev/null) 2>/dev/null | grep -q yam_live.py" \
+    T=$(cat "$R/yam_tunnel.pid" 2>/dev/null); ps -o args= -p "$T" 2>/dev/null | grep -q -- "$TUNNEL_MARK" && kill "$T"
+    lab_running \
       && msg "WARNING: the $ROBOT program is still running on $H; look at the arms" || msg "The $ROBOT program is not running; nothing was commanded."
     T=$(cat "$R/yam_tail.pid" 2>/dev/null); kill "$T" 2>/dev/null; adb -s "$S" shell am force-stop org.questxarm.reader > /dev/null 2>&1
     [ "$WEB" = 1 ] && adb -s "$S" reverse --remove tcp:$WEB_PORT > /dev/null 2>&1
@@ -79,11 +82,11 @@ finish() {   # $1 = notstarted: the lab program exited at start-up, so there is 
   # One stop signal, and none if the program is already ending by itself: a second one, while the arms are held
   # because lowering could not finish, lets them go (they drop). That stays the operator's decision (scripts/teleop stop).
   # Sent before the sender stops, so the lab program ends on the operator's stop, not on a lost connection.
-  ssh "${SSHO[@]}" "$H" "grep -q '^ENDING:' ~/$L/yam_$N.console.txt || kill -INT \$(cat ~/$L/yam_pid_$N) 2>/dev/null"
+  lab_stop
   T=$(cat "$R/yam_tx.pid" 2>/dev/null); kill -INT "$T" 2>/dev/null; for i in $(seq 1 40); do kill -0 "$T" 2>/dev/null || break; sleep 0.25; done
   sed -i "s/$S/[REDACTED]/g" "$D/yam_tx_$N.console.txt" 2>/dev/null
-  T=$(cat "$R/yam_tunnel.pid" 2>/dev/null); ps -o args= -p "$T" 2>/dev/null | grep -q -- "-L 127.0.0.1:$LINK_PORT:" && kill "$T"
-  ssh "${SSHO[@]}" "$H" "for i in \$(seq 1 $ENDWAIT); do grep -q '^{\"result\"\|^COULD NOT LOWER' ~/$L/yam_$N.console.txt && break; sleep 0.5; done; grep '^Both arms are at rest\|^COULD NOT LOWER\|^demos:\|^{\"result\"' ~/$L/yam_$N.console.txt" > "$D/yam_end_$N.txt" 2>&1
+  T=$(cat "$R/yam_tunnel.pid" 2>/dev/null); ps -o args= -p "$T" 2>/dev/null | grep -q -- "$TUNNEL_MARK" && kill "$T"
+  lab_end_lines > "$D/yam_end_$N.txt" 2>&1
   if grep -q '"parked_off": true' "$D/yam_end_$N.txt"; then msg "Both NERO arms are parked at rest and switched off (the lab's helper still runs: the next session switches them on and brings them to ready itself)."
   elif grep -q '"at_rest": true' "$D/yam_end_$N.txt" && [ "${YAM_ROBOT:-yam}" = nero ] && [ -n "$CONF" ]; then msg "Both NERO arms are back at ready and hold there (still on): park them with tele.sh park left / right."
   elif grep -q '"at_rest": true' "$D/yam_end_$N.txt"; then msg "Both arms are at rest and the program has ended."
@@ -120,7 +123,7 @@ demos_page() {   # where this session's demos are watched and downloaded: its st
 }
 
 msg "Starting the $ROBOT program on $H ($KIND) ..."
-ssh "${SSHO[@]}" "$H" "test -x $LAB_PY" || { msg "$([ "$ROBOT" = NERO ] && echo "The NERO environment's Python" || echo "I2RT's Python") ($LAB_PY) is not on $H. Ending."; exit 2; }
+lab_has_python || { msg "$([ "$ROBOT" = NERO ] && echo "The NERO environment's Python" || echo "I2RT's Python") ($LAB_PY) is not on $H. Ending."; exit 2; }
 if [ -n "$CONF" ]; then scp -q "${SSHO[@]:1}" "$CONF" "$H:$L/confirm_$N.txt" || { msg "cannot copy the confirmation to $H. Ending."; exit 2; }
   ARMS="$ARMS --human-confirmation \"\$(tr '\n\"' '  ' < logs/confirm_$N.txt)\""; fi
 if [ "$REC" = 1 ]; then
@@ -140,10 +143,9 @@ if [ "$REC" = 1 ]; then
     esac
   done
 fi
-ssh "${SSHO[@]}" "$H" "cd ~/$LAB_DIR && mkdir -p logs && (nohup setsid $LAB_PY -u scripts/yam_live.py $ARMS --speed ${YAM_SPEED:-7.5} --scale ${YAM_SCALE:-0.667} $([ "${YAM_VELOCITY_FF:-1}" = 0 ] && echo --no-velocity-ff) --operator-yaw ${OPERATOR_YAW:-0} --log logs/yam_$N.jsonl > logs/yam_$N.console.txt 2>&1 < /dev/null & echo \$! > logs/yam_pid_$N)"
+lab_start || { msg "The $ROBOT program could not be started. Ending."; exit 2; }
 : > "$D/yam_$N.console.txt"
-# At the lab host itself the follower ends with the YAM program (--pid): there is no SSH connection whose end stops it.
-ssh "${SSHO[@]}" "$H" "tail -n +1 $([ "$LOCAL" = 1 ] && echo "--pid=\$(cat ~/$L/yam_pid_$N 2>/dev/null || echo \$\$)") -F ~/$L/yam_$N.console.txt 2>/dev/null" > "$D/yam_$N.console.txt" 2>/dev/null &
+lab_follow > "$D/yam_$N.console.txt" 2>/dev/null &
 echo $! > "$R/yam_tail.pid"
 for i in $(seq 1 120); do grep -q "Listening on\|Traceback\|^error" "$D/yam_$N.console.txt" 2>/dev/null && break; sleep 0.25; done
 if ! grep -q "Listening on" "$D/yam_$N.console.txt"; then
@@ -161,7 +163,7 @@ NERO_TELE=${NERO_TELE:-"~/shamir-teleop/tele.sh"}   # the lab's arm commands on 
 enter_pressed() {
   local before after i reply
   before=$(grep -c '^acknowledged:\|^not acknowledged:' "$D/yam_$N.console.txt" 2>/dev/null); before=${before:-0}
-  ssh "${SSHO[@]}" "$H" "kill -USR1 \$(cat ~/$L/yam_pid_$N)" || { msg "Enter: the lab program could not be reached."; return; }
+  lab_enter || { msg "Enter: the lab program could not be reached."; return; }
   for i in $(seq 1 12); do
     after=$(grep -c '^acknowledged:\|^not acknowledged:' "$D/yam_$N.console.txt" 2>/dev/null)
     [ "${after:-0}" -gt "$before" ] && break; sleep 0.25
@@ -183,12 +185,7 @@ enter_pressed() {
 end_now() { trap "" INT TERM HUP PIPE; echo; msg "Ending the session." 2> /dev/null; finish 2> /dev/null; exit 130; }
 on_stop() { [ "$BASHPID" = "$$" ] || exit 130; if [ "$IN_LOOP" = 1 ]; then STOP=1; else end_now; fi; }
 trap on_stop INT TERM HUP PIPE
-# A terminal session (-tt, running "sleep infinity") and not -N: only then does ssh send each small message at once.
-# Over -N it held every hand record back until the one before it was confirmed (TCP's Nagle rule on ssh's own
-# connection): the arms got each command about 95 ms late, on top of the network (measured 2026-11-26: round trip
-# 228 ms over -N, 136 ms over -tt, the network itself 133 ms; in every session since 2026-11-17).
-ssh "${SSHO[@]:1}" -tt -o ExitOnForwardFailure=yes -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
-  -L 127.0.0.1:$LINK_PORT:127.0.0.1:28766 -L 127.0.0.1:$VIEW_PORT:127.0.0.1:28767 $([ "$SCENE" = 1 ] && echo "-L 127.0.0.1:$SCENE_PORT:127.0.0.1:28768") "$H" "sleep infinity" > "$R/yam_tunnel.txt" 2>&1 < /dev/null &
+lab_tunnel > "$R/yam_tunnel.txt" 2>&1 < /dev/null &
 echo $! > "$R/yam_tunnel.pid"; for i in $(seq 1 40); do listening $LINK_PORT && break; sleep 0.25; done
 SRC=(--serial "$S"); STATUS="$R/yam_status_$N.txt"; echo "starting" > "$STATUS"
 # NERO_PC_STRIP=on (settings): the headset's strip, big and full screen on this PC's screen, for an operator who works
@@ -232,7 +229,7 @@ else
   adb -s "$S" shell am start -W -n org.questxarm.reader/com.rail.oculus.teleop.MainActivity > /dev/null 2>&1
 fi
 python3 -u "$P/scripts/controller_wait.py" "$D/yam_src_$N.jsonl" --need 2 --serial "$S" $([ "$WEB" = 1 ] && echo --web) || { msg "No controller. Ending."; finish; exit 3; }
-sleep 4; ssh "${SSHO[@]}" "$H" "kill -USR1 \$(cat ~/$L/yam_pid_$N)"   # the app's start-up reference notices, once (as on the xArm)
+sleep 4; lab_enter   # the app's start-up reference notices, once (as on the xArm)
 msg "READY ($KIND). Cameras: http://127.0.0.1:${RELAY_LOCAL_PORT:-18091}/   3D view of what the arms are commanded to do: http://127.0.0.1:$VIEW_PORT/"
 if [ -z "$CONF" ] && [ "$SCENE" = 1 ]; then  # simulation with the scene in the headset: the browser view is only for someone watching
   msg "SIMULATION: the simulated arms are in the headset. To watch from this PC too: http://127.0.0.1:$VIEW_PORT/"

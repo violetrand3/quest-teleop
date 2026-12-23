@@ -70,6 +70,22 @@ REVIEW_LOCK = threading.Lock()
 VERDICTS = {"accepted": "Accepted", "rejected": "Rejected", "": "To review"}
 REVIEWER = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,39}$")  # a reviewer's name in reviewers.json
 COOKIE = "teleop_reviewer"
+OP_COOKIE = "teleop_operator"  # issue #82: an operator signed in to see the demos
+LOCAL = {"127.0.0.1", "::1"}  # visitors at the station PC itself (or through an ssh tunnel): no sign-in needed
+TUNNEL_PORTS = {28766, 28767, 28768}  # issue #85: the session's own ports on this PC (hands, cameras, simulated scene)
+TUNNEL_UPGRADE = "teleop-tunnel"
+SESSION_LOCK = threading.Lock()
+
+
+def practice_exercises() -> tuple[str, ...]:
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import practice
+
+        return tuple(practice.EXERCISES)
+    except Exception:  # noqa: BLE001 (an older copy without practice.py: no exercises)
+        return ()
+OPERATORS_SEE_ALL = True  # for now operators see everyone's demos; False: only their own (issue #83)
 KEY = re.compile(r"^[A-Za-z0-9_-]{20,100}$")
 
 
@@ -92,9 +108,11 @@ class Reviewers:
     some other way (edited by hand): check() records that, and the demos page shows the log (/log). With one shared
     account on the station PC this makes a wrong change visible; it cannot make it impossible."""
 
+    KIND = "reviewers"
+
     def __init__(self, d: Path):
-        self.file = d / "reviewers.json"
-        self.logfile = d / "reviewers_log.jsonl"
+        self.file = d / f"{self.KIND}.json"
+        self.logfile = d / "reviewers_log.jsonl"  # one log for both lists (issue #80): entries say which ("kind")
 
     def _fingerprint(self) -> str:
         try:
@@ -104,7 +122,7 @@ class Reviewers:
 
     def log(self, what: str, name: str = "", by: str = "", where: str = "") -> None:
         line = {"at": time.strftime("%Y-%m-%d %H:%M:%S %z"), "what": what, "name": name, "by": by, "from": where,
-                "list": self._fingerprint()}
+                "kind": self.KIND, "list": self._fingerprint()}
         with REVIEW_LOCK, self.logfile.open("a") as f:
             f.write(json.dumps(line) + "\n")
 
@@ -125,12 +143,14 @@ class Reviewers:
 
     def check(self) -> None:
         """records a list changed outside the command (or found already there when the log starts)"""
-        now, es = self._fingerprint(), self.entries()
+        now = self._fingerprint()
+        es = [e for e in self.entries() if e.get("kind", "reviewers") == self.KIND]
+        pre = "" if self.KIND == "reviewers" else f"{self.KIND}: "
         if not es:
             if now:
-                self.log("list found when the log started: " + (", ".join(sorted(self.all())) or "none"))
+                self.log(pre + "list found when the log started: " + (", ".join(sorted(self.all())) or "none"))
         elif es[-1].get("list", "") != now:
-            self.log("LIST CHANGED OUTSIDE THE COMMAND (edited by hand?): now " + (", ".join(sorted(self.all())) or "none"))
+            self.log(pre + "LIST CHANGED OUTSIDE THE COMMAND (edited by hand?): now " + (", ".join(sorted(self.all())) or "none"))
 
     def all(self) -> dict:
         return _read_json(self.file)
@@ -147,7 +167,7 @@ class Reviewers:
         return found
 
     def _save(self, all_: dict) -> None:
-        tmp = self.file.with_name(".reviewers.json.part")
+        tmp = self.file.with_name(f".{self.KIND}.json.part")
         tmp.write_text(json.dumps(all_, indent=1))
         tmp.chmod(0o600)
         tmp.replace(self.file)
@@ -169,6 +189,14 @@ class Reviewers:
         return True
 
 
+class Operators(Reviewers):
+    """operators.json beside reviewers.json (issue #80): who may run sessions through the station server, each with a
+    personal key (only its hash is kept). Only a reviewer adds or removes an operator; every change is in the same log.
+    Names are as scripts/teleop files them (lower case), so their sessions and practice results are filed under them."""
+
+    KIND = "operators"
+
+
 class Station:
     """What the server reads: the installed copy `dir` and the station file of `name` in it"""
 
@@ -177,6 +205,8 @@ class Station:
         self.episodes = self.dir / "episodes"
         self.reviews_dir = self.dir / "reviews"  # reviews/<session>.json: kept apart from the recordings, never changed by them
         self.reviewers = Reviewers(self.dir)
+        self.operator_keys = Operators(self.dir)
+        self.remote_file = self.dir / "logs" / "remote_session.json"  # the session run through this server (#85, #86)
         self.title, self.robot = name, ""
         f = self.dir / "config" / "stations" / f"{name}.conf"
         if not f.exists():  # a copy installed before stations existed: this program's own checkout
@@ -259,6 +289,66 @@ class Station:
             tmp.replace(self.reviews_dir / f"{s}.json")
             return all_[e]
 
+    def remote_session(self) -> dict:
+        """the session started through this server (issue #87) while its program runs, else {} (a finished one's note
+        is removed): {"operator", "session", "exercise", "started"}"""
+        d = _read_json(self.remote_file)
+        if not isinstance(d, dict) or not d:
+            return {}
+        if not self.program_running(str(d.get("session", ""))):
+            self.remote_file.unlink(missing_ok=True)
+            return {}
+        return d
+
+    def remote_owner(self) -> str:
+        """the operator whose session runs through this server now, or "" """
+        return str(self.remote_session().get("operator", ""))
+
+    def program_pid(self, n: str) -> int:
+        try:
+            return int((self.dir / "logs" / f"yam_pid_{n}").read_text().strip())
+        except (OSError, ValueError):
+            return 0
+
+    def program_running(self, n: str) -> bool:
+        """the lab program of session n still runs (its process id, and it is yam_live.py)"""
+        pid = self.program_pid(n) if NAME.match(n or "-") else 0
+        if pid <= 0:
+            return False
+        try:
+            return b"yam_live.py" in Path(f"/proc/{pid}/cmdline").read_bytes()
+        except OSError:
+            return False
+
+    def start_practice(self, operator: str, exercise: str, where: str, session: str = "") -> tuple[int, dict]:
+        """starts a practice exercise in the simulation for an operator (issue #87): (HTTP status, answer). session: the
+        name the operator's PC chose (nerosim_<date>-<time>, as its own files are named; issue #89), else one is made"""
+        if self.robot != "nero":
+            return 400, {"error": "sessions through the station's server are for NERO stations for now"}
+        if not re.fullmatch(r"[a-z_]+", exercise or "") or exercise not in practice_exercises():
+            return 400, {"error": f"no such exercise: {exercise!r} (one of {', '.join(practice_exercises())})"}
+        with SESSION_LOCK:
+            if self.remote_owner() or self.status().get("sessions"):
+                return 409, {"error": "a session is running on this station: try again when it has ended"}
+            n = session or f"nerosim_{time.strftime('%Y%m%d-%H%M%S')}"
+            if not re.fullmatch(r"nerosim_\d{8}-\d{6}", n) or (self.dir / "logs" / f"yam_{n}.console.txt").exists():
+                return 400, {"error": f"not a new simulation session's name: {n!r}"}
+            env = dict(os.environ, TELEOP_STATION=self.name)
+            try:
+                r = subprocess.run(["bash", str(self.dir / "scripts" / "ops" / "remote_start.sh"), n, exercise, operator],
+                                   cwd=self.dir, env=env, capture_output=True, text=True, timeout=60)
+            except (OSError, subprocess.TimeoutExpired) as e:
+                return 500, {"error": f"could not start: {e}"}
+            if r.returncode != 0:
+                return 409 if r.returncode == 3 else 500, {"error": (r.stdout + r.stderr).strip()[-500:] or "could not start"}
+            (self.dir / "logs").mkdir(exist_ok=True)
+            tmp = self.remote_file.with_name(".remote_session.json.part")
+            tmp.write_text(json.dumps({"operator": operator, "session": n, "exercise": exercise,
+                                       "started": time.strftime("%Y-%m-%d %H:%M:%S %z")}))
+            tmp.replace(self.remote_file)
+        self.operator_keys.log("remote session started: " + exercise, n, operator, where)
+        return 200, {"session": n}
+
     def video(self, s: str, e: str, f: str) -> Path | None:
         sdir = self.session_dir(s)
         if sdir is None or not NAME.match(e) or not VIDEO.match(f):
@@ -333,7 +423,7 @@ def state_html(st: dict) -> str:
             f"<span class='muted'>({html.escape(st['time'])})</span></div>")
 
 
-def home(stn: Station, who: str | None = None, reviewer: str | None = None) -> bytes:
+def home(stn: Station, who: str | None = None, reviewer: str | None = None, line: str = "") -> bytes:
     st = stn.status()
     rows = "".join(
         f"<tr><td><a href='/s/{quote(s['name'])}/'>{html.escape(s['name'])}</a></td>"
@@ -349,7 +439,8 @@ def home(stn: Station, who: str | None = None, reviewer: str | None = None) -> b
     heading = f"Recorded sessions by {html.escape(who)}" if who else "Recorded sessions"
     return page(stn.title, f"<h1>{html.escape(stn.title)}</h1><div class='sub'>Station <b>{html.escape(stn.name)}</b>"
                 f"{' · robot ' + html.escape(stations.ROBOTS.get(stn.robot, stn.robot)) if stn.robot else ''}"
-                f" · {reviewer_line(reviewer, '/o/' + quote(who) + '/' if who else '/')} · <a href='/log'>reviewer log</a></div>"
+                + (f" · {line}" if line else f" · {reviewer_line(reviewer, '/o/' + quote(who) + '/' if who else '/')} · <a href='/log'>reviewer log</a>")
+                + "</div>"
                 f"{state_html(st)}<h2>{heading}</h2>{pick}{table}")
 
 
@@ -363,10 +454,10 @@ def log_page(stn: Station) -> bytes:
         f"<td>{html.escape(str(e.get('from', '')))}</td></tr>" for e in es)
     table = (f"<table><tr><th>When (station's clock)</th><th>What</th><th>Who or which demo</th><th>By</th><th>From</th></tr>{rows}</table>"
              if rows else "<p class='muted'>Nothing yet.</p>")
-    return page(f"{stn.title}: reviewer log", f"<h1>Reviewer log</h1><div class='sub'><a href='/'>Back to the demos</a></div>"
-                "<p>Every change to who is a reviewer, and every accept or reject. A line in red: the reviewer list was "
-                "changed some other way than with <code>scripts/teleop reviewers</code>, or someone tried without a "
-                f"reviewer's key.</p>{table}")
+    return page(f"{stn.title}: reviewer log", f"<h1>Reviewer and operator log</h1><div class='sub'><a href='/'>Back to the demos</a></div>"
+                "<p>Every change to who is a reviewer or has an operator key, and every accept or reject. A line in red: "
+                "a list was changed some other way than with <code>scripts/teleop reviewers</code> or "
+                f"<code>operators</code>, or someone tried without a reviewer's key.</p>{table}")
 
 
 def _reviewed(s: dict) -> str:
@@ -383,7 +474,7 @@ def _who_link(name: str) -> str:
     return f"<a href='/o/{quote(name)}/'>{html.escape(name)}</a>"
 
 
-def session_page(stn: Station, s: str, sdir: Path, reviewer: str | None = None) -> bytes:
+def session_page(stn: Station, s: str, sdir: Path, reviewer: str | None = None, line: str = "") -> bytes:
     eps = stn.episodes_of(sdir)
     reviews = stn.reviews(s)
     parts = []
@@ -424,7 +515,7 @@ def session_page(stn: Station, s: str, sdir: Path, reviewer: str | None = None) 
              f"<span class='muted'>({_size(sum(v['preview_bytes'] for e in eps for v in e['videos']))}, one .zip, 480 high)</span>"
              if n_small else "") + "</p>") if n_vids else ""
     return page(f"{s} · {stn.title}", f"<p><a href='/'>← {html.escape(stn.title)}</a></p><h1>{html.escape(s)}</h1>"
-                f"<div class='sub'>{len(eps)} demos · {reviewer_line(reviewer, f'/s/{quote(s)}/')}</div>"
+                f"<div class='sub'>{len(eps)} demos · {line or reviewer_line(reviewer, f'/s/{quote(s)}/')}</div>"
                 f"{dl}{''.join(parts) or '<p class=muted>No demos in this session.</p>'}")
 
 
@@ -437,13 +528,14 @@ def reviewer_line(reviewer: str | None, here: str) -> str:
 
 
 def signin_page(nxt: str, wrong: bool = False) -> bytes:
-    return page("Reviewer sign-in", "<h1>Reviewer sign-in</h1>"
-                + ("<p class='warn'>That key is not a reviewer's key here.</p>" if wrong else "")
-                + "<p>Paste the reviewer key you were given (once a browser: this browser then remembers it).</p>"
+    return page("Sign in", "<h1>Sign in</h1>"
+                + ("<p class='warn'>That key is not a reviewer's or an operator's key here.</p>" if wrong else "")
+                + "<p>Paste the reviewer or operator key you were given (once a browser: this browser then remembers it)."
+                " Reviewers can accept and reject demos; operators can watch and download them.</p>"
                 f"<form method='post' action='/reviewer'><input type='hidden' name='next' value='{html.escape(nxt, quote=True)}'>"
                 "<input name='key' type='password' autocomplete='current-password' size='40' required> <button>Sign in</button></form>"
-                "<p class='muted'>No key? Ask whoever runs this station to add you as a reviewer "
-                "(scripts/teleop reviewers &lt;station&gt; add &lt;name&gt;).</p>")
+                "<p class='muted'>No key? Ask a reviewer of this station for one "
+                "(scripts/teleop operators &lt;station&gt; add &lt;name&gt;).</p>")
 
 
 def _next(v: str) -> str:
@@ -493,28 +585,53 @@ class Handler(BaseHTTPRequestHandler):
             return self.refuse_host()
         path = unquote(self.path.split("?", 1)[0])
         stn = self.station
+        m = re.fullmatch(r"/tunnel/(\d+)", path)
+        if m:
+            return self.tunnel(int(m.group(1)))
+        if path.startswith("/api/session/"):
+            return self.session_api(path)
         try:
+            if path not in ("/reviewer", "/api/status", "/api/operator"):  # everything else: signed in, or at the station PC
+                kind, name = self.viewer()
+                if kind is None:
+                    if path.startswith(("/api/", "/v/", "/zip/")):
+                        return self.send(401, json.dumps({"error": "sign in first"}).encode(), "application/json")
+                    return self.see_other(f"/reviewer?next={quote(path)}")
+                if path == "/log" and kind == "operator":
+                    return self.send(403, page("Reviewers only", "<h1>Reviewers only</h1><p>The log is for reviewers.</p>"
+                                               "<p><a href='/'>Back to the demos</a></p>"))
+                if kind == "operator" and not OPERATORS_SEE_ALL:
+                    m = re.fullmatch(r"/(?:s|v|api/reviews|zip(?:/small)?)/([^/.]+)(?:[/.].*)?", path)
+                    if m and stn.operators().get(m.group(1)) != name:
+                        return self.not_found()
+                    if path == "/" or path.startswith("/o/"):
+                        return self.send(200, home(stn, name, None, self.signed_line()))
             if path == "/":
-                return self.send(200, home(stn, reviewer=self.reviewer()))
+                return self.send(200, home(stn, reviewer=self.reviewer(), line=self.signed_line()))
             if path == "/reviewer":
                 q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
                 return self.send(200, signin_page(_next(q.get("next", ["/"])[0])))
             m = re.fullmatch(r"/o/([^/]+)/?", path)
             if m:
-                return self.send(200, home(stn, m.group(1), self.reviewer())) if NAME.match(m.group(1)) else self.not_found()
+                return self.send(200, home(stn, m.group(1), self.reviewer(), self.signed_line())) if NAME.match(m.group(1)) else self.not_found()
             m = re.fullmatch(r"/api/reviews/([^/]+)", path)
             if m:
                 return self.send(200, json.dumps(stn.reviews(m.group(1))).encode(), "application/json") \
                     if stn.session_dir(m.group(1)) else self.not_found()
+            if path == "/api/operator":  # issue #80: whose operator key this is (Authorization: Bearer <key>)
+                who = self.operator()
+                return self.send(200 if who else 401, json.dumps({"operator": who} if who else {"error": "not an operator's key"}).encode(),
+                                 "application/json")
             if path == "/log":
                 stn.reviewers.check()
+                stn.operator_keys.check()
                 return self.send(200, log_page(stn))
             if path == "/api/status":
                 return self.send(200, json.dumps(stn.status()).encode(), "application/json")
             m = re.fullmatch(r"/s/([^/]+)/?", path)
             if m:
                 sdir = stn.session_dir(m.group(1))
-                return self.send(200, session_page(stn, m.group(1), sdir, self.reviewer())) if sdir else self.not_found()
+                return self.send(200, session_page(stn, m.group(1), sdir, self.reviewer(), self.signed_line())) if sdir else self.not_found()
             m = re.fullmatch(r"/v/([^/]+)/([^/]+)/([^/]+)", path)
             if m:
                 f = stn.video(*m.groups())
@@ -527,6 +644,129 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return None  # the viewer closed the page or stopped a download
 
+    def cookie(self, name: str) -> str:
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == name:
+                return v
+        return ""
+
+    def viewer(self) -> tuple[str | None, str]:
+        """who looks (issue #82): ("reviewer", name), ("operator", name), ("local", "") at the station PC itself, or
+        (None, "") for someone who has to sign in first"""
+        r = self.reviewer()
+        if r:
+            return "reviewer", r
+        o = self.station.operator_keys.who(self.cookie(OP_COOKIE))
+        if o:
+            return "operator", o
+        return ("local", "") if self.client_address[0] in LOCAL else (None, "")
+
+    def signed_line(self) -> str:
+        kind, name = self.viewer()
+        out = (f"<form class='inline' method='post' action='/reviewer/out'><input type='hidden' name='next' value='/'>"
+               "<button>sign out</button></form>")
+        if kind == "operator":
+            return f"signed in as <b>{html.escape(name)}</b> (operator) {out}"
+        return ""
+
+    def json_answer(self, code: int, d: dict) -> None:
+        self.send(code, json.dumps(d).encode(), "application/json")
+
+    def session_api(self, path: str) -> None:
+        """sessions through the station's server, for an operator's key (Authorization: Bearer; issue #87):
+        POST /api/session {"exercise": "pick"}   starts a practice exercise in the simulation, answers {"session": n}
+        GET  /api/session/<n>/console?from=<k>   its console from byte k: {"text", "next", "running"}
+        POST /api/session/<n>/enter              the Enter key of a session (acknowledge, start-up reference)
+        POST /api/session/<n>/stop               ends it (as Ctrl-C: the program ends the exercise and stops)
+        Only the operator who started a session reaches it."""
+        stn, who = self.station, self.operator()
+        if not who:
+            return self.json_answer(401, {"error": "not an operator's key"})
+        if path == "/api/session":
+            if self.command != "POST":
+                return self.json_answer(405, {"error": "POST"})
+            try:
+                n = int(self.headers.get("Content-Length") or "0")
+                body = json.loads(self.rfile.read(n) if 0 < n <= 4096 else b"{}")
+            except ValueError:
+                body = {}
+            body = body if isinstance(body, dict) else {}
+            code, ans = stn.start_practice(who, str(body.get("exercise", "")), f"the station server from {self.client_address[0]}",
+                                           str(body.get("session", "")))
+            return self.json_answer(code, ans)
+        m = re.fullmatch(r"/api/session/([^/]+)/(console|enter|stop)", path)
+        if not m:
+            return self.json_answer(404, {"error": "no such thing"})
+        n, what = m.groups()
+        d = _read_json(stn.remote_file)
+        if not isinstance(d, dict) or d.get("session") != n or d.get("operator") != who:
+            if not (NAME.match(n) and (stn.dir / "logs" / f"yam_{n}.console.txt").exists() and _started_by(stn, n) == who):
+                return self.json_answer(404, {"error": f"no session {n} of {who} here"})
+        running = stn.program_running(n)
+        if what == "console":
+            q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
+            try:
+                k = max(0, int(q.get("from", ["0"])[0]))
+            except ValueError:
+                k = 0
+            f = stn.dir / "logs" / f"yam_{n}.console.txt"
+            try:
+                with f.open("rb") as fh:
+                    fh.seek(k)
+                    chunk = fh.read(65536)
+            except OSError:
+                chunk = b""
+            return self.json_answer(200, {"text": chunk.decode(errors="replace"), "next": k + len(chunk), "running": running})
+        if self.command != "POST":
+            return self.json_answer(405, {"error": "POST"})
+        if not running:
+            stn.remote_session()  # its note goes
+            return self.json_answer(409, {"error": f"session {n} has ended"})
+        import signal
+
+        sig = signal.SIGUSR1 if what == "enter" else signal.SIGINT
+        try:
+            os.kill(stn.program_pid(n), sig)
+        except OSError as e:
+            return self.json_answer(500, {"error": str(e)})
+        if what == "stop":
+            stn.operator_keys.log("remote session stopped", n, who, f"the station server from {self.client_address[0]}")
+        return self.json_answer(200, {"ok": True})
+
+    def tunnel(self, port: int) -> None:
+        """GET /tunnel/<port> with Upgrade: teleop-tunnel and an operator's key (issue #85): after "101 Switching
+        Protocols" the connection carries bytes both ways to that port on this PC, as an ssh -L tunnel did. Only to the
+        session's own ports (TUNNEL_PORTS), and only for the operator whose session runs through this server."""
+        who = self.operator()
+        if (self.headers.get("Upgrade") or "").lower() != TUNNEL_UPGRADE:
+            return self.send(400, b'{"error": "a tunnel needs Upgrade: teleop-tunnel"}', "application/json")
+        if not who:
+            return self.send(401, b'{"error": "not an operator\'s key"}', "application/json")
+        if port not in TUNNEL_PORTS:
+            return self.send(403, b'{"error": "not one of the session\'s ports"}', "application/json")
+        if self.station.remote_owner() != who:
+            return self.send(403, json.dumps({"error": f"no session of {who} runs through this station's server"}).encode(),
+                             "application/json")
+        import socket
+        try:
+            inner = socket.create_connection(("127.0.0.1", port), timeout=5)
+        except OSError:
+            return self.send(502, b'{"error": "the session\'s program does not listen there (yet)"}', "application/json")
+        self.send_response(101, "Switching Protocols")
+        self.send_header("Upgrade", TUNNEL_UPGRADE)
+        self.send_header("Connection", "Upgrade")
+        self.end_headers()
+        self.wfile.flush()
+        self.close_connection = True
+        outer = self.connection
+        splice(outer, inner, self.rfile)
+
+    def operator(self) -> str | None:
+        """the operator whose key is in the Authorization header (Bearer), checked against operators.json"""
+        h = self.headers.get("Authorization") or ""
+        return self.station.operator_keys.who(h[7:].strip()) if h.startswith("Bearer ") else None
+
     def reviewer(self) -> str | None:
         """the signed-in reviewer: the key in this browser's cookie, checked against reviewers.json"""
         for part in (self.headers.get("Cookie") or "").split(";"):
@@ -535,11 +775,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.station.reviewers.who(v)
         return None
 
-    def see_other(self, where: str, cookie: str | None = None) -> None:
+    def see_other(self, where: str, *cookies: str | None) -> None:
         self.send_response(303)
         self.send_header("Location", where)
-        if cookie is not None:
-            self.send_header("Set-Cookie", cookie)
+        for cookie in cookies:
+            if cookie is not None:
+                self.send_header("Set-Cookie", cookie)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -568,19 +809,24 @@ class Handler(BaseHTTPRequestHandler):
             return self.refuse_host()
         path = unquote(self.path.split("?", 1)[0])
         stn = self.station
+        if path == "/api/session" or path.startswith("/api/session/"):
+            return self.session_api(path)
         if path == "/reviewer":
             form = self.read_form()
             if form is None:
                 return None
             key, nxt = form.get("key", "").strip(), _next(form.get("next", "/"))
-            if stn.reviewers.who(key) is None:
-                return self.send(403, signin_page(nxt, wrong=True))
-            return self.see_other(nxt, f"{COOKIE}={key}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
+            if stn.reviewers.who(key) is not None:
+                return self.see_other(nxt, f"{COOKIE}={key}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
+            if stn.operator_keys.who(key) is not None:  # issue #82: an operator signs in to see the demos
+                return self.see_other(nxt, f"{OP_COOKIE}={key}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
+            return self.send(403, signin_page(nxt, wrong=True))
         if path == "/reviewer/out":
             form = self.read_form()
             if form is None:
                 return None
-            return self.see_other(_next(form.get("next", "/")), f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
+            return self.see_other(_next(form.get("next", "/")), f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict",
+                                  f"{OP_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
         m = re.fullmatch(r"/review/([^/]+)/([^/]+)", path)
         if not m or stn.session_dir(m.group(1)) is None or not NAME.match(m.group(2)) \
                 or not (stn.session_dir(m.group(1)) / m.group(2)).is_dir():
@@ -688,6 +934,50 @@ def tailscale_ip() -> str | None:
     return ip if ip and re.fullmatch(r"100\.\d+\.\d+\.\d+", ip) else None
 
 
+def _started_by(stn: Station, n: str) -> str:
+    """who started session n through this server (from the log), or "" """
+    for e in reversed(stn.operator_keys.entries()):
+        if e.get("name") == n and str(e.get("what", "")).startswith("remote session started"):
+            return str(e.get("by", ""))
+    return ""
+
+
+def splice(a, b, a_buffered=None) -> None:
+    """bytes both ways between two sockets until either side closes (a_buffered: a's reader, which may already
+    hold bytes read past the request's headers). Each small message is sent at once (no Nagle delay)."""
+    import socket
+
+    for x in (a, b):
+        x.settimeout(None)
+        try:
+            x.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
+
+    def pump(src_read, dst) -> None:
+        try:
+            while True:
+                data = src_read(65536)
+                if not data:
+                    break
+                dst.sendall(data)
+        except OSError:
+            pass
+        finally:
+            for x in (a, b):
+                try:
+                    x.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    first = a_buffered.read1 if a_buffered is not None else a.recv
+    t = threading.Thread(target=pump, args=(first, b), daemon=True)
+    t.start()
+    pump(b.recv, a)
+    t.join(timeout=2)
+    b.close()
+
+
 def serve(station: Station, binds: list[str], port: int) -> list[ThreadingHTTPServer]:
     handler = type("StationHandler", (Handler,), {"station": station})
     servers = []
@@ -733,6 +1023,9 @@ def main(argv: list[str] | None = None) -> int:
     who.add_argument("--add-reviewer", metavar="NAME", help="make NAME a reviewer (or give them a new key): prints the key once")
     who.add_argument("--remove-reviewer", metavar="NAME", help="NAME is no longer a reviewer (their key stops working)")
     who.add_argument("--list-reviewers", action="store_true", help="who may accept and reject demos here")
+    who.add_argument("--add-operator", metavar="NAME", help="give NAME a personal operator key (a reviewer's key is asked): prints it once")
+    who.add_argument("--remove-operator", metavar="NAME", help="NAME's operator key stops working (a reviewer's key is asked)")
+    who.add_argument("--list-operators", action="store_true", help="who has an operator key here")
     who.add_argument("--recorded-by", nargs=2, metavar=("SESSION", "NAME"), help="file SESSION under NAME (who recorded it)")
     who.add_argument("--results", metavar="NAME", help="NAME's practice results, demos and training Level (training.py)")
     a = ap.parse_args(argv)
@@ -793,6 +1086,44 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         print(f"{a.remove_reviewer} is not a reviewer here.", file=sys.stderr)
         return 1
+    if a.add_operator is not None or a.remove_operator is not None:  # issue #80
+        ops, name = Operators(d), (a.add_operator or a.remove_operator or "").lower()
+        ops.check()
+        if not OPERATOR.match(name):
+            print("error: an operator's name is as scripts/teleop files it: lower case letters and digits first, then _ -",
+                  file=sys.stderr)
+            return 2
+        if not rv.all():
+            print("Not changed: add a reviewer first (scripts/teleop reviewers <station> add NAME): only a reviewer gives"
+                  " out operator keys.", file=sys.stderr)
+            return 3
+        key = (getpass.getpass("Your reviewer key (not shown): ") if sys.stdin.isatty() else sys.stdin.readline()).strip()
+        by = rv.who(key) or ""
+        what = "operator added" if a.add_operator is not None else "operator removed"
+        if not by:
+            ops.log(f"refused: {'add' if a.add_operator is not None else 'remove'} an operator without a reviewer's key", name, "", where_from())
+            print("Not changed: only a reviewer can give out or take back operator keys, with their own key.", file=sys.stderr)
+            return 3
+        if a.add_operator is not None:
+            again = name in ops.all()
+            okey = ops.add(name)
+            ops.log("operator new key" if again else what, name, by, where_from())
+            print(f"{name} {'has a new operator key (the old one no longer works)' if again else 'is now an operator'}. "
+                  f"Their key (shown only this once; send it to them privately):\n\n    {okey}\n\n"
+                  f"They save it on their PC with: scripts/teleop key <station>")
+            return 0
+        if ops.remove(name):
+            ops.log(what, name, by, where_from())
+            print(f"{name}'s operator key no longer works (their sessions and results stay).")
+            return 0
+        print(f"{name} has no operator key here.", file=sys.stderr)
+        return 1
+    if a.list_operators:
+        ops = Operators(d)
+        ops.check()
+        all_ = ops.all()
+        print("Operators: " + (", ".join(f"{n} (since {r.get('added', '?')[:10]})" for n, r in sorted(all_.items())) if all_ else "none yet"))
+        return 0
     if a.list_reviewers:
         all_ = rv.all()
         print("Reviewers: " + (", ".join(f"{n} (since {r.get('added', '?')[:10]})" for n, r in sorted(all_.items())) if all_ else "none yet"))
