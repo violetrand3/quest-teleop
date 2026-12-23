@@ -1048,7 +1048,9 @@ def on_station(st: stations.Station, flag: list[str], stdin_text: str | None = N
     """runs station_server.py with FLAG on the station PC, against its installed copy (stdin_text: its input)"""
     d = st.dir if st.dir.startswith("/") else f"$HOME/{st.dir}"
     script = f'python3 "{d}/scripts/station_server.py" --dir "{d}" ' + " ".join(stations._q(a) for a in flag)
-    cmd = ["bash", "-c", script] if stations.is_local(st.host) else stations.SSH + [st.host, "bash -c " + stations._q(script)]
+    # ssh -n gives the command no input: not when there is some (a key; issue #92: the keys never reached the station)
+    ssh = stations.SSH if stdin_text is None else [a for a in stations.SSH if a != "-n"]
+    cmd = ["bash", "-c", script] if stations.is_local(st.host) else ssh + [st.host, "bash -c " + stations._q(script)]
     try:
         r = subprocess.run(cmd, timeout=60, **({"input": stdin_text, "text": True} if stdin_text is not None else {"stdin": subprocess.DEVNULL}))
     except (OSError, subprocess.TimeoutExpired) as e:

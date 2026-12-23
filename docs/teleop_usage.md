@@ -344,7 +344,11 @@ exercise in its simulation with the station's own settings, the session's consol
 work as usual, and the headset's data goes through the server's port (`scripts/station_tunnel.py`). Nothing is
 installed from this PC: the station runs its own version (a difference is noted). It is the simulation only, NERO
 stations only for now, one session at a time on the station. The lab cameras are not shown (not needed in the
-simulation). `--remote` takes this way also from a PC that has ssh access (for testing).
+simulation). `--remote` takes this way also from a PC that has ssh access (for testing). While a network rule keeps the server's port closed
+from other PCs, reach it through an ssh tunnel (issue #94), in a second terminal:
+`ssh -N -L 18800:127.0.0.1:8800 <station PC>`, then
+`TELEOP_SERVER_URL=http://127.0.0.1:18800/ scripts/teleop practice nero-lab reach --remote` (also for `key` and
+`check`).
 
 ### Who recorded what: a folder per person
 
