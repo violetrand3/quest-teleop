@@ -114,7 +114,11 @@ class RemoteSessions(unittest.TestCase):
                 break
             time.sleep(0.05)
         self.assertFalse(self.call("GET", f"/api/session/{n}/console?from=0", self.key)[1]["running"])
+        self.assertFalse(self.stn.remote_file.exists())  # tidied when its console was read after the end (issue #103)
         self.assertEqual(self.stn.remote_owner(), "")  # ended: its note is gone, the tunnel no longer opens
+        self.call("GET", f"/api/session/{n}/console?from=0", self.key)  # read again: still its own operator's
+        ended = [e for e in self.stn.operator_keys.entries() if e["what"].startswith("remote session ended")]
+        self.assertEqual([(e["what"], e["name"], e["by"]) for e in ended], [("remote session ended: pick", n, "utsav")])  # once
         whats = [(e["what"], e["name"], e["by"]) for e in self.stn.operator_keys.entries()]
         self.assertIn(("remote session started: pick", n, "utsav"), whats)
         self.assertIn(("remote session stopped", n, "utsav"), whats)
