@@ -70,6 +70,9 @@ REVIEW_LOCK = threading.Lock()
 VERDICTS = {"accepted": "Accepted", "rejected": "Rejected", "": "To review"}
 REVIEWER = re.compile(r"^[A-Za-z][A-Za-z0-9._-]{0,39}$")  # a reviewer's name in reviewers.json
 COOKIE = "teleop_reviewer"
+OP_COOKIE = "teleop_operator"  # issue #82: an operator signed in to see the demos
+LOCAL = {"127.0.0.1", "::1"}  # visitors at the station PC itself (or through an ssh tunnel): no sign-in needed
+OPERATORS_SEE_ALL = True  # for now operators see everyone's demos; False: only their own (issue #83)
 KEY = re.compile(r"^[A-Za-z0-9_-]{20,100}$")
 
 
@@ -346,7 +349,7 @@ def state_html(st: dict) -> str:
             f"<span class='muted'>({html.escape(st['time'])})</span></div>")
 
 
-def home(stn: Station, who: str | None = None, reviewer: str | None = None) -> bytes:
+def home(stn: Station, who: str | None = None, reviewer: str | None = None, line: str = "") -> bytes:
     st = stn.status()
     rows = "".join(
         f"<tr><td><a href='/s/{quote(s['name'])}/'>{html.escape(s['name'])}</a></td>"
@@ -362,7 +365,8 @@ def home(stn: Station, who: str | None = None, reviewer: str | None = None) -> b
     heading = f"Recorded sessions by {html.escape(who)}" if who else "Recorded sessions"
     return page(stn.title, f"<h1>{html.escape(stn.title)}</h1><div class='sub'>Station <b>{html.escape(stn.name)}</b>"
                 f"{' · robot ' + html.escape(stations.ROBOTS.get(stn.robot, stn.robot)) if stn.robot else ''}"
-                f" · {reviewer_line(reviewer, '/o/' + quote(who) + '/' if who else '/')} · <a href='/log'>reviewer log</a></div>"
+                + (f" · {line}" if line else f" · {reviewer_line(reviewer, '/o/' + quote(who) + '/' if who else '/')} · <a href='/log'>reviewer log</a>")
+                + "</div>"
                 f"{state_html(st)}<h2>{heading}</h2>{pick}{table}")
 
 
@@ -396,7 +400,7 @@ def _who_link(name: str) -> str:
     return f"<a href='/o/{quote(name)}/'>{html.escape(name)}</a>"
 
 
-def session_page(stn: Station, s: str, sdir: Path, reviewer: str | None = None) -> bytes:
+def session_page(stn: Station, s: str, sdir: Path, reviewer: str | None = None, line: str = "") -> bytes:
     eps = stn.episodes_of(sdir)
     reviews = stn.reviews(s)
     parts = []
@@ -437,7 +441,7 @@ def session_page(stn: Station, s: str, sdir: Path, reviewer: str | None = None) 
              f"<span class='muted'>({_size(sum(v['preview_bytes'] for e in eps for v in e['videos']))}, one .zip, 480 high)</span>"
              if n_small else "") + "</p>") if n_vids else ""
     return page(f"{s} · {stn.title}", f"<p><a href='/'>← {html.escape(stn.title)}</a></p><h1>{html.escape(s)}</h1>"
-                f"<div class='sub'>{len(eps)} demos · {reviewer_line(reviewer, f'/s/{quote(s)}/')}</div>"
+                f"<div class='sub'>{len(eps)} demos · {line or reviewer_line(reviewer, f'/s/{quote(s)}/')}</div>"
                 f"{dl}{''.join(parts) or '<p class=muted>No demos in this session.</p>'}")
 
 
@@ -450,13 +454,14 @@ def reviewer_line(reviewer: str | None, here: str) -> str:
 
 
 def signin_page(nxt: str, wrong: bool = False) -> bytes:
-    return page("Reviewer sign-in", "<h1>Reviewer sign-in</h1>"
-                + ("<p class='warn'>That key is not a reviewer's key here.</p>" if wrong else "")
-                + "<p>Paste the reviewer key you were given (once a browser: this browser then remembers it).</p>"
+    return page("Sign in", "<h1>Sign in</h1>"
+                + ("<p class='warn'>That key is not a reviewer's or an operator's key here.</p>" if wrong else "")
+                + "<p>Paste the reviewer or operator key you were given (once a browser: this browser then remembers it)."
+                " Reviewers can accept and reject demos; operators can watch and download them.</p>"
                 f"<form method='post' action='/reviewer'><input type='hidden' name='next' value='{html.escape(nxt, quote=True)}'>"
                 "<input name='key' type='password' autocomplete='current-password' size='40' required> <button>Sign in</button></form>"
-                "<p class='muted'>No key? Ask whoever runs this station to add you as a reviewer "
-                "(scripts/teleop reviewers &lt;station&gt; add &lt;name&gt;).</p>")
+                "<p class='muted'>No key? Ask a reviewer of this station for one "
+                "(scripts/teleop operators &lt;station&gt; add &lt;name&gt;).</p>")
 
 
 def _next(v: str) -> str:
@@ -507,14 +512,29 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(self.path.split("?", 1)[0])
         stn = self.station
         try:
+            if path not in ("/reviewer", "/api/status", "/api/operator"):  # everything else: signed in, or at the station PC
+                kind, name = self.viewer()
+                if kind is None:
+                    if path.startswith(("/api/", "/v/", "/zip/")):
+                        return self.send(401, json.dumps({"error": "sign in first"}).encode(), "application/json")
+                    return self.see_other(f"/reviewer?next={quote(path)}")
+                if path == "/log" and kind == "operator":
+                    return self.send(403, page("Reviewers only", "<h1>Reviewers only</h1><p>The log is for reviewers.</p>"
+                                               "<p><a href='/'>Back to the demos</a></p>"))
+                if kind == "operator" and not OPERATORS_SEE_ALL:
+                    m = re.fullmatch(r"/(?:s|v|api/reviews|zip(?:/small)?)/([^/.]+)(?:[/.].*)?", path)
+                    if m and stn.operators().get(m.group(1)) != name:
+                        return self.not_found()
+                    if path == "/" or path.startswith("/o/"):
+                        return self.send(200, home(stn, name, None, self.signed_line()))
             if path == "/":
-                return self.send(200, home(stn, reviewer=self.reviewer()))
+                return self.send(200, home(stn, reviewer=self.reviewer(), line=self.signed_line()))
             if path == "/reviewer":
                 q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
                 return self.send(200, signin_page(_next(q.get("next", ["/"])[0])))
             m = re.fullmatch(r"/o/([^/]+)/?", path)
             if m:
-                return self.send(200, home(stn, m.group(1), self.reviewer())) if NAME.match(m.group(1)) else self.not_found()
+                return self.send(200, home(stn, m.group(1), self.reviewer(), self.signed_line())) if NAME.match(m.group(1)) else self.not_found()
             m = re.fullmatch(r"/api/reviews/([^/]+)", path)
             if m:
                 return self.send(200, json.dumps(stn.reviews(m.group(1))).encode(), "application/json") \
@@ -532,7 +552,7 @@ class Handler(BaseHTTPRequestHandler):
             m = re.fullmatch(r"/s/([^/]+)/?", path)
             if m:
                 sdir = stn.session_dir(m.group(1))
-                return self.send(200, session_page(stn, m.group(1), sdir, self.reviewer())) if sdir else self.not_found()
+                return self.send(200, session_page(stn, m.group(1), sdir, self.reviewer(), self.signed_line())) if sdir else self.not_found()
             m = re.fullmatch(r"/v/([^/]+)/([^/]+)/([^/]+)", path)
             if m:
                 f = stn.video(*m.groups())
@@ -544,6 +564,32 @@ class Handler(BaseHTTPRequestHandler):
             return self.not_found()
         except (BrokenPipeError, ConnectionResetError):
             return None  # the viewer closed the page or stopped a download
+
+    def cookie(self, name: str) -> str:
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == name:
+                return v
+        return ""
+
+    def viewer(self) -> tuple[str | None, str]:
+        """who looks (issue #82): ("reviewer", name), ("operator", name), ("local", "") at the station PC itself, or
+        (None, "") for someone who has to sign in first"""
+        r = self.reviewer()
+        if r:
+            return "reviewer", r
+        o = self.station.operator_keys.who(self.cookie(OP_COOKIE))
+        if o:
+            return "operator", o
+        return ("local", "") if self.client_address[0] in LOCAL else (None, "")
+
+    def signed_line(self) -> str:
+        kind, name = self.viewer()
+        out = (f"<form class='inline' method='post' action='/reviewer/out'><input type='hidden' name='next' value='/'>"
+               "<button>sign out</button></form>")
+        if kind == "operator":
+            return f"signed in as <b>{html.escape(name)}</b> (operator) {out}"
+        return ""
 
     def operator(self) -> str | None:
         """the operator whose key is in the Authorization header (Bearer), checked against operators.json"""
@@ -558,11 +604,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.station.reviewers.who(v)
         return None
 
-    def see_other(self, where: str, cookie: str | None = None) -> None:
+    def see_other(self, where: str, *cookies: str | None) -> None:
         self.send_response(303)
         self.send_header("Location", where)
-        if cookie is not None:
-            self.send_header("Set-Cookie", cookie)
+        for cookie in cookies:
+            if cookie is not None:
+                self.send_header("Set-Cookie", cookie)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
@@ -596,14 +643,17 @@ class Handler(BaseHTTPRequestHandler):
             if form is None:
                 return None
             key, nxt = form.get("key", "").strip(), _next(form.get("next", "/"))
-            if stn.reviewers.who(key) is None:
-                return self.send(403, signin_page(nxt, wrong=True))
-            return self.see_other(nxt, f"{COOKIE}={key}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
+            if stn.reviewers.who(key) is not None:
+                return self.see_other(nxt, f"{COOKIE}={key}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
+            if stn.operator_keys.who(key) is not None:  # issue #82: an operator signs in to see the demos
+                return self.see_other(nxt, f"{OP_COOKIE}={key}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
+            return self.send(403, signin_page(nxt, wrong=True))
         if path == "/reviewer/out":
             form = self.read_form()
             if form is None:
                 return None
-            return self.see_other(_next(form.get("next", "/")), f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
+            return self.see_other(_next(form.get("next", "/")), f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict",
+                                  f"{OP_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")
         m = re.fullmatch(r"/review/([^/]+)/([^/]+)", path)
         if not m or stn.session_dir(m.group(1)) is None or not NAME.match(m.group(2)) \
                 or not (stn.session_dir(m.group(1)) / m.group(2)).is_dir():
