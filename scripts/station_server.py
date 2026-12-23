@@ -73,6 +73,7 @@ COOKIE = "teleop_reviewer"
 OP_COOKIE = "teleop_operator"  # issue #82: an operator signed in to see the demos
 LOCAL = {"127.0.0.1", "::1"}  # visitors at the station PC itself (or through an ssh tunnel): no sign-in needed
 TUNNEL_PORTS = {28766, 28767, 28768}  # issue #85: the session's own ports on this PC (hands, cameras, simulated scene)
+RELAY_PORT = 28090  # the camera relay (config/teleop_session.conf RELAY_PORT): the headset's camera pictures, real-arm sessions only (#117)
 TUNNEL_UPGRADE = "teleop-tunnel"
 SESSION_LOCK = threading.Lock()
 
@@ -207,13 +208,13 @@ class Station:
         self.reviewers = Reviewers(self.dir)
         self.operator_keys = Operators(self.dir)
         self.remote_file = self.dir / "logs" / "remote_session.json"  # the session run through this server (#85, #86)
-        self.title, self.robot = name, ""
+        self.title, self.robot, self.lab_checkout = name, "", "quest-xarm-teleop"
         f = self.dir / "config" / "stations" / f"{name}.conf"
         if not f.exists():  # a copy installed before stations existed: this program's own checkout
             f = Path(__file__).resolve().parents[1] / "config" / "stations" / f"{name}.conf"
         if f.exists():
             for line in f.read_text().splitlines():
-                m = re.match(r'^(TITLE|ROBOT)=("?)(.*?)\2\s*(#.*)?$', line.strip())
+                m = re.match(r'^(TITLE|ROBOT|LAB_CHECKOUT)=("?)(.*?)\2\s*(#.*)?$', line.strip())
                 if m:
                     setattr(self, m.group(1).lower(), m.group(3))
 
@@ -302,6 +303,8 @@ class Station:
                 return {}
             self.operator_keys.log(f"remote session ended: {d.get('exercise', '')}".rstrip(": "), str(d.get("session", "")),
                                    str(d.get("operator", "")), "the station server")
+            if d.get("kind") == "real":
+                self.make_videos(str(d.get("session", "")))
             return {}
         return d
 
@@ -409,11 +412,85 @@ class Station:
             d = self.real_request()
             if d.get("state") != "waiting":
                 return d
-            d.update(state="confirmed" if yes else "refused", by=by, answered=time.strftime("%Y-%m-%d %H:%M:%S %z"))
+            d.update(state="confirmed" if yes else "refused", by=by, answered=time.strftime("%Y-%m-%d %H:%M:%S %z"),
+                     confirmed_at=time.time())
             self._write_real(d)
         self.operator_keys.log(f"real arms {'CONFIRMED' if yes else 'refused'} at the rig by {by} for {d['operator']} "
                                f"({d['kind']})", d["id"], by, where)
         return d
+
+    REAL_START_S = 300  # a confirmed request is started within this long, or it lapses
+
+    def start_real(self, operator: str, rid: str, session: str, where: str) -> tuple[int, dict]:
+        """the confirmed request is started (issue #117): at this PC, its checkout's scripts/teleop nero-record (or nero-try)
+        in its server mode (TELEOP_SERVER_START), with the station's own settings, runs the same checks, cameras and
+        bring-up as a session started from a lab PC, then leaves the lab program running. THE ARMS MOVE."""
+        kind_cmd = {"record": ("nerorec", "nero-record"), "try": ("nero", "nero-try")}
+        with SESSION_LOCK:
+            d = self.real_request()
+            if d.get("id") != rid or d.get("operator") != operator:
+                return 404, {"error": "no such request of yours"}
+            if d.get("state") != "confirmed":
+                return 409, {"error": f"the request is {d.get('state', 'gone')}, not confirmed at the rig"}
+            if time.time() > float(d.get("confirmed_at", 0)) + self.REAL_START_S:
+                d["state"] = "expired"
+                self._write_real(d)
+                return 409, {"error": "confirmed too long ago: ask again"}
+            prefix, cmd = kind_cmd[d["kind"]]
+            if not re.fullmatch(prefix + r"_\d{8}-\d{6}", session or ""):
+                return 400, {"error": f"not a session name for {d['kind']}: {session!r}"}
+            if self.remote_owner() or self.status().get("sessions"):
+                return 409, {"error": "a session is running on this station"}
+            co = Path.home() / self.lab_checkout
+            if not (co / "scripts" / "teleop").is_file():
+                return 500, {"error": f"the station PC's checkout is not at ~/{self.lab_checkout} (LAB_CHECKOUT)"}
+            logs = self.dir / "logs"
+            logs.mkdir(exist_ok=True)
+            conf = logs / f"real_confirm_{session}.txt"
+            conf.write_text(f"Remote operator {operator} (personal operator key) through the station's server from "
+                            f"{d.get('from', '?')}, asked {d.get('asked', '?')} for {d['kind']}; confirmed at the station "
+                            f"PC's own keyboard by {d.get('by', '?')} at {d.get('answered', '?')}, who confirmed: "
+                            + "; ".join(RIG_CHECKLIST) + ".\n")
+            env = dict(os.environ, TELEOP_SERVER_START="1", TELEOP_SESSION=session, OPERATOR_NAME=operator,
+                       TELEOP_CONFIRM_FILE=str(conf), TELEOP_STATION=self.name, TELEOP_STATION_HOST="localhost",
+                       TELEOP_STATION_ROBOT=self.robot, TELEOP_STATION_DIR=self.dir.name, TELEOP_NO_MY_SETTINGS="1")
+            out_f = logs / f"real_start_{session}.txt"
+            self.operator_keys.log(f"real arms: starting ({d['kind']}): THE ARMS ARE BROUGHT TO READY", session, operator, where)
+            try:
+                with out_f.open("w") as out:
+                    r = subprocess.run(["bash", str(co / "scripts" / "teleop"), cmd], cwd=co, env=env, stdout=out,
+                                       stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, timeout=420)
+                rc = r.returncode
+            except (OSError, subprocess.TimeoutExpired) as e:
+                rc = -1
+                with out_f.open("a") as out:
+                    out.write(f"\n{e}\n")
+            text = out_f.read_text(errors="replace")
+            if rc != 0 or f"STARTED {session}" not in text or not self.program_running(session):
+                d["state"] = "failed"
+                self._write_real(d)
+                self.operator_keys.log("real arms: NOT started (see logs/" + out_f.name + ")", session, operator, where)
+                return 500, {"error": "not started", "output": text[-3000:]}
+            tmp = self.remote_file.with_name(".remote_session.json.part")
+            tmp.write_text(json.dumps({"operator": operator, "session": session, "exercise": d["kind"], "kind": "real",
+                                       "started": time.strftime("%Y-%m-%d %H:%M:%S %z")}))
+            tmp.replace(self.remote_file)
+            d["state"] = "started"
+            d["session"] = session
+            self._write_real(d)
+        self.operator_keys.log(f"remote session started: real arms ({d['kind']})", session, operator, where)
+        return 200, {"session": session, "output": text[-3000:]}
+
+    def make_videos(self, session: str) -> None:
+        """after a remote recording ends: its videos, as yam_session.sh makes them after a session from a lab PC"""
+        co = Path.home() / self.lab_checkout
+        if not re.fullmatch(r"nerorec_\d{8}-\d{6}", session) or not (co / "scripts" / "ops" / "episodes_videos.sh").is_file():
+            return
+        env = dict(os.environ, TELEOP_STATION=self.name, TELEOP_STATION_HOST="localhost", TELEOP_STATION_ROBOT=self.robot,
+                   TELEOP_STATION_DIR=self.dir.name, TELEOP_NO_MY_SETTINGS="1")
+        with (self.dir / "logs" / f"yam_videos_{session}.txt").open("a") as out:
+            subprocess.Popen(["nice", "-n", "19", "bash", str(co / "scripts" / "ops" / "episodes_videos.sh"), session], cwd=co,
+                             env=env, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
 
     def cancel_real(self, rid: str, operator: str, where: str) -> bool:
         with SESSION_LOCK:
@@ -759,7 +836,7 @@ class Handler(BaseHTTPRequestHandler):
         stn, who = self.station, self.operator()
         if not who:
             return self.json_answer(401, {"error": "not an operator's key"})
-        m = re.fullmatch(r"/api/real(?:/([A-Za-z0-9_-]{1,40})(/cancel)?)?", path)
+        m = re.fullmatch(r"/api/real(?:/([A-Za-z0-9_-]{1,40})(/cancel|/start)?)?", path)
         if m:  # issue #110
             where = f"the station server from {self.client_address[0]}"
             rid, cancel = m.groups()
@@ -776,6 +853,15 @@ class Handler(BaseHTTPRequestHandler):
             d = stn.real_request()
             if d.get("id") != rid or d.get("operator") != who:
                 return self.json_answer(404, {"error": "no such request of yours"})
+            if cancel == "/start":
+                if self.command != "POST":
+                    return self.json_answer(405, {"error": "POST"})
+                try:
+                    n = int(self.headers.get("Content-Length") or "0")
+                    body = json.loads(self.rfile.read(n) if 0 < n <= 4096 else b"{}")
+                except ValueError:
+                    body = {}
+                return self.json_answer(*stn.start_real(who, rid, str((body if isinstance(body, dict) else {}).get("session", "")), where))
             if cancel:
                 if self.command != "POST":
                     return self.json_answer(405, {"error": "POST"})
@@ -783,7 +869,7 @@ class Handler(BaseHTTPRequestHandler):
             ans = {k: d.get(k) for k in ("state", "kind", "asked", "by", "answered")}
             ans["left_s"] = max(0, int(float(d.get("expires", 0)) - time.time())) if d.get("state") == "waiting" else 0
             if d.get("state") == "confirmed":
-                ans["next"] = "starting the real arms through the station's server is not built yet (issue #110 is step A)"
+                ans["next"] = "start it: POST /api/real/<id>/start {\"session\": ...}"
             return self.json_answer(200, ans)
         if path == "/api/session":
             if self.command != "POST":
@@ -846,7 +932,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(400, b'{"error": "a tunnel needs Upgrade: teleop-tunnel"}', "application/json")
         if not who:
             return self.send(401, b'{"error": "not an operator\'s key"}', "application/json")
-        if port not in TUNNEL_PORTS:
+        if port not in TUNNEL_PORTS and not (port == RELAY_PORT and _read_json(self.station.remote_file).get("kind") == "real"):
             return self.send(403, b'{"error": "not one of the session\'s ports"}', "application/json")
         if self.station.remote_owner() != who:
             return self.send(403, json.dumps({"error": f"no session of {who} runs through this station's server"}).encode(),
