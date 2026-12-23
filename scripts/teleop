@@ -55,7 +55,7 @@ fi
 . "$P/scripts/ops/settings.sh" || exit 2
 # stations: every robot setup in config/stations/, and whether it is online, busy and up to date (needs no headset)
 [ "${1:-}" = stations ] && exec python3 "$P/scripts/stations.py" list
-case "${1:-}" in settings|export|reviewers|recorded-by|rollback|results) exec python3 "$P/scripts/teleop_cli.py" "$@";; esac
+case "${1:-}" in settings|export|reviewers|recorded-by|rollback|promote|results) exec python3 "$P/scripts/teleop_cli.py" "$@";; esac
 # check | sim | try | record | install <station>: the same commands for every robot (scripts/teleop_cli.py checks
 # first, then comes back here with the station's own command, e.g. nero-record, and its address)
 # Anything else after these words goes there too, so a mistyped station name is reported as such (with the list of
