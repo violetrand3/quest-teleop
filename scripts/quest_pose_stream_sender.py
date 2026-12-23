@@ -335,6 +335,9 @@ class PoseSenderSession(SenderSession):
             pkt = pt.pose_packet(self.sender_run, sample["acq_gen"], sample["session_gen"], rec, sample["raw"],
                                  sample["recv_ns"], sample["device_log_time"], self.pslot.continuity_fields(),
                                  decimated, st["source_up"], st["stale"])  # fmt: skip
+            r = self.rtt_ns  # the link's round trip, measured here from the acks (issue #121): the lab program holds the
+            if r:            # arms when it is too slow (yam_live.py --max-link-delay-ms); the worst of the last five
+                pkt["link_rtt_ms"] = round(max(r[i] for i in range(max(0, len(r) - 5), len(r))) / 1e6, 1)
             sent_ns = self._send(pkt)
             self.counts["pose_sent"] += 1
             if pkt["raw_right"]["available"]:

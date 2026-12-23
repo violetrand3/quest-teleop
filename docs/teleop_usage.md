@@ -331,7 +331,7 @@ only the exercise's name. `POST /api/session {"exercise": "pick"}` starts it and
 (also refused while a session started over ssh runs), and starts and stops are in the reviewer log. `scripts/teleop
 practice` does all this by itself (issue #89, below).
 
-**The real arms for an operator outside the lab** (issues #110, #117 and #119; step C, a delay limit, is still to come).
+**The real arms for an operator outside the lab** (issues #110, #117, #119 and #121).
 From a PC without ssh access to the station, with an operator key whose Level 2 is signed off:
 
     scripts/teleop record nero-lab        # or try; --remote uses the server even with ssh access (for testing)
@@ -341,7 +341,14 @@ confirms it at the station PC (`scripts/teleop rig nero-lab`; Ctrl-C withdraws t
 up and starts the session (a few minutes), and the session runs as usual: the headset's hands, its camera pictures and
 the console all go through the server's port. Ctrl-C ends it: the arms go back to ready and are parked; Ctrl-C while the
 arms are still being brought up stops the session as soon as it has started. The demos stay on the station; its server
-makes their videos, and they are on its demos page (signed in with the operator key). An operator whose Level 2 a trainer signed off (`scripts/teleop signoff`) asks the station's server for the real
+makes their videos, and they are on its demos page (signed in with the operator key).
+
+A slow link holds the arms (#121): while the operator's hands arrive more than `REMOTE_MAX_DELAY_MS` late (250 ms,
+the station's settings) for 0.3 s, each arm lets go and holds where it is, and the headset says LINK TOO SLOW. Once
+the link has been back under the limit for a second, the operator releases the side grip and grips again to go on
+(the arm never jumps to catch up). The estimate is the larger of half the round trip the operator's PC measures and
+how much later than the best seen a packet arrives; it is in the status line ("link NN ms") and the session's log.
+Sessions from a lab PC are not checked. An operator whose Level 2 a trainer signed off (`scripts/teleop signoff`) asks the station's server for the real
 arms, to try or to record; anyone else is refused. One request at a time, and it waits at most 10 minutes for someone
 at the arms to answer it at the station PC's own keyboard:
 
