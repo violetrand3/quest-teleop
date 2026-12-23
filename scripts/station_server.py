@@ -472,10 +472,19 @@ class Station:
                 with out_f.open("a") as out:
                     out.write(f"\n{e}\n")
             text = out_f.read_text(errors="replace")
-            if rc != 0 or f"STARTED {session}" not in text or not self.program_running(session):
+            running = False
+            for _ in range(25):  # (the program's own process, a moment after its start script: up to 5 s)
+                running = self.program_running(session)
+                if running or rc != 0:
+                    break
+                time.sleep(0.2)
+            if rc != 0 or f"STARTED {session}" not in text or not running:
                 d["state"] = "failed"
                 self._write_real(d)
                 self.operator_keys.log("real arms: NOT started (see logs/" + out_f.name + ")", session, operator, where)
+                if self.stop_unclaimed(session):  # never left running without its operator: it parks the arms
+                    self.operator_keys.log("real arms: the lab program that did start was stopped (it parks the arms)",
+                                           session, operator, where)
                 return 500, {"error": "not started", "output": text[-3000:]}
             tmp = self.remote_file.with_name(".remote_session.json.part")
             tmp.write_text(json.dumps({"operator": operator, "session": session, "exercise": d["kind"], "kind": "real",
@@ -486,6 +495,25 @@ class Station:
             self._write_real(d)
         self.operator_keys.log(f"remote session started: real arms ({d['kind']})", session, operator, where)
         return 200, {"session": session, "output": text[-3000:]}
+
+    def stop_unclaimed(self, session: str, wait_s: float = 5.0) -> bool:
+        """a start the server calls failed: a lab program of that session that runs anyway (or starts a moment later)
+        is stopped, as Ctrl-C (it brings the arms back to ready and parks them). True if one was stopped."""
+        import signal
+
+        t_end = time.monotonic() + wait_s
+        while True:
+            pid = self.program_pid(session)
+            if pid > 0:
+                try:
+                    if b"yam_live.py" in Path(f"/proc/{pid}/cmdline").read_bytes():
+                        os.kill(pid, signal.SIGINT)
+                        return True
+                except OSError:
+                    pass
+            if time.monotonic() > t_end:
+                return False
+            time.sleep(0.2)
 
     def make_videos(self, session: str) -> None:
         """after a remote recording ends: its videos, as yam_session.sh makes them after a session from a lab PC"""
