@@ -15,6 +15,7 @@
     scripts/teleop rollback <station> [--undo]   a pull request that takes its last change back off (issues #48, #75)
     scripts/teleop results <station> <name>      a trainee's practice results, demos and training Level
     scripts/teleop signoff <station> <name> [--back] [--note TEXT]   a trainer signs off Level 2 (a reviewer's key)
+    scripts/teleop rig <station>                 at the station PC: confirm (or not) a remote request for the real arms
                                             who may accept and reject demos on the station's demos page
 
 (python3 scripts/teleop_cli.py ... is the same, also where there is no bash: Windows.)
@@ -1072,6 +1073,23 @@ def signoff(args: list[str]) -> int:
                       key.strip() + "\n")
 
 
+def rig(args: list[str]) -> int:
+    """scripts/teleop rig <station>, at the station PC itself: someone at the arms answers a remote operator's request
+    for the real arms (issue #110). Runs against the installed copy, with this terminal's keyboard."""
+    if len(args) != 1:
+        print("usage: scripts/teleop rig <station>   (at the station PC, by someone at the arms)", file=sys.stderr)
+        return 2
+    st = {s.name: s for s in stations.load()}.get(args[0])
+    if st is None or st.problem:
+        print(f"There is no usable station '{args[0]}' (scripts/teleop stations).", file=sys.stderr)
+        return 2
+    if not stations.is_local(st.host):
+        print(f"Not from here: scripts/teleop rig is typed at {st.name}'s own PC, by someone at the arms.", file=sys.stderr)
+        return 3
+    d = st.dir if st.dir.startswith("/") else os.path.expanduser(f"~/{st.dir}")
+    return subprocess.run([sys.executable, f"{d}/scripts/station_server.py", "--dir", d, "--station", st.name, "--rig"]).returncode
+
+
 def on_station(st: stations.Station, flag: list[str], stdin_text: str | None = None) -> int:
     """runs station_server.py with FLAG on the station PC, against its installed copy (stdin_text: its input)"""
     d = st.dir if st.dir.startswith("/") else f"$HOME/{st.dir}"
@@ -1166,6 +1184,8 @@ def main(argv: list[str] | None = None) -> int:
         return results(args[1:])
     if args[0] == "signoff":
         return signoff(args[1:])
+    if args[0] == "rig":
+        return rig(args[1:])
     if args[0] == "settings":
         rest = args[1:]
         mv = "--move-mine" in rest

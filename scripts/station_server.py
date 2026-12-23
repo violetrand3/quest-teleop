@@ -354,6 +354,77 @@ class Station:
         self.operator_keys.log("remote session started: " + exercise, n, operator, where)
         return 200, {"session": n}
 
+    # ---- the real arms for an operator outside the lab (issue #110): asked through the server, confirmed at the rig ----
+    REAL_WAIT_S = 600  # a request waits this long for someone at the rig
+
+    @property
+    def real_file(self) -> Path:
+        return self.dir / "logs" / "real_request.json"
+
+    def real_request(self) -> dict:
+        """the request for the real arms that stands now ({} if none): one at a time; an unanswered one expires"""
+        d = _read_json(self.real_file)
+        if not isinstance(d, dict) or not d.get("id"):
+            return {}
+        if d.get("state") == "waiting" and time.time() > float(d.get("expires", 0)):
+            d["state"] = "expired"
+            self._write_real(d)
+            self.operator_keys.log("real arms: the request expired, nobody confirmed it at the rig", d.get("kind", ""),
+                                   d.get("operator", ""), "the station server")
+        return d
+
+    def _write_real(self, d: dict) -> None:
+        (self.dir / "logs").mkdir(exist_ok=True)
+        tmp = self.real_file.with_name(".real_request.json.part")
+        tmp.write_text(json.dumps(d))
+        tmp.replace(self.real_file)
+
+    def ask_real(self, operator: str, kind: str, where: str) -> tuple[int, dict]:
+        """an operator asks for a session on the real arms (kind: try | record): only with Level 2 signed off by a
+        trainer; it waits for someone at the station PC to confirm (scripts/teleop rig). (HTTP status, answer)"""
+        if self.robot != "nero":
+            return 400, {"error": "the real arms through the station's server are for NERO stations for now"}
+        if kind not in ("try", "record"):
+            return 400, {"error": "kind is try or record"}
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import training
+
+        if not training.level2(SignOffs(self.dir).of(operator)):
+            self.operator_keys.log(f"real arms refused ({kind}): Level 2 is not signed off", operator, operator, where)
+            return 403, {"error": "the real arms need Level 2 signed off by a trainer (scripts/teleop results shows it); "
+                                  "until then: scripts/teleop practice"}
+        with SESSION_LOCK:
+            r = self.real_request()
+            if r.get("state") in ("waiting", "confirmed") or self.remote_owner() or self.status().get("sessions"):
+                return 409, {"error": "the station is busy (a session, or a request for the real arms): try again later"}
+            d = {"id": secrets.token_urlsafe(12), "operator": operator, "kind": kind, "state": "waiting",
+                 "asked": time.strftime("%Y-%m-%d %H:%M:%S %z"), "expires": time.time() + self.REAL_WAIT_S, "from": where}
+            self._write_real(d)
+        self.operator_keys.log(f"real arms asked for ({kind}): waiting for someone at the rig", d["id"], operator, where)
+        return 202, {"request": d["id"], "state": "waiting", "wait_s": self.REAL_WAIT_S}
+
+    def answer_real(self, yes: bool, by: str, where: str) -> dict:
+        """someone at the station PC answers the waiting request (scripts/teleop rig): the request, as it now stands"""
+        with SESSION_LOCK:
+            d = self.real_request()
+            if d.get("state") != "waiting":
+                return d
+            d.update(state="confirmed" if yes else "refused", by=by, answered=time.strftime("%Y-%m-%d %H:%M:%S %z"))
+            self._write_real(d)
+        self.operator_keys.log(f"real arms {'CONFIRMED' if yes else 'refused'} at the rig by {by} for {d['operator']} "
+                               f"({d['kind']})", d["id"], by, where)
+        return d
+
+    def cancel_real(self, rid: str, operator: str, where: str) -> bool:
+        with SESSION_LOCK:
+            d = self.real_request()
+            if d.get("id") != rid or d.get("operator") != operator or d.get("state") not in ("waiting", "confirmed"):
+                return False
+            d["state"] = "cancelled"
+            self._write_real(d)
+        self.operator_keys.log("real arms: the request was cancelled by its operator", rid, operator, where)
+        return True
+
     def video(self, s: str, e: str, f: str) -> Path | None:
         sdir = self.session_dir(s)
         if sdir is None or not NAME.match(e) or not VIDEO.match(f):
@@ -593,7 +664,7 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/tunnel/(\d+)", path)
         if m:
             return self.tunnel(int(m.group(1)))
-        if path.startswith("/api/session/"):
+        if path.startswith(("/api/session/", "/api/real/")):
             return self.session_api(path)
         try:
             if path not in ("/reviewer", "/api/status", "/api/operator"):  # everything else: signed in, or at the station PC
@@ -688,6 +759,32 @@ class Handler(BaseHTTPRequestHandler):
         stn, who = self.station, self.operator()
         if not who:
             return self.json_answer(401, {"error": "not an operator's key"})
+        m = re.fullmatch(r"/api/real(?:/([A-Za-z0-9_-]{1,40})(/cancel)?)?", path)
+        if m:  # issue #110
+            where = f"the station server from {self.client_address[0]}"
+            rid, cancel = m.groups()
+            if rid is None:
+                if self.command != "POST":
+                    return self.json_answer(405, {"error": "POST"})
+                try:
+                    n = int(self.headers.get("Content-Length") or "0")
+                    body = json.loads(self.rfile.read(n) if 0 < n <= 4096 else b"{}")
+                except ValueError:
+                    body = {}
+                body = body if isinstance(body, dict) else {}
+                return self.json_answer(*stn.ask_real(who, str(body.get("kind", "")), where))
+            d = stn.real_request()
+            if d.get("id") != rid or d.get("operator") != who:
+                return self.json_answer(404, {"error": "no such request of yours"})
+            if cancel:
+                if self.command != "POST":
+                    return self.json_answer(405, {"error": "POST"})
+                return self.json_answer(200 if stn.cancel_real(rid, who, where) else 409, {"state": stn.real_request().get("state", "")})
+            ans = {k: d.get(k) for k in ("state", "kind", "asked", "by", "answered")}
+            ans["left_s"] = max(0, int(float(d.get("expires", 0)) - time.time())) if d.get("state") == "waiting" else 0
+            if d.get("state") == "confirmed":
+                ans["next"] = "starting the real arms through the station's server is not built yet (issue #110 is step A)"
+            return self.json_answer(200, ans)
         if path == "/api/session":
             if self.command != "POST":
                 return self.json_answer(405, {"error": "POST"})
@@ -815,7 +912,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.refuse_host()
         path = unquote(self.path.split("?", 1)[0])
         stn = self.station
-        if path == "/api/session" or path.startswith("/api/session/"):
+        if path in ("/api/session", "/api/real") or path.startswith(("/api/session/", "/api/real/")):
             return self.session_api(path)
         if path == "/reviewer":
             form = self.read_form()
@@ -965,6 +1062,44 @@ class SignOffs:
         return e
 
 
+RIG_CHECKLIST = (
+    "you are at the NERO arms RIGHT NOW, and stay there for the whole session, with the e-stop in reach",
+    "the way from where the arms are to ready is clear, and so is the desk around them",
+    "nothing else will command the NERO arms (RoboCore's stack is down: tele.sh down; no other session or agent)",
+    "you can stop the session at this PC at any time (Ctrl-C in its terminal, or scripts/teleop stop)",
+)
+
+
+def rig_confirm(stn: Station, ask=input) -> int:
+    """scripts/teleop rig <station>, typed at the station PC's own keyboard: shows the request for the real arms that
+    waits, the checklist, and asks the name of the person at the rig and their yes (issue #110). Refused over ssh: the
+    person confirming must be at the arms."""
+    if os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT") or not sys.stdin.isatty():
+        print("Not here: this is answered at the station PC's own keyboard, by someone at the arms (not over ssh).", file=sys.stderr)
+        return 3
+    d = stn.real_request()
+    if d.get("state") != "waiting":
+        print("No request for the real arms is waiting" + (f" (the last one: {d['state']})." if d.get("state") else "."))
+        return 0
+    left = max(0, int(float(d.get("expires", 0)) - time.time()))
+    print(f"{d['operator']} asks for the REAL NERO ARMS ({'recording demos' if d['kind'] == 'record' else 'a try, no recording'}), "
+          f"from {d.get('from', '?')}, asked {d.get('asked', '?')} ({left // 60} min {left % 60} s left).")
+    print("The arms will be switched on and brought to ready, then follow their hands. Say yes only if all of this is true:")
+    for c in RIG_CHECKLIST:
+        print("  - " + c)
+    name = ask("Your name (the person at the rig): ").strip().lower()
+    if not OPERATOR.match(name):
+        print("Not answered: a name is lower case letters and digits first, then _ -.", file=sys.stderr)
+        return 2
+    yes = ask("Is all of this true, and do you confirm? (yes/no): ").strip().lower() == "yes"
+    d = stn.answer_real(yes, name, "at the station PC's keyboard")
+    if d.get("state") not in ("confirmed", "refused") or d.get("by") != name:
+        print(f"Not answered: the request is no longer waiting ({d.get('state', 'gone')}).", file=sys.stderr)
+        return 3
+    print(f"{'CONFIRMED' if yes else 'Refused'}: {d['operator']} is told. " + ("Stay at the arms until the session ends." if yes else ""))
+    return 0
+
+
 def _started_by(stn: Station, n: str) -> str:
     """who started session n through this server (from the log), or "" """
     for e in reversed(stn.operator_keys.entries()):
@@ -1059,6 +1194,7 @@ def main(argv: list[str] | None = None) -> int:
     who.add_argument("--list-operators", action="store_true", help="who has an operator key here")
     who.add_argument("--recorded-by", nargs=2, metavar=("SESSION", "NAME"), help="file SESSION under NAME (who recorded it)")
     who.add_argument("--results", metavar="NAME", help="NAME's practice results, demos and training Level (training.py)")
+    who.add_argument("--rig", action="store_true", help="at the station PC itself: answer a request for the real arms (issue #110)")
     who.add_argument("--sign-off", metavar="NAME", help="a trainer signs off NAME's Level 2 (real robot, supervised): a reviewer's key is asked")
     ap.add_argument("--back", action="store_true", help="with --sign-off: NAME goes back to supervised practice (Level 2)")
     ap.add_argument("--note", default="", help="with --sign-off: what for (the tasks approved, the reason for --back)")
@@ -1075,6 +1211,8 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         print(f"{session}: recorded by {name.lower()}" + (f" (it was filed under {before})" if before else "") + ".")
         return 0
+    if a.rig:  # issue #110
+        return rig_confirm(Station(a.station or "", d))
     if a.results is not None:  # issue #45
         name = a.results.lower()
         if not OPERATOR.match(name):

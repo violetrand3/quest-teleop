@@ -88,7 +88,10 @@ class EpisodeRecorder:
             raise ValueError("episode recording needs at least one camera")
         session_dir.mkdir(parents=True, exist_ok=True)
         self.dir, self.cams, self.extras, self.clock, self.log = session_dir, dict(cams), extras, clock, log
-        self.min_free_gb, self.max_episode_ns = float(min_free_gb), int(max_episode_s * 1e9)
+        # max_episode_s 0 (or less): no time limit; a demo then ends when the operator ends it, the session ends, or the
+        # disk runs low (min_free_gb) (issue #112)
+        self.min_free_gb = float(min_free_gb)
+        self.max_episode_ns = int(max_episode_s * 1e9) if max_episode_s > 0 else None
         self.saved = self.discarded = self.refused = 0
         self.last_refusal: str | None = None
         self.error: str | None = None
@@ -138,7 +141,7 @@ class EpisodeRecorder:
         if ep is not None:
             # In its last 30 s the demo says so: it is saved and closed by itself at the time limit, and on 2026-11-25
             # an operator went on working for 5 minutes without noticing that nothing was recorded any more.
-            left = (self.max_episode_ns - (self.clock() - ep["t0"])) / 1e9
+            left = float("inf") if self.max_episode_ns is None else (self.max_episode_ns - (self.clock() - ep["t0"])) / 1e9
             down = self._cams_down()
             return (f"rec#{ep['n']}:{(self.clock() - ep['t0']) / 1e9:.0f}s {f'ENDS-IN-{max(0.0, left):.0f}s ' if left <= 30 else ''}"
                     + (f"nopic={','.join(down)} " if down else "") + tail)
@@ -273,7 +276,7 @@ class EpisodeRecorder:
         ep["steps"] += 1
         self._count(ep, row, rec)
         self._ticks += 1
-        if t - ep["t0"] >= self.max_episode_ns:
+        if self.max_episode_ns is not None and t - ep["t0"] >= self.max_episode_ns:
             self._stop(t, "max_duration")
         elif self._ticks % 250 == 0 and free_gb(self.dir) < self.min_free_gb - 1.0:
             self._stop(t, "low_disk")
