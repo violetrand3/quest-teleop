@@ -296,7 +296,12 @@ class Station:
         if not isinstance(d, dict) or not d:
             return {}
         if not self.program_running(str(d.get("session", ""))):
-            self.remote_file.unlink(missing_ok=True)
+            try:  # ended: its note goes, and the end is logged once (whoever removes the note; issue #103)
+                self.remote_file.unlink()
+            except FileNotFoundError:
+                return {}
+            self.operator_keys.log(f"remote session ended: {d.get('exercise', '')}".rstrip(": "), str(d.get("session", "")),
+                                   str(d.get("operator", "")), "the station server")
             return {}
         return d
 
@@ -704,6 +709,8 @@ class Handler(BaseHTTPRequestHandler):
             if not (NAME.match(n) and (stn.dir / "logs" / f"yam_{n}.console.txt").exists() and _started_by(stn, n) == who):
                 return self.json_answer(404, {"error": f"no session {n} of {who} here"})
         running = stn.program_running(n)
+        if not running:
+            stn.remote_session()  # ended: tidied and logged now, while its operator's PC still reads its console
         if what == "console":
             q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
             try:
@@ -721,7 +728,6 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "POST":
             return self.json_answer(405, {"error": "POST"})
         if not running:
-            stn.remote_session()  # its note goes
             return self.json_answer(409, {"error": f"session {n} has ended"})
         import signal
 
