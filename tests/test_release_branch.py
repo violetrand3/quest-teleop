@@ -6,6 +6,7 @@ TELEOP_UNRELEASED=1 one being tried; the merged pull requests are listed. Both t
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -315,8 +316,8 @@ class EveryRobot(unittest.TestCase):
 
     def test_each_real_arm_command_passes_the_gate_before_its_install_check(self):
         text = (ROOT / "scripts" / "teleop").read_text()
-        blocks = {"nero-try|nero-record)": "real", "yam-try|yam-record)": "real", "nero-sim)": "sim", "yam-sim)": "sim",
-                  "session() {": "real"}  # session: the xArm's record and try
+        blocks = {"nero-try|nero-record)": "real", "yam-try|yam-record)": "real", "nero-go)": "real", "nero-sim)": "sim",
+                  "yam-sim)": "sim", "session() {": "real"}  # session: the xArm's record and try
         for label, kind in blocks.items():
             with self.subTest(command=label):
                 start = text.index(label)
@@ -326,6 +327,74 @@ class EveryRobot(unittest.TestCase):
                     self.assertIn("release_gate", body)
                 else:
                     self.assertNotIn("release_gate", body)
+
+
+    # what starts a session or moves an arm, in a block of the launcher's command table
+    MOVES = ("yam_session.sh", "teleop_live_session.sh", "nero_helper ", "bring_up(", "--moves-real-arms", "--arms real", 'session "$1"')
+
+    def test_every_block_that_starts_a_session_or_moves_an_arm_is_listed(self):
+        """a new command that can move arms cannot be added without saying whether it needs the gate (issue #139:
+        nero-go moved a real arm without it)"""
+        text = (ROOT / "scripts" / "teleop").read_text()
+        table = text[text.index('\ncase "${1:-}" in\n'):]
+        table = table[:table.index("\nesac\n")]
+        labels = re.findall(r"^  ([a-z][a-z0-9|-]*)\)", table, re.M)
+        self.assertIn("nero-go", labels)
+        listed = {"nero-try|nero-record", "yam-try|yam-record", "nero-go", "nero-sim", "yam-sim",
+                  "record|try"}  # record|try: the xArm's, through session() (checked above)
+        for i, label in enumerate(labels):
+            start = table.index(f"\n  {label})")
+            end = table.index(f"\n  {labels[i + 1]})") if i + 1 < len(labels) else len(table)
+            body = table[start:end]
+            with self.subTest(command=label):
+                if any(m in body for m in self.MOVES):
+                    self.assertIn(label, listed, f"'{label}' starts a session or moves an arm: list it above as real or simulation")
+
+
+@unittest.skipIf(shutil.which("bash") is None or shutil.which("git") is None, "needs bash and git")
+class NeroGo(unittest.TestCase):
+    """the real launcher's nero-go, from a checkout that is not the newest release: it stops at the gate, before
+    anything reaches the station PC (issue #139)"""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d, ignore_errors=True)
+        co = self.d / "checkout"
+        (co / "scripts").mkdir(parents=True)
+        shutil.copy(ROOT / "scripts" / "teleop", co / "scripts" / "teleop")
+        shutil.copytree(ROOT / "scripts" / "ops", co / "scripts" / "ops")
+        shutil.copytree(ROOT / "config", co / "config", ignore=shutil.ignore_patterns("my_*.conf"))
+        # the station: somewhere this test never reaches (a stand-in ssh notes any attempt and fails)
+        (co / "config" / "my_stations.conf").write_text("nero-lab=someone@station.invalid\n")
+        (co / "config" / "my_settings.conf").write_text("NERO_LAB_HOST=someone@station.invalid\n")
+        for a in (("init", "-q", "-b", "nero-stable"), ("add", "."), ("commit", "-q", "-m", "v1"), ("checkout", "-q", "-b", "my-feature")):
+            subprocess.run(["git", *a], cwd=co, env=GIT_ENV, check=True, capture_output=True)
+        self.co = co
+        b = self.d / "bin"
+        b.mkdir()
+        self.reached = self.d / "reached"
+        for name in ("ssh", "scp", "rsync"):
+            (b / name).write_text(f'#!/bin/sh\necho "{name} $*" >> {self.reached}\nexit 255\n')
+            (b / name).chmod(0o755)
+        (b / "adb").write_text("#!/bin/sh\nexit 0\n")
+        (b / "adb").chmod(0o755)
+        self.env = {k: v for k, v in GIT_ENV.items() if not k.startswith("TELEOP_")}
+        self.env["PATH"] = f"{b}:{os.environ['PATH']}"
+
+    def go(self, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(self.co / "scripts" / "teleop"), "nero-go", "left", "home"], env=dict(self.env, **env),
+                              capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+
+    def test_another_branch_stops_at_the_gate_and_reaches_nothing(self):
+        r = self.go()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("the real arms run only the newest nero-stable", r.stdout + r.stderr)
+        self.assertFalse(self.reached.exists(), "nero-go reached the station: " + (self.reached.read_text() if self.reached.exists() else ""))
+
+    def test_a_version_tried_on_purpose_passes_the_gate(self):
+        r = self.go(TELEOP_UNRELEASED="1")
+        self.assertIn("not promoted for them", r.stdout + r.stderr)
+        self.assertTrue(self.reached.exists(), r.stdout + r.stderr)  # then the install check asks the station PC
 
 
 class FrontEnd(Repo):
