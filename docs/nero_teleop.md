@@ -212,6 +212,10 @@ cameras above. The programs are the YAM's, run in the NERO environment on the la
   program at the next session, with no gap on its port: a camera watchdog on the station starts its own copy, which
   turns the pictures 180 degrees, when nothing has listened there for about 15 s. A session whose camera port is
   served by another program (no version in its `/stats`) stops before anything moves;
+  For one session only, without changing the station's setting for the other operators (issue #152):
+  `TELEOP_CAM_CAPTURE=direct scripts/teleop record nero-lab` (also `try`, `sim`). The session says so at the start, and
+  the next one without it goes back to the station's setting. A session started through the station server
+  (`--remote`) uses the station's setting;
 - `lab_rgbd.py`: the D415's colour and depth (it works with any RealSense; the D415 has no accelerometer, so
   `--describe` prints its lens only; the D455's could not be opened on the lab PC, and its tilt in
   web/depth_camera_nero.json was fitted to the desk and the wall in its depth picture: both gave 53 deg);

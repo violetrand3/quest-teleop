@@ -342,7 +342,7 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("scripts/lab_usb_cams.py --port 28097 --capture direct --cam", out)
         code, out = self.start_line("fast")
         self.assertEqual(code, 3)
-        self.assertIn("NERO_CAM_CAPTURE must be ffmpeg or direct", out)
+        self.assertIn("must be ffmpeg or direct", out)
 
     def test_ours_with_its_version_is_kept(self) -> None:
         code, out = self.start_line("ffmpeg", running=True, versions_after=1)
@@ -381,7 +381,16 @@ class LauncherTests(unittest.TestCase):
         self.assertIn("served by another program", out)
         self.assertNotIn("CONTINUES", out)
 
-    def test_the_nero_station_sets_it(self) -> None:
+    def test_one_session_can_use_direct_without_changing_the_station(self) -> None:  # issue #152
+        text = (ROOT / "scripts" / "teleop").read_text()
+        i = text.index("  USB_CAPTURE=${NERO_CAM_CAPTURE:-ffmpeg}\n")
+        snippet = text[i:text.index("fi\n", i) + 3]
+        for env, want in (({}, "ffmpeg"), ({"TELEOP_CAM_CAPTURE": "direct"}, "direct"), ({"TELEOP_CAM_CAPTURE": ""}, "ffmpeg")):
+            r = subprocess.run(["bash", "-c", "NERO_CAM_CAPTURE=ffmpeg\n" + snippet + 'echo "USB=$USB_CAPTURE"'], capture_output=True, text=True,
+                               timeout=10, env={"PATH": os.environ.get("PATH", ""), **env})  # fmt: skip
+            self.assertIn(f"USB={want}", r.stdout, env)
+            self.assertEqual("for this session only" in r.stdout, want == "direct")
+
         self.assertRegex((ROOT / "config" / "stations" / "nero-lab.conf").read_text(), r"(?m)^NERO_CAM_CAPTURE=ffmpeg\b")
         self.assertIn("USB_CAPTURE=${NERO_CAM_CAPTURE:-ffmpeg}", (ROOT / "scripts" / "teleop").read_text())
 
