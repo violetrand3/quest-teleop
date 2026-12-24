@@ -555,7 +555,7 @@ server_start_program() {   # <session> <confirmation file> [rec]: TELEOP_SERVER_
   die "the lab program did not start (no pid)"
 }
 ensure_usb_cams() {   # the YAM cameras' on-demand server on the lab host, with the cameras of YAM_USB_CAMS
-  local want="--port $YAM_USB_PORT" c
+  local want="--port $YAM_USB_PORT --capture direct" c   # --capture: also replaces a server from before 2026-12-24 (ffmpeg, 0.8 s late)
   for c in $YAM_USB_CAMS; do want="$want --cam $c"; done
   for c in $YAM_CAM_CTRLS; do want="$want --ctrl $c"; done
   [ "$CAM_FPS" = 15 ] || want="$want --out-fps $CAM_FPS"   # the webcams give 30; the server passes on at most this many

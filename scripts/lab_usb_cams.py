@@ -10,16 +10,27 @@ leaves, so other programs can use it the rest of the time. If another program ho
 empty and the camera is tried again every few seconds. Bound to 127.0.0.1 only; no robot or gripper code.
   GET /stream/<name>   multipart MJPEG (each part with Content-Length)
   GET /stats           JSON counters
+
+Two ways to read a camera (--capture):
+  direct  a camera that gives MJPEG at the size served is read straight from the kernel (V4L2, a few memory-mapped
+          buffers, always the newest picture), and its pictures are passed on as the camera made them. Each part
+          then also carries X-Capture-Ns: when the kernel took the picture in, on this PC's monotonic clock (the
+          recorder's clock). Since 2026-12-24: through ffmpeg the NERO wrist pictures came about 0.8 s late.
+  ffmpeg  the other cameras (another format, or a smaller size served): ffmpeg converts them, with no capture time.
+The stream's X-Camera-Version header says which (VERSION_DIRECT, VERSION_FFMPEG), so recordings can tell them apart.
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
+import mmap
 import os
 import re
 import select
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -29,7 +40,10 @@ from typing import Any
 
 GRACE_S = 3.0
 RETRY_S = 3.0
+STALL_S = 5.0  # a camera read directly that sends nothing for this long is let go and tried again
 SOI, EOI = b"\xff\xd8", b"\xff\xd9"
+VERSION_DIRECT = "lab_usb_cams/v4l2-direct-1"  # the camera's own JPEG, read from the kernel, with its capture time
+VERSION_FFMPEG = "lab_usb_cams/ffmpeg-1"  # through ffmpeg (how every camera was read before 2026-12-24)
 
 
 def split_jpegs(buf: bytes) -> tuple[list[bytes], bytes]:
@@ -94,15 +108,108 @@ def set_ctrls(dev: str, ctrls: list[tuple[str, int]]) -> str:
     return "; ".join(bad)
 
 
+# -- V4L2, read directly (64-bit Linux; linux/videodev2.h) -------------------------------------------------------
+
+
+def _ioc(direction: int, nr: int, size: int) -> int:
+    return (direction << 30) | (size << 16) | (ord("V") << 8) | nr
+
+
+FMT = struct.Struct("@I4x12I152x")  # struct v4l2_format, its pix part: 208 bytes
+PARM = struct.Struct("@I6I4I160x")  # struct v4l2_streamparm, its capture part: 204 bytes
+REQBUFS = struct.Struct("@IIIIB3x")  # struct v4l2_requestbuffers: 20 bytes
+BUF = struct.Struct("@IIIIIqq16sIIQIIi4x")  # struct v4l2_buffer: 88 bytes
+VIDIOC_S_FMT, VIDIOC_S_PARM = _ioc(3, 5, FMT.size), _ioc(3, 22, PARM.size)
+VIDIOC_REQBUFS, VIDIOC_QUERYBUF = _ioc(3, 8, REQBUFS.size), _ioc(3, 9, BUF.size)
+VIDIOC_QBUF, VIDIOC_DQBUF = _ioc(3, 15, BUF.size), _ioc(3, 17, BUF.size)
+VIDIOC_STREAMON, VIDIOC_STREAMOFF = _ioc(1, 18, 4), _ioc(1, 19, 4)
+CAPTURE, MMAP = 1, 1  # V4L2_BUF_TYPE_VIDEO_CAPTURE, V4L2_MEMORY_MMAP
+MJPG = int.from_bytes(b"MJPG", "little")
+FLAG_ERROR, TS_MASK, TS_MONOTONIC = 0x40, 0xE000, 0x2000
+
+
+class V4l2:
+    """One MJPEG camera read from the kernel: a few memory-mapped buffers, and newest() hands out the newest picture
+    that has come in, giving the older ones straight back to the camera (so nothing waits in a queue)."""
+
+    def __init__(self, dev: str, width: int, height: int, fps: int, buffers: int = 4, ioctl=fcntl.ioctl):  # noqa: ANN001
+        self.ioctl, self.maps = ioctl, []
+        self.fd = os.open(dev, os.O_RDWR | os.O_NONBLOCK)
+        try:
+            f = self._call(VIDIOC_S_FMT, FMT.pack(CAPTURE, width, height, MJPG, 0, 0, 0, 0, 0, 0, 0, 0, 0), FMT)
+            if f[1:4] != (width, height, MJPG):
+                raise ValueError(f"the camera gives {f[1]}x{f[2]} {f[3].to_bytes(4, 'little').decode('latin-1')}, not {width}x{height} MJPG")
+            self._call(VIDIOC_S_PARM, PARM.pack(CAPTURE, 0, 0, 1, fps, 0, 0, 0, 0, 0, 0), PARM)
+            n = self._call(VIDIOC_REQBUFS, REQBUFS.pack(buffers, CAPTURE, MMAP, 0, 0), REQBUFS)[0]
+            for i in range(n):
+                b = self._call(VIDIOC_QUERYBUF, self._buf(i), BUF)
+                self.maps.append(mmap.mmap(self.fd, b[11], mmap.MAP_SHARED, mmap.PROT_READ, offset=b[10] & 0xFFFFFFFF))
+                self._call(VIDIOC_QBUF, self._buf(i), BUF)
+            self.ioctl(self.fd, VIDIOC_STREAMON, struct.pack("i", CAPTURE))
+        except BaseException:
+            self.close()
+            raise
+
+    @staticmethod
+    def _buf(i: int) -> bytes:
+        return BUF.pack(i, CAPTURE, 0, 0, 0, 0, 0, b"", 0, MMAP, 0, 0, 0, 0)
+
+    def _call(self, req: int, data: bytes, st: struct.Struct) -> tuple:
+        b = bytearray(data)
+        self.ioctl(self.fd, req, b, True)
+        return st.unpack(b)
+
+    def newest(self, timeout: float) -> tuple[bytes, int | None] | None:
+        """(the newest picture's JPEG, when the kernel took it in: monotonic ns), or None when none came in time"""
+        if not select.select([self.fd], [], [], timeout)[0]:
+            return None
+        last = None
+        while True:
+            try:
+                b = self._call(VIDIOC_DQBUF, self._buf(0), BUF)
+            except BlockingIOError:
+                break
+            if last is not None:
+                self._call(VIDIOC_QBUF, self._buf(last[0]), BUF)
+            last = b
+        if last is None:
+            return None
+        i, used, flags, sec, usec = last[0], last[2], last[3], last[5], last[6]
+        data = bytes(self.maps[i][:used])
+        self._call(VIDIOC_QBUF, self._buf(i), BUF)
+        a, e = data.find(SOI), data.rfind(EOI)  # a camera may pad its buffer after the picture
+        if flags & FLAG_ERROR or a != 0 or e < 0:
+            return None
+        return data[: e + 2], (sec * 1_000_000_000 + usec * 1000) if flags & TS_MASK == TS_MONOTONIC else None
+
+    def close(self) -> None:
+        if self.fd is None:
+            return
+        try:
+            self.ioctl(self.fd, VIDIOC_STREAMOFF, struct.pack("i", CAPTURE))
+        except OSError:
+            pass
+        for m in self.maps:
+            m.close()
+        self.maps = []
+        os.close(self.fd)
+        self.fd = None
+
+
 class Camera(threading.Thread):
     """One camera: ffmpeg runs while the stream is watched; only the newest picture is kept."""
 
-    def __init__(self, name: str, cmd: list[str], dev: str = "", ctrls: list[tuple[str, int]] | None = None):
+    def __init__(self, name: str, cmd: list[str], dev: str = "", ctrls: list[tuple[str, int]] | None = None,
+                 direct: tuple[int, int, int, int] | None = None, opener=V4l2):  # noqa: ANN001
+        """cmd: ffmpeg's command line; direct: (width, height, camera fps, fps served) to read the camera directly instead"""
         super().__init__(daemon=True)
         self.name_, self.cmd = name, cmd
         self.dev, self.ctrls, self.ctrl_note = dev, ctrls or [], ""
+        self.direct, self.opener = direct, opener
+        self.version = VERSION_DIRECT if direct else VERSION_FFMPEG
         self.cv = threading.Condition()
         self.frame: bytes | None = None
+        self.cap_ns: int | None = None  # when the kernel took the current frame in (direct only)
         self.seq = 0
         self.clients = 0
         self.last_drop = 0.0
@@ -124,11 +231,23 @@ class Camera(threading.Thread):
             self.clients -= 1
             self.last_drop = time.monotonic()
 
-    def next_frame(self, last_seq: int, timeout: float = 2.0) -> tuple[bytes | None, int]:
+    def next_frame(self, last_seq: int, timeout: float = 2.0) -> tuple[bytes | None, int, int | None]:
         with self.cv:
             if self.seq == last_seq:
                 self.cv.wait(timeout=timeout)
-            return self.frame, self.seq
+            return self.frame, self.seq, self.cap_ns
+
+    def _publish(self, jpeg: bytes, cap_ns: int | None, got: int) -> None:
+        if not got and self.ctrls:  # the camera has just started: its fixed settings
+            self.ctrl_note = set_ctrls(self.dev, self.ctrls)
+            if self.ctrl_note:
+                print(f"{self.name_}: {self.ctrl_note}", flush=True)
+        self.frames += 1
+        self.note = "running"
+        with self.cv:
+            self.frame, self.cap_ns = jpeg, cap_ns
+            self.seq += 1
+            self.cv.notify_all()
 
     def run(self) -> None:
         while True:
@@ -136,6 +255,9 @@ class Camera(threading.Thread):
                 while self.clients == 0:
                     self.cv.wait(timeout=1.0)
             self.starts += 1
+            if self.direct:
+                self._run_direct()
+                continue
             got = 0
             try:
                 p = subprocess.Popen(self.cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -159,17 +281,9 @@ class Camera(threading.Thread):
                     if len(buf) > 16_000_000:
                         buf = b""
                     if pics:
-                        if not got and self.ctrls:  # the camera has just started: its fixed settings
-                            self.ctrl_note = set_ctrls(self.dev, self.ctrls)
-                            if self.ctrl_note:
-                                print(f"{self.name_}: {self.ctrl_note}", flush=True)
+                        self._publish(pics[-1], None, got)
                         got += len(pics)
-                        self.frames += len(pics)
-                        self.note = "running"
-                        with self.cv:
-                            self.frame = pics[-1]
-                            self.seq += 1
-                            self.cv.notify_all()
+                        self.frames += len(pics) - 1
             finally:
                 p.kill()
                 p.wait()
@@ -183,6 +297,48 @@ class Camera(threading.Thread):
             else:
                 self.note = "idle (nobody watching): the camera is free"
 
+    def _run_direct(self) -> None:
+        """reads the camera from the kernel while it is watched; at most `fps served` pictures a second, the newest"""
+        width, height, fps, out_fps = self.direct  # type: ignore[misc]
+        period, got, last_pub, last_any = 1.0 / max(1, min(fps, out_fps)), 0, None, time.monotonic()
+        try:
+            cam = self.opener(self.dev, width, height, fps)
+        except (OSError, ValueError) as e:  # in use elsewhere, unplugged, a size it does not have
+            self.failures += 1
+            self.note = f"no picture: {e}"[:200]
+            time.sleep(RETRY_S)
+            return
+        try:
+            while self.wanted():
+                r = cam.newest(0.5)
+                now = time.monotonic()
+                if r is None:
+                    if now - last_any > STALL_S:
+                        break
+                    continue
+                last_any = now
+                jpeg, cap = r
+                t = cap / 1e9 if cap is not None else now
+                if last_pub is not None and t - last_pub < 0.75 * period:
+                    continue  # the camera gives more pictures a second than are served: the next one
+                last_pub = t
+                self._publish(jpeg, cap, got)
+                got += 1
+        except OSError as e:
+            self.note = f"the camera stopped: {e}"[:200]
+        finally:
+            cam.close()
+            time.sleep(0.05)
+        if self.wanted():  # it stopped by itself
+            self.failures += 1
+            if self.note == "running":
+                self.note = "the camera stopped" if got else "no picture"
+            with self.cv:
+                self.frame = None
+            time.sleep(RETRY_S)
+        else:
+            self.note = "idle (nobody watching): the camera is free"
+
 
 def make_handler(cams: dict[str, Camera]) -> type:
     class H(BaseHTTPRequestHandler):
@@ -192,7 +348,7 @@ def make_handler(cams: dict[str, Camera]) -> type:
             p = self.path.split("?")[0]
             if p == "/stats":
                 body = json.dumps({k: {"clients": c.clients, "frames": c.frames, "starts": c.starts, "failures": c.failures,
-                                       "note": c.note, **({"info": c.info} if getattr(c, "info", None) else {})} for k, c in cams.items()}).encode()  # fmt: skip
+                                       "note": c.note, **({"version": c.version} if getattr(c, "version", None) else {}), **({"info": c.info} if getattr(c, "info", None) else {})} for k, c in cams.items()}).encode()  # fmt: skip
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -205,17 +361,21 @@ def make_handler(cams: dict[str, Camera]) -> type:
                     self.send_response(200)
                     self.send_header("Cache-Control", "no-cache, private")
                     self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=f")
+                    if getattr(c, "version", None):
+                        self.send_header("X-Camera-Version", c.version)
                     self.end_headers()
                     seq = -1
                     while True:
-                        jpeg, new = c.next_frame(seq)
+                        jpeg, new, *more = c.next_frame(seq)  # lab_rgbd.py's streams give no capture time
+                        cap = more[0] if more else None
                         if jpeg is None or new == seq:  # nothing to send: has the watcher gone?
                             if select.select([self.connection], [], [], 0)[0] and not self.connection.recv(1, socket.MSG_PEEK):
                                 break
                             continue
                         seq = new
                         kind = b"png" if jpeg[:4] == b"\x89PNG" else b"jpeg"  # lab_rgbd.py's rs_depth
-                        self.wfile.write(b"--f\r\nContent-Type: image/%s\r\nContent-Length: %d\r\n\r\n" % (kind, len(jpeg)) + jpeg + b"\r\n")
+                        when = b"X-Capture-Ns: %d\r\n" % cap if cap is not None else b""
+                        self.wfile.write(b"--f\r\nContent-Type: image/%s\r\n%sContent-Length: %d\r\n\r\n" % (kind, when, len(jpeg)) + jpeg + b"\r\n")
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     pass
                 finally:
@@ -239,6 +399,12 @@ def parse_cam(item: str) -> tuple[str, str, str, int, str, int | None]:
     return m.group(1), m.group(2), m.group(3), int(m.group(4)), m.group(5), int(m.group(6)) if m.group(6) else None
 
 
+def direct_read(size: str, fps: int, fmt: str, out_width: int, out_fps: int) -> tuple[int, int, int, int] | None:
+    """(width, height, camera fps, fps served) when the camera can be read directly: it gives MJPEG at the width served"""
+    w, h = (int(x) for x in size.split("x"))
+    return (w, h, fps, out_fps) if fmt == "mjpeg" and out_width == w else None
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--port", type=int, default=28097, help="loopback port (host is always 127.0.0.1)")
@@ -247,6 +413,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out-width", type=int, default=960, help="width of the pictures served when a camera does not give its own")
     ap.add_argument("--out-fps", type=int, default=15, help="at most this many pictures a second per camera")
     ap.add_argument("--quality", type=int, default=5, help="ffmpeg's JPEG scale: 2 best, 31 worst")
+    ap.add_argument("--capture", choices=("direct", "ffmpeg"), default="direct",
+                    help="direct (default): a camera that gives MJPEG at the size served is read from the kernel, with "
+                         "each picture's capture time; ffmpeg: every camera through ffmpeg, as before 2026-12-24")
     ap.add_argument("--duration", type=float, help="exit after this many seconds")
     args = ap.parse_args(argv)
     try:
@@ -258,11 +427,14 @@ def main(argv: list[str] | None = None) -> int:
     if not specs:
         print("error: no --cam given", file=sys.stderr)
         return 2
-    cams = {n: Camera(n, ffmpeg_cmd(dev, size, fps, fmt, w or args.out_width, args.quality, args.out_fps), dev, ctrls.get(n))
+    cams = {n: Camera(n, ffmpeg_cmd(dev, size, fps, fmt, w or args.out_width, args.quality, args.out_fps), dev, ctrls.get(n),
+                      direct_read(size, fps, fmt, w or args.out_width, args.out_fps) if args.capture == "direct" else None)
             for n, dev, size, fps, fmt, w in specs}  # fmt: skip
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(cams))
     srv.daemon_threads = True
-    print(f"USB cameras (on demand) on 127.0.0.1:{args.port}: {list(cams)}, at most {args.out_fps} pictures a second each", flush=True)
+    print(f"USB cameras (on demand) on 127.0.0.1:{args.port}: "
+          + ", ".join(f"{n} ({'direct' if c.direct else 'ffmpeg'})" for n, c in cams.items())
+          + f", at most {args.out_fps} pictures a second each", flush=True)
     if args.duration:
         threading.Timer(args.duration, srv.shutdown).start()
     try:

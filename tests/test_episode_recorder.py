@@ -165,6 +165,31 @@ class EpisodeRecorderTests(unittest.TestCase):
         e.delete()
         self.assertEqual(list(d.iterdir()), [])
 
+    def test_capture_times_and_the_camera_version_are_saved(self) -> None:
+        """a camera program that gives each frame's capture time (lab_usb_cams.py since 2026-12-24): saved as cap_t
+        beside t (still the arrival), and meta.json's camera statistics say which program it was and the delay"""
+        import io
+
+        import episode_cameras as ec
+
+        part = lambda cap, body: (b"--f\r\nContent-Type: image/jpeg\r\n" + (b"X-Capture-Ns: %d\r\n" % cap if cap else b"")  # noqa: E731
+                                  + b"Content-Length: %d\r\n\r\n" % len(body) + body + b"\r\n")
+        jpeg = b"\xff\xd8" + b"abc" * 50 + b"\xff\xd9"  # (the recorder takes a part of fewer than 100 bytes for a broken stream)
+        self.assertEqual(list(ec.read_frames(io.BytesIO(part(123, jpeg) + part(None, jpeg)))), [(jpeg, 123), (jpeg, None)])
+        d = Path(self.tmp.name) / "cap_ep"
+        d.mkdir()
+        e = ec.Episode(d, 0, ["wrist", "old"])
+        for t in (100_000_000, 166_000_000, 233_000_000):
+            e.add("wrist", t, jpeg, t - 40_000_000, "lab_usb_cams/v4l2-direct-1")
+            e.add("old", t, jpeg)
+        e.end_at(200_000_000)
+        stats = e.close()
+        rows = ei.rows(d / "cam_wrist.frames.jsonl")
+        self.assertEqual([(r["t"], r["cap_t"]) for r in rows], [(100_000_000, 60_000_000), (166_000_000, 126_000_000)])
+        self.assertNotIn("cap_t", ei.rows(d / "cam_old.frames.jsonl")[0])
+        self.assertEqual((stats["wrist"]["version"], stats["wrist"]["capture_to_arrival_ms"]), ("lab_usb_cams/v4l2-direct-1", 40.0))
+        self.assertEqual((stats["old"]["version"], stats["old"]["capture_to_arrival_ms"]), (None, None))  # a program from before
+
     def test_frames_taken_after_the_end_are_taken_out_when_the_stop_command_comes(self) -> None:
         import episode_cameras as ec
 

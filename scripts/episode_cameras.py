@@ -16,10 +16,14 @@ Per camera and episode:
     cam_<name>.mjpeg          the JPEG frames exactly as the camera wall sent them, back to back
     cam_<name>.pngs           the same for a camera that sends PNG (rs_depth: 16-bit distances, lab_rgbd.py)
     cam_<name>.frames.jsonl   one line per frame: {"i": index, "t": monotonic ns, "off": byte offset, "len": bytes}
+                              and "cap_t" (monotonic ns) when the camera program gives a capture time
 
-"t" is THIS host's monotonic clock when the last byte of the frame arrived. The camera wall supplies
-no capture time, so the delay from exposure to arrival is not known and is not corrected. It is the
-same clock as the robot rows of the episode. The last few seconds of frames are kept in memory, so an
+"t" is THIS host's monotonic clock when the last byte of the frame arrived. It is the same clock as the
+robot rows of the episode. "cap_t", on the same clock, is when the frame was taken in from the camera:
+lab_usb_cams.py gives it for a camera it reads directly (X-Capture-Ns, since 2026-12-24); without it the
+delay from exposure to arrival is not known and is not corrected. Each camera's statistics in meta.json say
+which camera program sent it ("version": its X-Camera-Version, None from one that gives none, e.g. before
+2026-12-24) and, with capture times, the median time from capture to arrival ("capture_to_arrival_ms"). The last few seconds of frames are kept in memory, so an
 episode starts at its t0 even though the command arrives a little later.
 """
 
@@ -50,16 +54,23 @@ def emit(ev: str, **fields: Any) -> None:
 
 
 def read_frames(resp: Any):  # type: ignore[no-untyped-def]
-    """Yields the JPEG of each part of a multipart/x-mixed-replace stream (parts carry Content-Length)."""
+    """Yields (JPEG, capture time or None) of each part of a multipart/x-mixed-replace stream (parts carry
+    Content-Length; X-Capture-Ns: monotonic ns, from lab_usb_cams.py)"""
     while True:
-        length = None
+        length = cap = None
         while True:
             line = resp.readline(4096)
             if not line:
                 return
             line = line.strip()
-            if line.lower().startswith(b"content-length:"):
+            low = line.lower()
+            if low.startswith(b"content-length:"):
                 length = int(line.split(b":", 1)[1])
+            elif low.startswith(b"x-capture-ns:"):
+                try:
+                    cap = int(line.split(b":", 1)[1])
+                except ValueError:
+                    cap = None
             elif not line and length is not None:
                 break
         if not 100 <= length <= 8_000_000:
@@ -69,7 +80,7 @@ def read_frames(resp: Any):  # type: ignore[no-untyped-def]
             return
         if not (data[:2] == b"\xff\xd8" and data[-2:] == b"\xff\xd9") and data[:8] != PNG:
             raise ValueError("part is not a JPEG or a PNG")
-        yield data
+        yield data, cap
 
 
 class Camera(threading.Thread):
@@ -79,6 +90,7 @@ class Camera(threading.Thread):
         self.frames = self.dropped = self.connects = 0
         self.last_t: int | None = None
         self.error: str | None = None
+        self.version: str | None = None  # the camera program's X-Camera-Version
 
     def run(self) -> None:
         while not self.stop_ev.is_set():
@@ -86,13 +98,14 @@ class Camera(threading.Thread):
                 with urllib.request.urlopen(self.url, timeout=5.0) as resp:  # GET; nothing else is ever sent
                     self.connects += 1
                     self.error = None
-                    for jpeg in read_frames(resp):
+                    self.version = resp.headers.get("X-Camera-Version")
+                    for jpeg, cap in read_frames(resp):
                         t = time.monotonic_ns()
                         self.frames, self.last_t = self.frames + 1, t
                         if self.out.qsize() > MAX_QUEUE:
                             self.dropped += 1
                         else:
-                            self.out.put(("frame", self.cam, t, jpeg))
+                            self.out.put(("frame", self.cam, t, jpeg, cap, self.version))
                         if self.stop_ev.is_set():
                             return
                 self.error = "stream ended"
@@ -106,7 +119,8 @@ class Episode:
         self.dir, self.t0, self.t1 = directory, t0, None
         self.stop_deadline: float | None = None
         self.files: dict[str, tuple[BinaryIO, TextIO]] = {}
-        self.stats = {c: {"frames": 0, "bytes": 0, "first_t": None, "last_t": None, "max_gap_ms": 0.0} for c in cams}
+        self.stats = {c: {"frames": 0, "bytes": 0, "first_t": None, "last_t": None, "max_gap_ms": 0.0, "version": None} for c in cams}
+        self.delays: dict[str, list[int]] = {c: [] for c in cams}  # arrival minus capture, ns, of the frames with a capture time
         self.past_end: set = set()
         # each camera's last frames, as (t, index file position, video offset, max gap and last t before it): what
         # end_at() needs to take out frames that came in before the stop command but were taken after its t1
@@ -115,7 +129,7 @@ class Episode:
         for c in cams:
             self.files[c] = (None, (directory / f"cam_{c}.frames.jsonl").open("x", encoding="utf-8"))  # type: ignore[assignment]
 
-    def add(self, cam: str, t: int, jpeg: bytes) -> None:
+    def add(self, cam: str, t: int, jpeg: bytes, cap: int | None = None, version: str | None = None) -> None:
         if t < self.t0:
             return
         if self.t1 is not None and t > self.t1:
@@ -126,8 +140,13 @@ class Episode:
             self.video[cam] = self.dir / f"cam_{cam}.{'pngs' if jpeg[:8] == PNG else 'mjpeg'}"
             fv = self.video[cam].open("xb")
             self.files[cam] = (fv, fi)
-        self.recent[cam].append((t, fi.tell(), s["bytes"], s["max_gap_ms"], s["last_t"]))
-        fi.write(json.dumps({"i": s["frames"], "t": t, "off": s["bytes"], "len": len(jpeg)}, separators=(",", ":")) + "\n")
+        self.recent[cam].append((t, fi.tell(), s["bytes"], s["max_gap_ms"], s["last_t"], len(self.delays[cam])))
+        row = {"i": s["frames"], "t": t, "off": s["bytes"], "len": len(jpeg)}
+        if cap is not None:
+            row["cap_t"] = cap
+            self.delays[cam].append(t - cap)
+        s["version"] = version
+        fi.write(json.dumps(row, separators=(",", ":")) + "\n")
         fv.write(jpeg)
         if s["last_t"] is not None:
             s["max_gap_ms"] = max(s["max_gap_ms"], round((t - s["last_t"]) / 1e6, 1))
@@ -145,7 +164,8 @@ class Episode:
                 cut, n = recent.pop(), n + 1
             if cut is None:
                 continue
-            _, pos, off, gap, last = cut
+            _, pos, off, gap, last, nd = cut
+            del self.delays[c][nd:]
             fv, fi = self.files[c]
             fi.flush()
             fi.seek(pos)
@@ -167,9 +187,11 @@ class Episode:
                 self.files[c] = (fv, fi)
             fv.close()
             fi.close()
-        for s in self.stats.values():
+        for c, s in self.stats.items():
             span = (s["last_t"] - s["first_t"]) / 1e9 if s["frames"] > 1 else 0.0
             s["fps"] = round((s["frames"] - 1) / span, 2) if span > 0 else None
+            d = sorted(self.delays[c])
+            s["capture_to_arrival_ms"] = round(d[len(d) // 2] / 1e6, 1) if d else None
         return self.stats
 
     def delete(self) -> None:
@@ -226,10 +248,10 @@ def main(argv: list[str] | None = None) -> int:
             item = None
         now = time.monotonic()
         if item is not None and item[0] == "frame":
-            _, cam, t, jpeg = item
-            ring[cam].append((t, jpeg))
+            _, cam, t, jpeg, cap, version = item
+            ring[cam].append((t, jpeg, cap, version))
             if ep is not None:
-                ep.add(cam, t, jpeg)
+                ep.add(cam, t, jpeg, cap, version)
         elif item is not None:
             c = item[1]
             cmd = c.get("cmd")
@@ -238,8 +260,8 @@ def main(argv: list[str] | None = None) -> int:
                     d = Path(c["dir"])
                     ep = Episode(d, int(c["t0"]), sorted(cams))
                     for cam in sorted(cams):
-                        for t, jpeg in ring[cam]:
-                            ep.add(cam, t, jpeg)
+                        for t, jpeg, cap, version in ring[cam]:
+                            ep.add(cam, t, jpeg, cap, version)
                     emit("started", dir=str(d), t0=ep.t0)
                 except Exception as e:
                     ep = None

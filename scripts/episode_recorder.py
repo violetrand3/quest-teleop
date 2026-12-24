@@ -109,7 +109,7 @@ class EpisodeRecorder:
         with (session_dir / "session.json").open("x", encoding="utf-8") as f:
             json.dump({"format": self.FORMAT, "created_wall": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                        "clock": {"note": "all times are this host's monotonic clock; wall = wall_ns + (t - mono_ns)", "mono_ns": mono, "wall_ns": wall},
-                       "cameras": self.cams, "camera_time": "arrival of the frame on this host; the camera supplies no capture time",
+                       "cameras": self.cams, "camera_time": "t: arrival of the frame on this host; cap_t (when the camera program gives it): when it was taken in from the camera, same clock",
                        "steps_fields": self.STEP_FIELDS, **session_meta}, f, indent=1, default=str)  # fmt: skip
         self._err = (session_dir / "cameras.stderr.txt").open("x", encoding="utf-8")
         cmd = [sys.executable, "-u", str(Path(__file__).with_name("episode_cameras.py"))]
