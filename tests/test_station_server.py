@@ -238,6 +238,24 @@ class Server(unittest.TestCase):
         self.assertIn(f"<td>rejected</td><td>{s}/{e}</td><td>Shamir</td>", log)
         self.assertIn("<a href='/log'>reviewer log</a>", self.get("/")[2].decode())
 
+    def test_a_review_saved_from_the_page_without_reloading_it(self):
+        # issue #142: the page's script posts the same form asking for JSON, and shows the verdict it gets back
+        self.addCleanup(lambda: (self.dir / "reviews" / "nerorec_20261217-211557.json").unlink(missing_ok=True))
+        self.addCleanup(lambda: (self.dir / "reviewers_log.jsonl").unlink(missing_ok=True))
+        s, e = "nerorec_20261217-211557", "episode_0002"
+        H = {**self.as_("Harshad"), "Accept": "application/json", "Origin": self.base}
+        code, headers, body = self.post(f"/review/{s}/{e}", {"verdict": "rejected", "note": "hit <the> rack"}, H)
+        self.assertEqual((code, headers["Content-Type"]), (200, "application/json"))
+        shown = json.loads(body)["html"]
+        self.assertTrue(shown.startswith("<span class='verdict rejected'>Rejected</span> by Harshad, 20"), shown)
+        self.assertTrue(shown.endswith(": “hit &lt;the&gt; rack”"), shown)  # the note escaped
+        self.assertIn(shown, self.get(f"/s/{s}/")[2].decode())  # the same as the page shows after a reload
+        self.assertEqual(json.loads(self.get(f"/api/reviews/{s}")[2])[e]["verdict"], "rejected")
+        # refused as before, whatever it asks for: no key, or another site's page
+        self.assertEqual(self.post(f"/review/{s}/{e}", {"verdict": "accepted"}, {"Accept": "application/json"})[0], 403)
+        self.assertEqual(self.post(f"/review/{s}/{e}", {"verdict": "accepted"}, {**H, "Origin": "http://evil.example"})[0], 403)
+        self.assertEqual(json.loads(self.get(f"/api/reviews/{s}")[2])[e]["verdict"], "rejected")
+
     def test_a_review_that_is_refused(self):
         self.addCleanup(lambda: (self.dir / "reviews" / "nerorec_20261217-211557.json").unlink(missing_ok=True))
         s = "nerorec_20261217-211557"
@@ -291,6 +309,10 @@ class Server(unittest.TestCase):
         self.assertIn("src='/v/nerorec_20261217-211557/episode_0002/view_rs_color.mp4'", text)
         self.assertIn("4 min 07 s", text)
         self.assertIn("Download all 2 videos of this session", text)
+        # issue #142: no video downloads before its demo comes near; the page's script loads the near ones
+        self.assertEqual(text.count("preload='none'"), 2)
+        self.assertNotIn("preload='metadata'", text)
+        self.assertIn(f"<script>{station_server.SESSION_JS}</script>", text)
         self.assertIn("the raw camera recording is here", self.get("/s/nerorec_20261218-010000/")[2].decode())
 
     def test_a_video_can_be_watched_from_any_point(self):
@@ -304,6 +326,9 @@ class Server(unittest.TestCase):
         code, h, body = self.get(p, {"Range": "bytes=-40"})
         self.assertEqual((code, body), (206, VIDEO[-40:]))
         self.assertEqual(self.get(p, {"Range": "bytes=99999-"})[0], 416)
+        # issue #142: the browser keeps it a day, so watching it again or after a reload downloads nothing
+        self.assertEqual(h["Cache-Control"], "private, max-age=86400")
+        self.assertIn("GMT", h["Last-Modified"])
 
     def test_nothing_outside_the_recorded_videos_is_served(self):
         for p in ("/v/nerorec_20261217-211557/episode_0001/meta.json", "/v/..%2F..%2Fsecret.txt/x/view_a.mp4",
