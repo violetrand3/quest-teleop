@@ -194,7 +194,19 @@ was 0.82 m above the desk, 0.2 m behind the arm bases, 29.5 deg down), and the t
 cameras above. The programs are the YAM's, run in the NERO environment on the lab PC:
 
 - `lab_usb_cams.py`: the wrist units (Waveshare AR0144 stereo, both eyes side by side in one 2560x720 MJPG picture;
-  the camera view keeps the left eye) as `left_wrist` (RoboCore's wrist_l) and `right_wrist` (wrist_r);
+  the camera view keeps the left eye) as `left_wrist` (RoboCore's wrist_l) and `right_wrist` (wrist_r). How it reads
+  them is the station's `NERO_CAM_CAPTURE` (config/stations/nero-lab.conf; issue #146):
+  - `ffmpeg` (the default, and every recording before 2026-12-24): ffmpeg decodes each picture and encodes it again.
+    The wrist pictures then arrive about 0.8 s after they were taken, against about 0.06 s for the overhead camera.
+  - `direct`: the camera's own JPEG is read from the kernel, the newest picture each time, without that delay. Each
+    recorded wrist frame then also has `cap_t` in `cam_<camera>.frames.jsonl`: when the PC received the picture from
+    the camera (the kernel's timestamp), on the same clock as `t` and the robot rows. `cap_t` does **not** include the
+    exposure nor the camera's own processing before it sends the picture: the picture was taken somewhat before it.
+    `t` is still when the recorder got the frame.
+  Each camera's entry in a demo's `meta.json` says which it was: `version` (`lab_usb_cams/v4l2-direct-1`,
+  `lab_usb_cams/ffmpeg-1`, or `null` from a camera program before 2026-12-24) and `capture_to_arrival_ms` (the
+  median of `t - cap_t` in the demo, within the PC only). A change of `NERO_CAM_CAPTURE` restarts the wrist cameras'
+  program at the next session;
 - `lab_rgbd.py`: the D415's colour and depth (it works with any RealSense; the D415 has no accelerometer, so
   `--describe` prints its lens only; the D455's could not be opened on the lab PC, and its tilt in
   web/depth_camera_nero.json was fitted to the desk and the wall in its depth picture: both gave 53 deg);

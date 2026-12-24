@@ -16,14 +16,15 @@ Per camera and episode:
     cam_<name>.mjpeg          the JPEG frames exactly as the camera wall sent them, back to back
     cam_<name>.pngs           the same for a camera that sends PNG (rs_depth: 16-bit distances, lab_rgbd.py)
     cam_<name>.frames.jsonl   one line per frame: {"i": index, "t": monotonic ns, "off": byte offset, "len": bytes}
-                              and "cap_t" (monotonic ns) when the camera program gives a capture time
+                              and "cap_t" (monotonic ns) when the camera program gives the time the PC received it
 
 "t" is THIS host's monotonic clock when the last byte of the frame arrived. It is the same clock as the
-robot rows of the episode. "cap_t", on the same clock, is when the frame was taken in from the camera:
-lab_usb_cams.py gives it for a camera it reads directly (X-Capture-Ns, since 2026-12-24); without it the
-delay from exposure to arrival is not known and is not corrected. Each camera's statistics in meta.json say
+robot rows of the episode. "cap_t", on the same clock, is when the PC received the frame from the camera
+(the kernel's timestamp; lab_usb_cams.py gives it for a camera it reads directly, X-Capture-Ns, since
+2026-12-24). It does NOT include the exposure nor the camera's own processing before it sends the frame, so
+the frame was taken somewhat before cap_t. Without cap_t the delay is not known and is not corrected. Each camera's statistics in meta.json say
 which camera program sent it ("version": its X-Camera-Version, None from one that gives none, e.g. before
-2026-12-24) and, with capture times, the median time from capture to arrival ("capture_to_arrival_ms"). The last few seconds of frames are kept in memory, so an
+2026-12-24) and, with capture times, the median time from cap_t to t ("capture_to_arrival_ms": within this PC only, not from the exposure). The last few seconds of frames are kept in memory, so an
 episode starts at its t0 even though the command arrives a little later.
 """
 

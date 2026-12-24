@@ -109,6 +109,10 @@ case "$NERO" in 1)
   # NERO_CAM_CTRLS changes either (the order matters: manual exposure before its time).
   W="power_line_frequency:1,backlight_compensation:0,exposure_auto:1,exposure_absolute:4,gain:0,brightness:0"
   YAM_CAM_CTRLS=${NERO_CAM_CTRLS-left_wrist=$W right_wrist=$W}
+  # How the wrist units are read (issue #146): ffmpeg (decoded and encoded again: their pictures arrive about 0.8 s
+  # late, as in every recording before) or direct (their own JPEG, from the kernel, with the time the PC received each).
+  # The station's file sets it (config/stations/nero-lab.conf), so a robot model trained on one kind gets that kind.
+  USB_CAPTURE=${NERO_CAM_CAPTURE:-ffmpeg}
   YAM_STEREO=${NERO_STEREO-depth}
   export YAM_HEADSET=${NERO_HEADSET:-web} YAM_DEPTH_CAMERA=depth_camera_nero.json
   CAM_PY=$YAM_PYTHON; CAM_ENV="PATH=\$HOME/$LAB_DIR/.venv-nero/bin:\$PATH"
@@ -555,7 +559,9 @@ server_start_program() {   # <session> <confirmation file> [rec]: TELEOP_SERVER_
   die "the lab program did not start (no pid)"
 }
 ensure_usb_cams() {   # the YAM cameras' on-demand server on the lab host, with the cameras of YAM_USB_CAMS
-  local want="--port $YAM_USB_PORT --capture direct" c   # --capture: also replaces a server from before 2026-12-24 (ffmpeg, 0.8 s late)
+  local want="--port $YAM_USB_PORT" c
+  case "${USB_CAPTURE:=ffmpeg}" in ffmpeg) ;; direct) want="$want --capture direct";;   # a changed command line: started anew
+    *) die "NERO_CAM_CAPTURE must be ffmpeg or direct (config/stations/nero-lab.conf), not '$USB_CAPTURE'";; esac
   for c in $YAM_USB_CAMS; do want="$want --cam $c"; done
   for c in $YAM_CAM_CTRLS; do want="$want --ctrl $c"; done
   [ "$CAM_FPS" = 15 ] || want="$want --out-fps $CAM_FPS"   # the webcams give 30; the server passes on at most this many

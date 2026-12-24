@@ -11,12 +11,15 @@ empty and the camera is tried again every few seconds. Bound to 127.0.0.1 only; 
   GET /stream/<name>   multipart MJPEG (each part with Content-Length)
   GET /stats           JSON counters
 
-Two ways to read a camera (--capture):
+Two ways to read a camera (--capture; the NERO station's setting NERO_CAM_CAPTURE):
+  ffmpeg  (the default) ffmpeg decodes each camera's pictures and encodes them again. The NERO wrist pictures then
+          arrive about 0.8 s after they were taken (measured 2026-12-24); every recording before was made so.
   direct  a camera that gives MJPEG at the size served is read straight from the kernel (V4L2, a few memory-mapped
           buffers, always the newest picture), and its pictures are passed on as the camera made them. Each part
-          then also carries X-Capture-Ns: when the kernel took the picture in, on this PC's monotonic clock (the
-          recorder's clock). Since 2026-12-24: through ffmpeg the NERO wrist pictures came about 0.8 s late.
-  ffmpeg  the other cameras (another format, or a smaller size served): ffmpeg converts them, with no capture time.
+          then also carries X-Capture-Ns: when this PC received the picture (the kernel's timestamp, as the picture
+          began to come in over USB), on this PC's monotonic clock, the recorder's. It does not include the exposure
+          nor the camera's own processing before it sends the picture. Other cameras (another format, or a smaller
+          size served) still go through ffmpeg, with no such time.
 The stream's X-Camera-Version header says which (VERSION_DIRECT, VERSION_FFMPEG), so recordings can tell them apart.
 """
 
@@ -413,9 +416,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out-width", type=int, default=960, help="width of the pictures served when a camera does not give its own")
     ap.add_argument("--out-fps", type=int, default=15, help="at most this many pictures a second per camera")
     ap.add_argument("--quality", type=int, default=5, help="ffmpeg's JPEG scale: 2 best, 31 worst")
-    ap.add_argument("--capture", choices=("direct", "ffmpeg"), default="direct",
-                    help="direct (default): a camera that gives MJPEG at the size served is read from the kernel, with "
-                         "each picture's capture time; ffmpeg: every camera through ffmpeg, as before 2026-12-24")
+    ap.add_argument("--capture", choices=("direct", "ffmpeg"), default="ffmpeg",
+                    help="ffmpeg (default): every camera through ffmpeg, as before 2026-12-24; direct: a camera that gives "
+                         "MJPEG at the size served is read from the kernel, with the time this PC received each picture")
     ap.add_argument("--duration", type=float, help="exit after this many seconds")
     args = ap.parse_args(argv)
     try:

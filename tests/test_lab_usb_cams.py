@@ -8,6 +8,8 @@ from __future__ import annotations
 import json
 import mmap
 import os
+import re
+import subprocess
 import sys
 import tempfile
 import threading
@@ -206,6 +208,37 @@ class DirectServerTests(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+
+class LauncherTests(unittest.TestCase):
+    """scripts/teleop starts the wrist cameras' program as the station's NERO_CAM_CAPTURE says (issue #146): its own
+    ensure_usb_cams, run here with stand-ins for the commands on the lab PC (nothing is started)"""
+
+    def start_line(self, capture: str | None) -> tuple[int, str]:
+        body = re.search(r"^ensure_usb_cams\(\) \{.*?^\}", (ROOT / "scripts" / "teleop").read_text(), re.S | re.M).group(0)
+        script = ("lab() { case \"$1\" in pgrep*) return 1;; esac; printf '%s\\n' \"$1\"; }\n"  # nothing runs there yet
+                  "die() { echo \"DIE $*\"; exit 3; }\n" + body + "\n"
+                  "YAM_USB_PORT=28097 YAM_USB_CAMS=left_wrist=/dev/video0,2560x720,30,mjpeg,2560 YAM_CAM_CTRLS= CAM_FPS=15 "
+                  "RN=NERO CAM_ENV= CAM_PY=python3 LAB_DIR=x\n" + (f"USB_CAPTURE={capture}\n" if capture is not None else "")
+                  + "ensure_usb_cams\n")
+        r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
+        return r.returncode, r.stdout
+
+    def test_ffmpeg_unless_the_station_says_direct(self) -> None:
+        for capture in (None, "ffmpeg"):
+            code, out = self.start_line(capture)
+            self.assertEqual(code, 0, out)
+            self.assertIn("scripts/lab_usb_cams.py --port 28097 --cam left_wrist=", out)  # the command line of before
+            self.assertNotIn("--capture", out)
+        code, out = self.start_line("direct")
+        self.assertIn("scripts/lab_usb_cams.py --port 28097 --capture direct --cam", out)
+        code, out = self.start_line("fast")
+        self.assertEqual(code, 3)
+        self.assertIn("NERO_CAM_CAPTURE must be ffmpeg or direct", out)
+
+    def test_the_nero_station_sets_it(self) -> None:
+        self.assertRegex((ROOT / "config" / "stations" / "nero-lab.conf").read_text(), r"(?m)^NERO_CAM_CAPTURE=ffmpeg\b")
+        self.assertIn("USB_CAPTURE=${NERO_CAM_CAPTURE:-ffmpeg}", (ROOT / "scripts" / "teleop").read_text())
 
 
 if __name__ == "__main__":
