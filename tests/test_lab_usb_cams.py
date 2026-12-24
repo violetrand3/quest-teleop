@@ -316,38 +316,70 @@ class LauncherTests(unittest.TestCase):
     """scripts/teleop starts the wrist cameras' program as the station's NERO_CAM_CAPTURE says (issue #146): its own
     ensure_usb_cams, run here with stand-ins for the commands on the lab PC (nothing is started)"""
 
-    def start_line(self, capture: str | None, stats_rc: int = 0) -> tuple[int, str]:
+    def start_line(self, capture: str | None, running: bool = False, versions_after: int = 0, ours_on_port: bool = True) -> tuple[int, str]:
+        """running: a program with the wanted command line runs; versions_after: /stats names a version from this
+        call on (1: already the first; 0: never); ours_on_port: the port is free or held by our program"""
         body = re.search(r"^ensure_usb_cams\(\) \{.*?^\}", (ROOT / "scripts" / "teleop").read_text(), re.S | re.M).group(0)
-        script = (f"lab() {{ case \"$1\" in pgrep*) return 1;; curl*) return {stats_rc};; esac; printf '%s\\n' \"$1\"; }}\n"  # nothing runs there yet
-                  "die() { echo \"DIE $*\"; exit 3; }\n" + body + "\n"
+        stub = ("n=0\nlab() { case \"$1\" in\n"
+                f"  pgrep*) return {0 if running else 1};;\n"
+                f"  *curl*) n=$((n+1)); [ {versions_after} -gt 0 ] && [ $n -ge {versions_after} ] && return 0; echo \"STATS $n\"; return 1;;\n"
+                f"  *'ss -ltnp'*) return {0 if ours_on_port else 1};;\n"
+                "  esac; printf '%s\\n' \"$1\"; }\n")
+        script = (stub + "die() { echo \"DIE $*\"; exit 3; }\n" + body + "\n"
                   "YAM_USB_PORT=28097 YAM_USB_CAMS=left_wrist=/dev/video0,2560x720,30,mjpeg,2560 YAM_CAM_CTRLS= CAM_FPS=15 "
                   "RN=NERO CAM_ENV= CAM_PY=python3 LAB_DIR=x\n" + (f"USB_CAPTURE={capture}\n" if capture is not None else "")
-                  + "ensure_usb_cams\n")
+                  + "ensure_usb_cams\necho CONTINUES\n")
         r = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=10)
         return r.returncode, r.stdout
 
     def test_ffmpeg_unless_the_station_says_direct(self) -> None:
         for capture in (None, "ffmpeg"):
-            code, out = self.start_line(capture)
+            code, out = self.start_line(capture, versions_after=1)
             self.assertEqual(code, 0, out)
             self.assertIn("scripts/lab_usb_cams.py --port 28097 --cam left_wrist=", out)  # the command line of before
             self.assertNotIn("--capture", out)
-        code, out = self.start_line("direct")
+        code, out = self.start_line("direct", versions_after=1)
         self.assertIn("scripts/lab_usb_cams.py --port 28097 --capture direct --cam", out)
         code, out = self.start_line("fast")
         self.assertEqual(code, 3)
         self.assertIn("NERO_CAM_CAPTURE must be ffmpeg or direct", out)
 
-    def test_no_gap_on_the_port_and_another_program_on_it_stops_the_start(self) -> None:
-        code, out = self.start_line("ffmpeg")
+    def test_ours_with_its_version_is_kept(self) -> None:
+        code, out = self.start_line("ffmpeg", running=True, versions_after=1)
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("pkill", out)
+        self.assertNotIn("nohup", out)
+        self.assertIn("CONTINUES", out)
+
+    def test_an_old_program_with_the_same_command_line_and_no_version_is_restarted_once(self) -> None:
+        # as on the station before this change: same command line, no version in /stats (the first check)
+        code, out = self.start_line("ffmpeg", running=True, versions_after=2)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(sum("pkill" in ln for ln in out.splitlines()), 1)
+        self.assertEqual(sum("nohup" in ln for ln in out.splitlines()), 1)
+        self.assertIn("CONTINUES", out)
+
+    def test_no_gap_on_the_port_and_only_ours_is_stopped(self) -> None:
+        code, out = self.start_line("ffmpeg", versions_after=1)
         self.assertEqual(code, 0, out)
         stop, start = [ln for ln in out.splitlines() if "pkill" in ln or "nohup" in ln]
+        self.assertIn("pkill -f -- '-u [s]cripts/lab_usb_cams.py --port 28097 '", stop)  # not a copy run from elsewhere
         self.assertIn("|| break", stop)  # waits only until the port is free, then ours starts at once
         self.assertNotIn("sleep 0.5", stop)
         self.assertIn("&& break", start)
-        code, out = self.start_line("ffmpeg", stats_rc=1)  # the port answers without our version: a watchdog's copy
+
+    def test_another_program_on_the_port_is_left_alone_and_stops_the_session(self) -> None:
+        code, out = self.start_line("ffmpeg", ours_on_port=False)  # e.g. a camera watchdog's copy
         self.assertEqual(code, 3)
         self.assertIn("served by another program", out)
+        self.assertNotIn("pkill", out)
+        self.assertNotIn("CONTINUES", out)
+
+    def test_a_restart_that_never_gives_a_version_stops_the_session(self) -> None:
+        code, out = self.start_line("ffmpeg", running=True, versions_after=0)
+        self.assertEqual(code, 3)
+        self.assertIn("served by another program", out)
+        self.assertNotIn("CONTINUES", out)
 
     def test_the_nero_station_sets_it(self) -> None:
         self.assertRegex((ROOT / "config" / "stations" / "nero-lab.conf").read_text(), r"(?m)^NERO_CAM_CAPTURE=ffmpeg\b")
