@@ -180,14 +180,14 @@ class EpisodeRecorderTests(unittest.TestCase):
         d.mkdir()
         e = ec.Episode(d, 0, ["wrist", "old"])
         for t in (100_000_000, 166_000_000, 233_000_000):
-            e.add("wrist", t, jpeg, t - 40_000_000, "lab_usb_cams/v4l2-direct-1")
+            e.add("wrist", t, jpeg, t - 40_000_000, "lab_usb_cams/v4l2-direct-2")
             e.add("old", t, jpeg)
         e.end_at(200_000_000)
         stats = e.close()
         rows = ei.rows(d / "cam_wrist.frames.jsonl")
         self.assertEqual([(r["t"], r["cap_t"]) for r in rows], [(100_000_000, 60_000_000), (166_000_000, 126_000_000)])
         self.assertNotIn("cap_t", ei.rows(d / "cam_old.frames.jsonl")[0])
-        self.assertEqual((stats["wrist"]["version"], stats["wrist"]["capture_to_arrival_ms"]), ("lab_usb_cams/v4l2-direct-1", 40.0))
+        self.assertEqual((stats["wrist"]["version"], stats["wrist"]["capture_to_arrival_ms"]), ("lab_usb_cams/v4l2-direct-2", 40.0))
         self.assertEqual((stats["old"]["version"], stats["old"]["capture_to_arrival_ms"]), (None, None))  # a program from before
 
     def test_frames_taken_after_the_end_are_taken_out_when_the_stop_command_comes(self) -> None:

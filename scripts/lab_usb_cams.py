@@ -15,8 +15,11 @@ Two ways to read a camera (--capture; the NERO station's setting NERO_CAM_CAPTUR
   ffmpeg  (the default) ffmpeg decodes each camera's pictures and encodes them again. The NERO wrist pictures then
           arrive about 0.8 s after they were taken (measured 2026-12-24); every recording before was made so.
   direct  a camera that gives MJPEG at the size served is read straight from the kernel (V4L2, a few memory-mapped
-          buffers, always the newest picture), and its pictures are passed on as the camera made them. Each part
-          then also carries X-Capture-Ns: when this PC received the picture (the kernel's timestamp, as the picture
+          buffers, always the newest picture). Each picture passed on is decoded and encoded again with OpenCV, in
+          one thread, at --direct-quality (the camera's own JPEGs were 260 KB, 4.4 times today's 59 KB; at 50
+          they are about 60 KB, ~7 ms each); only the pictures passed on, the newest each time, never a queue;
+          one that cannot be decoded is skipped and counted (/stats: decode_failed). Each part
+          then also carries X-Capture-Ns, the original picture's: when this PC received the picture (the kernel's timestamp, as the picture
           began to come in over USB), on this PC's monotonic clock, the recorder's. It does not include the exposure
           nor the camera's own processing before it sends the picture. Other cameras (another format, or a smaller
           size served) still go through ffmpeg, with no such time.
@@ -45,7 +48,9 @@ GRACE_S = 3.0
 RETRY_S = 3.0
 STALL_S = 5.0  # a camera read directly that sends nothing for this long is let go and tried again
 SOI, EOI = b"\xff\xd8", b"\xff\xd9"
-VERSION_DIRECT = "lab_usb_cams/v4l2-direct-1"  # the camera's own JPEG, read from the kernel, with its capture time
+VERSION_DIRECT = "lab_usb_cams/v4l2-direct-2"  # read from the kernel, with its capture time, encoded again by OpenCV
+# (v4l2-direct-1, the camera's own JPEGs passed on as they were, was only ever run in a test, 2026-12-25)
+LAG_KEEP = 150  # the last this many pictures served: /stats lag_ms, from the capture time to being served
 VERSION_FFMPEG = "lab_usb_cams/ffmpeg-1"  # through ffmpeg (how every camera was read before 2026-12-24)
 
 
@@ -203,12 +208,15 @@ class Camera(threading.Thread):
     """One camera: ffmpeg runs while the stream is watched; only the newest picture is kept."""
 
     def __init__(self, name: str, cmd: list[str], dev: str = "", ctrls: list[tuple[str, int]] | None = None,
-                 direct: tuple[int, int, int, int] | None = None, opener=V4l2):  # noqa: ANN001
-        """cmd: ffmpeg's command line; direct: (width, height, camera fps, fps served) to read the camera directly instead"""
+                 direct: tuple[int, int, int, int] | None = None, opener=V4l2, recode=None):  # noqa: ANN001
+        """cmd: ffmpeg's command line; direct: (width, height, camera fps, fps served) to read the camera directly instead;
+        recode: JPEG -> JPEG or None (make_recoder), for each picture passed on in direct mode (None: as the camera made it)"""
         super().__init__(daemon=True)
         self.name_, self.cmd = name, cmd
         self.dev, self.ctrls, self.ctrl_note = dev, ctrls or [], ""
-        self.direct, self.opener = direct, opener
+        self.direct, self.opener, self.recode = direct, opener, recode
+        self.decode_failed = 0
+        self.lags_ms: list[float] = []  # from the capture time to being served, the last LAG_KEEP pictures
         self.version = VERSION_DIRECT if direct else VERSION_FFMPEG
         self.cv = threading.Condition()
         self.frame: bytes | None = None
@@ -247,6 +255,8 @@ class Camera(threading.Thread):
                 print(f"{self.name_}: {self.ctrl_note}", flush=True)
         self.frames += 1
         self.note = "running"
+        if cap_ns is not None:
+            self.lags_ms = (self.lags_ms + [(time.monotonic_ns() - cap_ns) / 1e6])[-LAG_KEEP:]
         with self.cv:
             self.frame, self.cap_ns = jpeg, cap_ns
             self.seq += 1
@@ -325,6 +335,11 @@ class Camera(threading.Thread):
                 if last_pub is not None and t - last_pub < 0.75 * period:
                     continue  # the camera gives more pictures a second than are served: the next one
                 last_pub = t
+                if self.recode is not None:
+                    jpeg = self.recode(jpeg)  # then the newest again: what came in meanwhile waits in the kernel, the older dropped
+                    if jpeg is None:
+                        self.decode_failed += 1
+                        continue
                 self._publish(jpeg, cap, got)
                 got += 1
         except OSError as e:
@@ -343,6 +358,12 @@ class Camera(threading.Thread):
             self.note = "idle (nobody watching): the camera is free"
 
 
+def direct_stats(c: Camera) -> dict:
+    lags = sorted(c.lags_ms)
+    lag = {"median": round(lags[len(lags) // 2], 1), "max": round(lags[-1], 1), "n": len(lags)} if lags else None
+    return {"decode_failed": c.decode_failed, "lag_ms": lag}
+
+
 def make_handler(cams: dict[str, Camera]) -> type:
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -351,7 +372,8 @@ def make_handler(cams: dict[str, Camera]) -> type:
             p = self.path.split("?")[0]
             if p == "/stats":
                 body = json.dumps({k: {"clients": c.clients, "frames": c.frames, "starts": c.starts, "failures": c.failures,
-                                       "note": c.note, **({"version": c.version} if getattr(c, "version", None) else {}), **({"info": c.info} if getattr(c, "info", None) else {})} for k, c in cams.items()}).encode()  # fmt: skip
+                                       "note": c.note, **({"version": c.version} if getattr(c, "version", None) else {}),
+                                       **(direct_stats(c) if getattr(c, "direct", None) else {}), **({"info": c.info} if getattr(c, "info", None) else {})} for k, c in cams.items()}).encode()  # fmt: skip
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
@@ -402,6 +424,25 @@ def parse_cam(item: str) -> tuple[str, str, str, int, str, int | None]:
     return m.group(1), m.group(2), m.group(3), int(m.group(4)), m.group(5), int(m.group(6)) if m.group(6) else None
 
 
+def make_recoder(quality: int):  # noqa: ANN201
+    """-> a function: JPEG bytes -> the picture encoded again at quality (OpenCV, one thread), or None if it cannot be
+    decoded. Raises ImportError without OpenCV."""
+    import cv2  # noqa: PLC0415  (only direct mode needs it)
+    import numpy as np  # noqa: PLC0415
+
+    cv2.setNumThreads(1)
+    params = [cv2.IMWRITE_JPEG_QUALITY, int(quality)]
+
+    def recode(jpeg: bytes) -> bytes | None:
+        im = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+        if im is None:
+            return None
+        ok, buf = cv2.imencode(".jpg", im, params)
+        return buf.tobytes() if ok else None
+
+    return recode
+
+
 def direct_read(size: str, fps: int, fmt: str, out_width: int, out_fps: int) -> tuple[int, int, int, int] | None:
     """(width, height, camera fps, fps served) when the camera can be read directly: it gives MJPEG at the width served"""
     w, h = (int(x) for x in size.split("x"))
@@ -419,6 +460,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--capture", choices=("direct", "ffmpeg"), default="ffmpeg",
                     help="ffmpeg (default): every camera through ffmpeg, as before 2026-12-24; direct: a camera that gives "
                          "MJPEG at the size served is read from the kernel, with the time this PC received each picture")
+    ap.add_argument("--direct-quality", type=int, default=50,
+                    help="direct mode: the JPEG quality the pictures are encoded again at (OpenCV, 0-100); 50: about 60 KB "
+                         "for the NERO wrist cameras' 2560x720, as through ffmpeg")
     ap.add_argument("--duration", type=float, help="exit after this many seconds")
     args = ap.parse_args(argv)
     try:
@@ -430,8 +474,16 @@ def main(argv: list[str] | None = None) -> int:
     if not specs:
         print("error: no --cam given", file=sys.stderr)
         return 2
+    recode = None
+    if args.capture == "direct":
+        try:
+            recode = make_recoder(args.direct_quality)
+        except ImportError:
+            print("error: --capture direct needs OpenCV (cv2) in this Python", file=sys.stderr)
+            return 2
     cams = {n: Camera(n, ffmpeg_cmd(dev, size, fps, fmt, w or args.out_width, args.quality, args.out_fps), dev, ctrls.get(n),
-                      direct_read(size, fps, fmt, w or args.out_width, args.out_fps) if args.capture == "direct" else None)
+                      direct_read(size, fps, fmt, w or args.out_width, args.out_fps) if args.capture == "direct" else None,
+                      recode=recode)
             for n, dev, size, fps, fmt, w in specs}  # fmt: skip
     srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(cams))
     srv.daemon_threads = True

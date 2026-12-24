@@ -5,6 +5,7 @@ each picture's capture time. Runs anywhere (a stand-in program plays ffmpeg, a s
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import mmap
 import os
@@ -210,13 +211,114 @@ class DirectServerTests(unittest.TestCase):
             srv.server_close()
 
 
+class FreeRunningV4l2:
+    """a camera read directly that runs on its own at 30 a second: newest() gives the newest picture at that moment
+    (picture n taken at n/30 s), as V4l2.newest does by draining the kernel's queue"""
+
+    t0 = None
+
+    def __init__(self, dev: str, width: int, height: int, fps: int) -> None:
+        FreeRunningV4l2.t0 = FreeRunningV4l2.t0 or time.monotonic_ns()
+        self.last = -1
+
+    def newest(self, timeout: float):  # noqa: ANN201
+        while True:
+            n = (time.monotonic_ns() - self.t0) * 30 // 1_000_000_000
+            if n != self.last:
+                self.last = n
+                return PIC(b"pic%d" % n), self.t0 + n * 1_000_000_000 // 30
+            time.sleep(0.003)
+
+    def close(self) -> None:
+        pass
+
+
+class RecodeTests(unittest.TestCase):
+    """direct mode encodes each picture passed on again (issue #146, the reviewer's option 1), with a stand-in encoder"""
+
+    def serve(self, recode, n_parts: int = 16, snap=lambda: None):  # noqa: ANN001, ANN201
+        cam = uc.Camera("left_wrist", ["false"], "/dev/null", direct=(2560, 720, 30, 15), opener=FreeRunningV4l2, recode=recode)
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), uc.make_handler({"left_wrist": cam}))
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        try:
+            r = urllib.request.urlopen(base + "/stream/left_wrist", timeout=5)
+            got, t0 = b"", time.monotonic()
+            while got.count(b"Content-Length") < n_parts and time.monotonic() - t0 < 10:
+                got += r.read1(4096)
+            stats = json.loads(urllib.request.urlopen(base + "/stats", timeout=5).read())["left_wrist"]
+            stats["snap"] = snap()
+            r.close()
+            parts = []  # (capture ns, body)
+            for chunk in got.split(b"--f")[1:]:
+                head, _, body = chunk.partition(b"\r\n\r\n")
+                cap = [int(x.split(b":")[1]) for x in head.split(b"\r\n") if x.startswith(b"X-Capture-Ns:")]
+                if cap and body:
+                    parts.append((cap[0], body))
+            return parts, stats
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_only_the_pictures_passed_on_are_encoded_again_and_keep_their_capture_time(self) -> None:
+        calls = []
+
+        def recode(jpeg: bytes) -> bytes:
+            calls.append(jpeg)
+            return PIC(b"again:" + jpeg)
+
+        parts, stats = self.serve(recode, snap=lambda: len(calls))
+        self.assertGreaterEqual(len(parts), 15)
+        self.assertLessEqual(stats["snap"], stats["frames"] + 1)  # one per picture served (15 a second), not the camera's 30
+        for cap, body in parts:
+            self.assertIn(b"again:", body)
+            n = int(re.search(rb"pic(\d+)", body).group(1))
+            self.assertEqual(cap, FreeRunningV4l2.t0 + n * 1_000_000_000 // 30)  # the original picture's capture time
+        self.assertEqual(stats["version"], "lab_usb_cams/v4l2-direct-2")
+        self.assertEqual(stats["decode_failed"], 0)
+        self.assertLess(stats["lag_ms"]["median"], 200)
+
+    def test_a_slow_encoder_skips_to_the_newest_and_never_builds_a_queue(self) -> None:
+        def slow(jpeg: bytes) -> bytes:
+            time.sleep(0.2)  # 6 camera pictures go by
+            return jpeg
+
+        parts, stats = self.serve(slow, n_parts=8)
+        nums = [int(re.search(rb"pic(\d+)", b).group(1)) for _, b in parts]
+        self.assertTrue(all(b - a >= 5 for a, b in zip(nums, nums[1:])), nums)  # the newest each time
+        self.assertLess(stats["lag_ms"]["max"], 350)  # the capture-to-served time does not grow
+
+    def test_a_picture_that_cannot_be_decoded_is_skipped_and_counted(self) -> None:
+        k = []
+
+        def flaky(jpeg: bytes) -> bytes | None:
+            k.append(1)
+            return None if len(k) % 3 == 0 else jpeg
+
+        parts, stats = self.serve(flaky)
+        self.assertGreaterEqual(len(parts), 15)
+        self.assertGreater(stats["decode_failed"], 0)
+        self.assertTrue(all(b.startswith(b"\xff\xd8") for _, b in parts))
+
+    @unittest.skipUnless(importlib.util.find_spec("cv2"), "needs OpenCV")
+    def test_the_opencv_encoder(self) -> None:
+        import cv2  # noqa: PLC0415
+        import numpy as np  # noqa: PLC0415
+
+        ok, jpeg = cv2.imencode(".jpg", np.full((720, 2560, 3), 128, np.uint8), [cv2.IMWRITE_JPEG_QUALITY, 95])
+        again = uc.make_recoder(50)(jpeg.tobytes())
+        self.assertTrue(again.startswith(b"\xff\xd8") and again.endswith(b"\xff\xd9"))
+        self.assertIsNone(uc.make_recoder(50)(b"\xff\xd8 not a picture \xff\xd9"))
+
+
 class LauncherTests(unittest.TestCase):
     """scripts/teleop starts the wrist cameras' program as the station's NERO_CAM_CAPTURE says (issue #146): its own
     ensure_usb_cams, run here with stand-ins for the commands on the lab PC (nothing is started)"""
 
-    def start_line(self, capture: str | None) -> tuple[int, str]:
+    def start_line(self, capture: str | None, stats_rc: int = 0) -> tuple[int, str]:
         body = re.search(r"^ensure_usb_cams\(\) \{.*?^\}", (ROOT / "scripts" / "teleop").read_text(), re.S | re.M).group(0)
-        script = ("lab() { case \"$1\" in pgrep*) return 1;; esac; printf '%s\\n' \"$1\"; }\n"  # nothing runs there yet
+        script = (f"lab() {{ case \"$1\" in pgrep*) return 1;; curl*) return {stats_rc};; esac; printf '%s\\n' \"$1\"; }}\n"  # nothing runs there yet
                   "die() { echo \"DIE $*\"; exit 3; }\n" + body + "\n"
                   "YAM_USB_PORT=28097 YAM_USB_CAMS=left_wrist=/dev/video0,2560x720,30,mjpeg,2560 YAM_CAM_CTRLS= CAM_FPS=15 "
                   "RN=NERO CAM_ENV= CAM_PY=python3 LAB_DIR=x\n" + (f"USB_CAPTURE={capture}\n" if capture is not None else "")
@@ -235,6 +337,17 @@ class LauncherTests(unittest.TestCase):
         code, out = self.start_line("fast")
         self.assertEqual(code, 3)
         self.assertIn("NERO_CAM_CAPTURE must be ffmpeg or direct", out)
+
+    def test_no_gap_on_the_port_and_another_program_on_it_stops_the_start(self) -> None:
+        code, out = self.start_line("ffmpeg")
+        self.assertEqual(code, 0, out)
+        stop, start = [ln for ln in out.splitlines() if "pkill" in ln or "nohup" in ln]
+        self.assertIn("|| break", stop)  # waits only until the port is free, then ours starts at once
+        self.assertNotIn("sleep 0.5", stop)
+        self.assertIn("&& break", start)
+        code, out = self.start_line("ffmpeg", stats_rc=1)  # the port answers without our version: a watchdog's copy
+        self.assertEqual(code, 3)
+        self.assertIn("served by another program", out)
 
     def test_the_nero_station_sets_it(self) -> None:
         self.assertRegex((ROOT / "config" / "stations" / "nero-lab.conf").read_text(), r"(?m)^NERO_CAM_CAPTURE=ffmpeg\b")

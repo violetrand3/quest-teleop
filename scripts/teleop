@@ -565,11 +565,17 @@ ensure_usb_cams() {   # the YAM cameras' on-demand server on the lab host, with 
   for c in $YAM_USB_CAMS; do want="$want --cam $c"; done
   for c in $YAM_CAM_CTRLS; do want="$want --ctrl $c"; done
   [ "$CAM_FPS" = 15 ] || want="$want --out-fps $CAM_FPS"   # the webcams give 30; the server passes on at most this many
-  lab "pgrep -af '[l]ab_usb_cams.py' | grep -qF -- '$want'" && return 0
-  echo "starting the $RN cameras on the lab host (each is opened only while it is watched)"
-  lab "pkill -f '[l]ab_usb_cams.py --port $YAM_USB_PORT '; sleep 0.5; true"   # its own call: the next one names the program, and pkill -f must not match its own shell
-  lab "cd ~/$LAB_DIR && mkdir -p logs && ($CAM_ENV nohup setsid $CAM_PY -u scripts/lab_usb_cams.py $want > logs/usb_cams_\$(date +%H%M%S).log 2>&1 < /dev/null &); sleep 1.5; ss -ltn | grep -q '127.0.0.1:$YAM_USB_PORT '" \
-    || die "the $RN cameras did not start on the lab host"
+  if ! lab "pgrep -af '[l]ab_usb_cams.py' | grep -qF -- '$want'"; then
+    echo "starting the $RN cameras on the lab host (each is opened only while it is watched)"
+    # No gap on the port: on the NERO station a camera watchdog starts its own copy (it turns the pictures 180 degrees)
+    # when nothing has listened there for about 15 s. Stopped, the port free, ours started and listening: about a second.
+    lab "pkill -f '[l]ab_usb_cams.py --port $YAM_USB_PORT '; for i in \$(seq 25); do ss -ltn | grep -q '127.0.0.1:$YAM_USB_PORT ' || break; sleep 0.2; done; true"   # its own call: the next one names the program, and pkill -f must not match its own shell
+    lab "cd ~/$LAB_DIR && mkdir -p logs && ($CAM_ENV nohup setsid $CAM_PY -u scripts/lab_usb_cams.py $want > logs/usb_cams_\$(date +%H%M%S).log 2>&1 < /dev/null &); for i in \$(seq 25); do ss -ltn | grep -q '127.0.0.1:$YAM_USB_PORT ' && break; sleep 0.2; done; ss -ltn | grep -q '127.0.0.1:$YAM_USB_PORT '" \
+      || die "the $RN cameras did not start on the lab host"
+  fi
+  # whoever serves the port must be this program: its /stats names its version (a watchdog's copy does not)
+  lab "curl -s --max-time 3 http://127.0.0.1:$YAM_USB_PORT/stats | grep -q '\"version\": \"lab_usb_cams/'" \
+    || die "the $RN cameras' port $YAM_USB_PORT is served by another program than scripts/lab_usb_cams.py (a camera watchdog's copy turns the pictures 180 degrees): stop it on the lab host, then start again"
 }
 ensure_rgbd() {   # YAM_STEREO=depth: the RealSense colour-and-depth server on the lab host (it too opens the camera only while watched)
   case "${YAM_STEREO:-}" in depth|depth2) ;; *) return 0;; esac
