@@ -1017,6 +1017,7 @@ Look at the arms. Nothing else was started; an arm that moved holds where it is 
     arm=${2:-}; to=${3:-}
     case "$arm" in left|right) ;; *) die "usage: scripts/teleop nero-go left|right <spot>|home   (scripts/teleop nero-routes lists the saved routes)";; esac
     [[ "$to" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$ ]] || die "usage: scripts/teleop nero-go left|right <spot>|home"
+    release_update; release_gate   # a real arm moves: only the newest RELEASE_BRANCH, as for nero-try and nero-record (issue #139)
     LAB_STARTS=$YAM_STARTS; lab_check; yam_free
     ps -eo args | grep -q '[b]ash .*teleop_live_session\|[b]ash .*yam_session' && die "another session is running on this PC; end it first"
     lab "test -x $YAM_PYTHON" || die "no NERO environment on $LAB_HOST ($YAM_PYTHON): scripts/teleop nero-setup first"
