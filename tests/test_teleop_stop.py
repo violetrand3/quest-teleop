@@ -80,8 +80,10 @@ class Stop(unittest.TestCase):
         return pr, mark
 
     def stop(self) -> subprocess.CompletedProcess:
-        r = subprocess.run(["bash", str(self.p / "scripts" / "teleop"), "stop"], env=self.env, capture_output=True,
-                           text=True, timeout=60, stdin=subprocess.DEVNULL)
+        # an 80-column terminal (COLUMNS=80, no terminal of its own): ps then cuts each command line at 80 columns, and the
+        # stand-in's name of the real program comes after that, as a long path to the lab's Python would put it
+        r = subprocess.run(["bash", str(self.p / "scripts" / "teleop"), "stop"], env=dict(self.env, COLUMNS="80"),
+                           capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL, start_new_session=True)
         self.assertFalse(self.ssh_mark.exists(), "the launcher called ssh or scp: " + (self.ssh_mark.read_text() if self.ssh_mark.exists() else ""))
         return r
 

@@ -834,7 +834,8 @@ case "${1:-}" in
           esac
         fi
         if [ -n "$y" ]; then
-          lab "p=\$(cat ~/$L/yam_pid_$y 2>/dev/null) && ps -o args= -p \"\$p\" 2>/dev/null | grep -q yam_live.py && kill -INT \"\$p\""; rc=$?
+          # -ww: the whole command line (without a terminal, as over ssh, ps cuts it at 80 columns)
+          lab "p=\$(cat ~/$L/yam_pid_$y 2>/dev/null) && ps -ww -o args= -p \"\$p\" 2>/dev/null | grep -q yam_live.py && kill -INT \"\$p\""; rc=$?
           case $rc in
             0) sent=1
                if [ "$RN" = NERO ]; then echo "stop sent to the NERO program of $y: it brings both arms back to ready and has the lab's helper park them (software stop, not the e-stop); the helper keeps holding an arm that cannot be lowered"
