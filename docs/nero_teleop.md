@@ -242,7 +242,7 @@ Only one teleop program may have the arms and cameras: while a NERO session runs
 | File | What |
 |---|---|
 | `scripts/nero_setup.py` | where the arms stand (RoboCore's `bench` frame), each arm's grasp-point box, the ready pose, the speed levels |
-| `scripts/nero_sim.py` | the simulated arms: RoboCore's compiled cell of the lab as the model (arms, grippers on their calibrated mounts, wrist cameras, desk, ext camera); mink IK with a light posture task for the 7th joint; the clearance model; the viser view |
+| `scripts/nero_sim.py` | the simulated arms: RoboCore's compiled cell of the lab as the model (arms, grippers on their calibrated mounts, wrist cameras, desk, ext camera); mink IK with a light posture task for the 7th joint, aimed at the arm's own joints moved toward ready by at most 0.5° per step (`NERO_POSTURE_STEP_DEG`), so an elbow that has drifted comes back gradually instead of being refused; the clearance model; the viser view |
 | `scripts/nero_sim_check.py` | the YAM's safety rules on the NERO model: PASS/FAIL per rule |
 | `scripts/nero_real.py` | the real arms through the lab's arm helper's socket (engage, joint targets, gripper, state); its watchdogs' stops become this program's latched stop |
 | `yam_live.py --robot nero --cell ...` | the live program (the YAM's) with the NERO's parts |
