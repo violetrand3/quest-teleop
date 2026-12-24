@@ -53,6 +53,7 @@ import sys
 import threading
 import time
 import zipfile
+from email.utils import formatdate
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote
@@ -692,7 +693,7 @@ def session_page(stn: Station, s: str, sdir: Path, reviewer: str | None = None, 
         if e["videos"]:
             base = f"/v/{quote(s)}/{quote(e['name'])}/"
             vids = "".join(
-                f"<div class='vid'><video controls preload='metadata' src='{base}{quote(v['preview'] or v['file'])}'></video>"
+                f"<div class='vid'><video controls preload='none' src='{base}{quote(v['preview'] or v['file'])}'></video>"
                 f"<div>{html.escape(v['camera'])} · <a download href='{base}{quote(v['file'])}'>download full quality</a>"
                 f" <span class='muted'>({_size(v['bytes'])})</span>"
                 + (f" · <a download href='{base}{quote(v['preview'])}'>download small</a> <span class='muted'>({_size(v['preview_bytes'])})</span>"
@@ -702,10 +703,7 @@ def session_page(stn: Station, s: str, sdir: Path, reviewer: str | None = None, 
             vids = ("<div class='muted'>No video made yet: the session's end makes them"
                     f"{' (the raw camera recording is here)' if e['raw'] else ''}.</div>")
         r = reviews.get(e["name"]) or {}
-        v = r.get("verdict", "")
-        said = (f" by {html.escape(r.get('by', '?'))}, {html.escape(r.get('at', '')[:16])}" if v else "") + \
-               (f": “{html.escape(r.get('note', ''))}”" if r.get("note") else "")
-        verdict = f"<span class='verdict {v or 'none'}'>{VERDICTS.get(v, v)}</span>{said}"
+        verdict = f"<span class='vtext'>{verdict_html(r)}</span>"
         form = (f"<form class='rv' method='post' action='/review/{quote(s)}/{quote(e['name'])}'>{verdict} "
                 f"<input name='note' placeholder='note (what was good or wrong)' maxlength='300' value='{html.escape(r.get('note', ''), quote=True)}'>"
                 f"<button name='verdict' value='accepted'>Accept</button><button name='verdict' value='rejected'>Reject</button></form>"
@@ -721,7 +719,34 @@ def session_page(stn: Station, s: str, sdir: Path, reviewer: str | None = None, 
              if n_small else "") + "</p>") if n_vids else ""
     return page(f"{s} · {stn.title}", f"<p><a href='/'>← {html.escape(stn.title)}</a></p><h1>{html.escape(s)}</h1>"
                 f"<div class='sub'>{len(eps)} demos · {line or reviewer_line(reviewer, f'/s/{quote(s)}/')}</div>"
-                f"{dl}{''.join(parts) or '<p class=muted>No demos in this session.</p>'}")
+                f"{dl}{''.join(parts) or '<p class=muted>No demos in this session.</p>'}<script>{SESSION_JS}</script>")
+
+
+def verdict_html(r: dict) -> str:
+    """a demo's verdict as the page shows it: who, when and the note"""
+    v = r.get("verdict", "")
+    said = (f" by {html.escape(r.get('by', '?'))}, {html.escape(r.get('at', '')[:16])}" if v else "") + \
+           (f": “{html.escape(r.get('note', ''))}”" if r.get("note") else "")
+    return f"<span class='verdict {v or 'none'}'>{VERDICTS.get(v, v)}</span>{said}"
+
+
+# The session page on a slow, distant link (issue #142): a video loads nothing until its demo comes near, so a page
+# of 40 demos doesn't start 120 downloads at once; the demo in view and the next one load in full ahead of time; and
+# Accept/Reject save without reloading the page (which would start every video again). Without JavaScript the page
+# still works: videos load when played, and the review form posts and reloads as before.
+SESSION_JS = """(()=>{
+const demos=[...document.querySelectorAll('.demo')];
+const warm=d=>{if(!d)return;for(const v of d.querySelectorAll('video'))if(v.preload!=='auto'){v.preload='auto';if(v.readyState===0)v.load();}};
+const near=new IntersectionObserver(es=>{for(const x of es)if(x.isIntersecting){const i=demos.indexOf(x.target);warm(demos[i]);warm(demos[i+1]);}},{rootMargin:'0px'});
+demos.forEach(d=>near.observe(d));
+document.addEventListener('play',e=>{const d=e.target.closest&&e.target.closest('.demo');if(d)warm(demos[demos.indexOf(d)+1]);},true);
+for(const f of document.querySelectorAll('form.rv'))f.addEventListener('submit',async e=>{
+ e.preventDefault();const b=e.submitter,t=f.querySelector('.vtext'),body=new URLSearchParams(new FormData(f));
+ if(b&&b.name)body.set(b.name,b.value);t.textContent='saving…';
+ try{const r=await fetch(f.action,{method:'POST',body,headers:{'Accept':'application/json'},credentials:'same-origin'});
+  if(!r.ok)throw new Error(r.status);t.innerHTML=(await r.json()).html;}
+ catch(x){t.innerHTML="<span class='warn'>Not saved ("+x.message+"): reload the page and try again</span>";}});
+})();"""
 
 
 def reviewer_line(reviewer: str | None, here: str) -> str:
@@ -1110,7 +1135,9 @@ class Handler(BaseHTTPRequestHandler):
         if verdict not in ("accepted", "rejected"):
             return self.send(400, page("Not saved", "<h1>Not saved</h1><p>Press Accept or Reject.</p>"
                                        f"<p><a href='/s/{quote(m.group(1))}/'>Back</a></p>"))
-        stn.review(m.group(1), m.group(2), verdict, note, by, f"the demos page from {self.client_address[0]}")
+        saved = stn.review(m.group(1), m.group(2), verdict, note, by, f"the demos page from {self.client_address[0]}")
+        if "application/json" in (self.headers.get("Accept") or ""):  # saved from the page without reloading it
+            return self.json_answer(200, {"html": verdict_html(saved)})
         self.see_other(f"/s/{quote(m.group(1))}/#{quote(m.group(2))}")
 
     def file(self, f: Path) -> None:
@@ -1132,6 +1159,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "video/mp4")
         self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "private, max-age=86400")  # a video is written once (issue #142)
+        self.send_header("Last-Modified", formatdate(f.stat().st_mtime, usegmt=True))
         self.send_header("Content-Length", str(end - start + 1))
         if code == 206:
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
