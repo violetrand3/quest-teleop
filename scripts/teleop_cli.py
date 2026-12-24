@@ -950,9 +950,7 @@ def operators(args: list[str]) -> int:
 
 
 def key_file(station: str) -> Path:
-    """where this PC keeps its operator key for a station (issue #80): only readable by its owner, never in the repository"""
-    base = Path(os.environ.get("TELEOP_KEY_DIR") or Path.home() / ".config" / "quest-teleop" / "keys")
-    return base / f"{station}.key"
+    return stations.key_file(station)
 
 
 def operator_key(station: str) -> str:

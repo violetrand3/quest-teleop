@@ -126,17 +126,20 @@ class Server(unittest.TestCase):
         self.assertIn("reviewing as <b>Shamir</b>", self.get("/", rv)[2].decode())
 
     def test_operators_can_be_kept_to_their_own_demos(self):
-        """OPERATORS_SEE_ALL = False (for later): an operator sees only the sessions filed under their name"""
+        """issue #83: an operator sees only the sessions filed under their name, and no one else's name"""
+        self.assertFalse(station_server.OPERATORS_SEE_ALL)
         self.from_elsewhere()
-        p = mock.patch.object(station_server, "OPERATORS_SEE_ALL", False)
-        p.start()
-        self.addCleanup(p.stop)
         mallory = station_server.Operators(self.dir).add("mallory")
         self.addCleanup(lambda: station_server.Operators(self.dir).remove("mallory"))
         s, them = "nerorec_20261217-211557", {"Cookie": f"{station_server.OP_COOKIE}={mallory}"}
         self.assertEqual(self.get(f"/s/{s}/", them)[0], 404)  # utsav's session
         self.assertEqual(self.get(f"/zip/{s}.zip", them)[0], 404)
-        self.assertNotIn(s, self.get("/", them)[2].decode())
+        theirs = self.get("/", them)[2].decode()
+        self.assertNotIn(s, theirs)
+        self.assertNotIn("utsav", theirs)  # not even in the list of who recorded
+        self.assertEqual(self.get(f"/o/utsav/", them)[2].decode(), theirs)
+        self.assertEqual(self.get(f"/api/reviews/{s}", them)[0], 404)
+        self.assertEqual(self.get(f"/v/{s}/episode_0001/preview_rs_color.mp4", them)[0], 404)
         mine = {"Cookie": f"{station_server.OP_COOKIE}={self.okey}"}
         self.assertEqual(self.get(f"/s/{s}/", mine)[0], 200)
         self.assertIn(s, self.get("/", mine)[2].decode())
