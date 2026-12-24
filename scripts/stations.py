@@ -269,12 +269,24 @@ def server_url(st: Station) -> str:
     return f"http://{'127.0.0.1' if is_local(st.host) else h}:{st.port}/"
 
 
+def key_file(station: str) -> Path:
+    """where this PC keeps its operator key for a station (issue #80): only readable by its owner, never in the repository"""
+    base = Path(os.environ.get("TELEOP_KEY_DIR") or Path.home() / ".config" / "quest-teleop" / "keys")
+    return base / f"{station}.key"
+
+
 def from_server(st: Station, timeout: float = 3.0) -> Status | None:
     """the state from the station's server (/api/status), or None when it does not answer (not installed, or a
-    network rule keeps its port closed): then ssh"""
+    network rule keeps its port closed): then ssh. It sends this PC's operator key if there is one, so the server
+    names this operator's own bookings (others' it shows without a name, issue #83)"""
     url = server_url(st)
     try:
-        with urllib.request.urlopen(url + "api/status", timeout=timeout) as r:
+        key = key_file(st.name).read_text().strip()
+    except OSError:
+        key = ""
+    req = urllib.request.Request(url + "api/status", headers={"Authorization": f"Bearer {key}"} if key else {})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             d = json.load(r)
         found = [(x["robot"], int(x["minutes"])) for x in d.get("sessions", [])]
         s = _status(st, str(d.get("installed", "")), found, url)

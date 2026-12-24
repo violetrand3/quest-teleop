@@ -88,9 +88,38 @@ class Server(ServerHarness):
         self.assertEqual(self.call("POST", "/api/bookings", self.other, {"start": time.time(), "minutes": 60})[0], 200)
         code, a = self.call("POST", "/api/session", self.key, {"exercise": "reach"})
         self.assertEqual(code, 409)
-        self.assertIn("is booked by mallory until", a["error"])
+        self.assertIn("is booked by another operator until", a["error"])  # not who (issue #83)
         self.assertEqual(self.call("POST", "/api/real", self.key, {"kind": "try"})[0], 409)
         self.assertIsNone(self.stn.booked_by_other("mallory"))  # their own slot: fine
+
+    def test_an_operator_sees_others_bookings_without_name_or_note(self):
+        """issue #83: their own bookings in full, anyone else's only as a time that is taken"""
+        self.assertEqual(self.call("POST", "/api/bookings", self.other, {"start": time.time() + H, "minutes": 60, "note": "exam"})[0], 200)
+        self.assertEqual(self.call("POST", "/api/bookings", self.key, {"start": time.time() + 3 * H, "minutes": 30, "note": "demos"})[0], 200)
+
+        def seen(key):
+            return [(b["operator"], b["note"]) for b in self.call("GET", "/api/bookings", key)[1]["bookings"]]
+
+        self.assertEqual(seen(self.key), [("another operator", ""), ("utsav", "demos")])
+        self.assertEqual(seen(self.other), [("mallory", "exam"), ("another operator", "")])
+
+        def status(key):
+            return [(b["operator"], b["note"]) for b in self.call("GET", "/api/status", key)[1]["bookings"]]
+
+        with mock.patch.object(station_server.Station, "status", REAL_STATUS):
+            self.assertEqual(status(None)[1], ("utsav", "demos"))  # at the station PC itself: everyone's
+            with mock.patch.object(station_server, "LOCAL", set()):  # from another PC: names only with that operator's key
+                self.assertEqual(status(None), [("another operator", "")] * 2)
+                self.assertEqual(status(self.key), [("another operator", ""), ("utsav", "demos")])
+                # scripts/teleop check sends this PC's saved key, so it still knows its own booking
+                keys = Path(tempfile.mkdtemp())
+                (keys / "nero-lab.key").write_text(self.key + "\n")
+                st = stations.Station("nero-lab", "NERO lab", "nero", "user@station.invalid", "nero-teleop")
+                with mock.patch.dict("os.environ", {"TELEOP_KEY_DIR": str(keys), "TELEOP_SERVER_URL": self.base + "/"}):
+                    s = stations.from_server(st)
+                self.assertEqual([b["operator"] for b in s.bookings], ["another operator", "utsav"])
+                warn = teleop_cli.booking_checks(st, s, "utsav")  # the other one starts within the hour: said, without who
+                self.assertEqual([(c.state, c.what[:31]) for c in warn], [("warn", "booked by another operator from")])
 
 
 class LabStart(unittest.TestCase):

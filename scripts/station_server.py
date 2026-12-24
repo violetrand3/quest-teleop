@@ -88,7 +88,16 @@ def practice_exercises() -> tuple[str, ...]:
         return tuple(practice.EXERCISES)
     except Exception:  # noqa: BLE001 (an older copy without practice.py: no exercises)
         return ()
-OPERATORS_SEE_ALL = True  # for now operators see everyone's demos; False: only their own (issue #83)
+OPERATORS_SEE_ALL = False  # issue #83: an operator sees only their own sessions, and others' bookings without name or note
+ANOTHER = "another operator"  # how an operator sees someone else's booking (issue #83)
+
+
+def bookings_for(bookings: list[dict], who: str | None) -> list[dict]:
+    """what an operator (or someone without a key: who None) sees of the bookings (issue #83): their own in full,
+    anyone else's only as a time that is taken"""
+    if OPERATORS_SEE_ALL:
+        return bookings
+    return [b if who and b.get("operator") == who else {**b, "operator": ANOTHER, "note": ""} for b in bookings]
 KEY = re.compile(r"^[A-Za-z0-9_-]{20,100}$")
 
 
@@ -562,7 +571,8 @@ class Station:
         b = self.bookings.holder()
         if b and b["operator"] != operator:
             until = time.strftime("%H:%M %Z", time.localtime(b["end"]))
-            return {"error": f"{self.name} is booked by {b['operator']} until {until} (station time): "
+            by = b["operator"] if OPERATORS_SEE_ALL else ANOTHER
+            return {"error": f"{self.name} is booked by {by} until {until} (station time): "
                              f"scripts/teleop bookings {self.name}"}
         return None
 
@@ -629,8 +639,12 @@ def state_html(st: dict) -> str:
             f"<span class='muted'>({html.escape(st['time'])})</span></div>{booked}")
 
 
-def home(stn: Station, who: str | None = None, reviewer: str | None = None, line: str = "") -> bytes:
+def home(stn: Station, who: str | None = None, reviewer: str | None = None, line: str = "", operator: str | None = None) -> bytes:
+    """the station's page: everyone's sessions, or who's; operator: the page of a signed-in operator who sees only their
+    own (issue #83), without the other operators' names"""
     st = stn.status()
+    if operator:
+        st["bookings"] = bookings_for(st["bookings"], operator)
     rows = "".join(
         f"<tr><td><a href='/s/{quote(s['name'])}/'>{html.escape(s['name'])}</a></td>"
         f"<td>{_who_link(s['operator']) if s['operator'] else '<span class=muted>not recorded</span>'}</td>"
@@ -639,7 +653,7 @@ def home(stn: Station, who: str | None = None, reviewer: str | None = None, line
         for s in stn.sessions(who))
     table = (f"<table><tr><th>Session</th><th>Recorded by</th><th>Started (station's clock)</th><th>Demos</th><th>Reviewed</th><th>Length</th><th>Videos</th></tr>"
              f"{rows}</table>" if rows else "<p class='muted'>No recorded sessions" + (f" by {html.escape(who)}" if who else "") + " yet.</p>")
-    people = sorted(set(stn.operators().values()))
+    people = [] if operator else sorted(set(stn.operators().values()))
     pick = ("<p>Show: " + " · ".join(["<a href='/'>everyone</a>" if who else "<b>everyone</b>"]
                                      + [f"<b>{html.escape(p)}</b>" if p == who else _who_link(p) for p in people]) + "</p>") if people else ""
     heading = f"Recorded sessions by {html.escape(who)}" if who else "Recorded sessions"
@@ -835,7 +849,7 @@ class Handler(BaseHTTPRequestHandler):
                     if m and stn.operators().get(m.group(1)) != name:
                         return self.not_found()
                     if path == "/" or path.startswith("/o/"):
-                        return self.send(200, home(stn, name, None, self.signed_line()))
+                        return self.send(200, home(stn, name, None, self.signed_line(), operator=name))
             if path == "/":
                 return self.send(200, home(stn, reviewer=self.reviewer(), line=self.signed_line()))
             if path == "/reviewer":
@@ -856,8 +870,11 @@ class Handler(BaseHTTPRequestHandler):
                 stn.reviewers.check()
                 stn.operator_keys.check()
                 return self.send(200, log_page(stn))
-            if path == "/api/status":
-                return self.send(200, json.dumps(stn.status()).encode(), "application/json")
+            if path == "/api/status":  # open without a key (scripts/teleop check); bookings as issue #83 says
+                st, (kind, _) = stn.status(), self.viewer()
+                if kind not in ("reviewer", "local"):
+                    st["bookings"] = bookings_for(st["bookings"], self.operator() or self.station.operator_keys.who(self.cookie(OP_COOKIE)))
+                return self.send(200, json.dumps(st).encode(), "application/json")
             m = re.fullmatch(r"/s/([^/]+)/?", path)
             if m:
                 sdir = stn.session_dir(m.group(1))
@@ -917,7 +934,7 @@ class Handler(BaseHTTPRequestHandler):
         if m:  # issue #22: GET the bookings; POST {"start": seconds since 1970, "minutes", "note"} books; .../<id>/cancel
             where = f"the station server from {self.client_address[0]}"
             if self.command == "GET" and m.group(1) is None:
-                return self.json_answer(200, {"bookings": stn.bookings.upcoming(), "time": time.time()})
+                return self.json_answer(200, {"bookings": bookings_for(stn.bookings.upcoming(), who), "time": time.time()})
             if self.command != "POST":
                 return self.json_answer(405, {"error": "POST"})
             if m.group(1):

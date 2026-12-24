@@ -297,8 +297,10 @@ At the station PC itself (or through an ssh tunnel to it) the page opens without
 other PC it asks to sign in first, with a reviewer's or an operator's key (issue #82); the browser then remembers it:
 
 - **Reviewers** see everything, accept and reject demos, and see the reviewer and operator log.
-- **Operators** watch and download the demos. For now they see everyone's (`OPERATORS_SEE_ALL` in
-  scripts/station_server.py); later only their own. They do not see the log.
+- **Operators** watch and download only their own demos: the sessions filed under their name (issue #83). They
+  don't see other operators' names, nor the log. Others' bookings show only as a time that is taken ("another
+  operator", no note), also in `scripts/teleop check`, `book` and `bookings`. To let operators see everyone's
+  again, set `OPERATORS_SEE_ALL = True` in scripts/station_server.py.
 - **Without a key**, only the sign-in page, and the station's state that `scripts/teleop check` reads (`/api/status`).
 
 ### Operator keys (for sessions through the station server)
