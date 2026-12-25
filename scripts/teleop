@@ -113,6 +113,9 @@ case "$NERO" in 1)
   # late, as in every recording before) or direct (their own JPEG, from the kernel, with the time the PC received each).
   # The station's file sets it (config/stations/nero-lab.conf), so a robot model trained on one kind gets that kind.
   USB_CAPTURE=${NERO_CAM_CAPTURE:-ffmpeg}
+  # One session only, the station's setting unchanged for everyone else (issue #152): TELEOP_CAM_CAPTURE=direct scripts/teleop record nero-lab
+  if [ -n "${TELEOP_CAM_CAPTURE:-}" ]; then USB_CAPTURE=$TELEOP_CAM_CAPTURE
+    echo "NOTE: the wrist cameras are read with '$USB_CAPTURE' for this session only (TELEOP_CAM_CAPTURE; the station's setting is '${NERO_CAM_CAPTURE:-ffmpeg}')."; fi
   YAM_STEREO=${NERO_STEREO-depth}
   export YAM_HEADSET=${NERO_HEADSET:-web} YAM_DEPTH_CAMERA=depth_camera_nero.json
   CAM_PY=$YAM_PYTHON; CAM_ENV="PATH=\$HOME/$LAB_DIR/.venv-nero/bin:\$PATH"
@@ -561,7 +564,7 @@ server_start_program() {   # <session> <confirmation file> [rec]: TELEOP_SERVER_
 ensure_usb_cams() {   # the YAM cameras' on-demand server on the lab host, with the cameras of YAM_USB_CAMS
   local want="--port $YAM_USB_PORT" c
   case "${USB_CAPTURE:=ffmpeg}" in ffmpeg) ;; direct) want="$want --capture direct";;   # a changed command line: started anew
-    *) die "NERO_CAM_CAPTURE must be ffmpeg or direct (config/stations/nero-lab.conf), not '$USB_CAPTURE'";; esac
+    *) die "NERO_CAM_CAPTURE (config/stations/nero-lab.conf) or TELEOP_CAM_CAPTURE must be ffmpeg or direct, not '$USB_CAPTURE'";; esac
   for c in $YAM_USB_CAMS; do want="$want --cam $c"; done
   for c in $YAM_CAM_CTRLS; do want="$want --ctrl $c"; done
   [ "$CAM_FPS" = 15 ] || want="$want --out-fps $CAM_FPS"   # the webcams give 30; the server passes on at most this many
