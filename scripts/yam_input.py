@@ -54,7 +54,9 @@ def hand_sample(rec: qp.PoseRecord, hand: str, arrival_ns: int, source_seq: int,
     return InputSample(arrival_ns, source_seq, rec.t_query_ns, identity, continuity_gen, not reasons, tuple(reasons),
                        None if g.p is None else tuple(g.p), None if g.q is None else tuple(g.q), i.get("squeeze"),
                        i.get("trigger"), i.get("a" if hand == "right" else "x"), i.get("b" if hand == "right" else "y"),
-                       _stick_x(i.get("thumbstick")), i.get("thumbstick_click"))  # fmt: skip
+                       stick_x=_stick_x(i.get("thumbstick")), stick_click=i.get("thumbstick_click"))  # fmt: skip
+    # (by name: link_slow sits between stick_x and stick_click, and a click passed by position became link_slow: the
+    # arm held as for a slow link, and stick_click was always None, so no stick hold ever reached the routes; #170)
 
 
 def _stick_x(v: Any) -> float | None:
