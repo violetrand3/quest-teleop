@@ -453,5 +453,23 @@ class SeparationTests(unittest.TestCase):
         self.assertTrue(dataclasses.is_dataclass(LIM))
 
 
+
+class ElbowTwistNote(unittest.TestCase):
+    """Issue #164: an arm layer that says an arm's elbow is twisted (the NERO's elbow_twist): that arm's report says
+    ELBOW TWISTED first, every step, whatever the arm does but moving by itself; the other arm's does not."""
+
+    def test_the_twisted_arm_says_so_first(self):
+        class Twisting(FakePair):
+            def elbow_twist(self, n, q):
+                return 52.4 if n == "left" else None
+
+        c, _ = control(Twisting())
+        r = c.tick({})
+        self.assertTrue(r["left"].notes[0].startswith("ELBOW TWISTED (52 deg)"), r["left"].notes)
+        self.assertIn("1.5 s", r["left"].notes[0])
+        self.assertFalse(any("TWISTED" in x for x in r["right"].notes))
+        self.assertFalse(any("TWISTED" in x for x in control()[0].tick({})["left"].notes))  # an arm layer without it: nothing
+
+
 if __name__ == "__main__":
     unittest.main()

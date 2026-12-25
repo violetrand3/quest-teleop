@@ -199,8 +199,12 @@ class BimanualControl:
         for n in self.arms:  # what the rules above changed (joints waited for, a slide past the other arm) must not go out either
             if reports[n].state == "following" and self._wrist_worse(n, reports[n].q[:self.N], self.q[n][:self.N], 0.0) is not None:
                 self._hold(n, reports, "wrist at the edge of its area, bring the hand back")
+        twist = getattr(self.pair, "elbow_twist", None)  # the NERO: ELBOW TWISTED (issue #164)
         for n in self.arms:
             self.q[n] = list(reports[n].q)
+            d = twist(n, self.q[n][:self.N]) if twist is not None else None
+            if d is not None and reports[n].state != "auto":  # (moving by itself: the way back may untwist it)
+                reports[n].notes.insert(0, f"ELBOW TWISTED ({d:.0f} deg): release the side grip and hold the stick down 1.5 s (back to ready)")
             self.pair.command(n, self.q[n])
             self._recent[n].append(list(self.q[n][:self.N]))
             if self.auto[n] is not None:

@@ -79,5 +79,16 @@ class DriftedElbowTests(unittest.TestCase):
         self.assertLess(max(abs(a - b) for a, b in zip(q, READY)), math.radians(30))
 
 
+    def test_elbow_twisted_shows_past_40_deg_and_goes_under_35(self):  # issue #164
+        p, deg = self.pair, math.radians
+        q = lambda j1, j3: [deg(j1), 0.2, deg(j3), 1.4, 0, 0, 1.2]  # noqa: E731
+        self.assertIsNone(p.elbow_twist("right", q(-30, 100)))  # joint 1 only 30 deg round
+        self.assertIsNone(p.elbow_twist("right", q(60, 100)))  # the same way round: not twisted
+        self.assertAlmostEqual(p.elbow_twist("right", q(-64, 109)), 64.0, places=3)
+        self.assertAlmostEqual(p.elbow_twist("right", q(-38, 109)), 38.0, places=3)  # still showing, under 40
+        self.assertIsNone(p.elbow_twist("right", q(-34, 109)))  # gone under 35
+        self.assertIsNone(p.elbow_twist("right", q(-38, 109)))  # and not back until past 40
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -43,6 +43,10 @@ POSTURE_COST = 0.02  # the posture task's weight per joint (the tool's pose: 1)
 # that had drifted far (joint 3 at 91 deg, joint 1 at -72 deg, 2026-12-25), every answer swung joint 3 by ~87 deg,
 # joint_step refused each one, and the arm held for good. Moved a little at a time, it comes back while following.
 POSTURE_STEP = math.radians(float(os.environ.get("NERO_POSTURE_STEP_DEG", "0.5")))
+# ELBOW TWISTED (issue #164): joints 1 and 3 turned opposite ways, the smaller of the two past TWIST_WARN_DEG; the
+# warning goes again under TWIST_CLEAR_DEG. In the left arm's 284 demos of 23-25 Dec it would have shown in 31, for a
+# median of 6 s, and was still showing when 3 of them were saved.
+TWIST_WARN_DEG, TWIST_CLEAR_DEG = 40.0, 35.0
 SELF_OVERLAP = -0.001
 TIPS = {"tool/left_pad", "tool/right_pad", "tool/left_finger", "tool/right_finger"}
 # 2026-12-17: the fingertips may go this far below the desk in the model before "pressing into the table" (m). At 0 a
@@ -149,6 +153,7 @@ class SimNeroPair:
             t.set_target(self.q0)
             self.posture[n] = t
         self.state = {n: list(READY) + [1.0] for n in self.names}
+        self._twisted: set[str] = set()  # the arms whose ELBOW TWISTED warning shows (elbow_twist)
         self._build_clearance_model()
 
     # --- the interface yam_control uses ----------------------------------------------------------------------
@@ -174,6 +179,18 @@ class SimNeroPair:
         return T_to_pose(c.get_transform_frame_to_world(self.site[name], "site").as_matrix())
 
     @_one_at_a_time
+    def elbow_twist(self, name: str, q7: Sequence[float]) -> float | None:
+        """The arm's elbow twist in deg (joints 1 and 3 turned opposite ways: the smaller of the two), while it is
+        past TWIST_WARN_DEG (and until it is back under TWIST_CLEAR_DEG); else None."""
+        j1, j3 = math.degrees(q7[0]), math.degrees(q7[2])
+        twist = min(abs(j1), abs(j3)) if j1 * j3 < 0 else 0.0
+        was = name in self._twisted
+        if twist > TWIST_WARN_DEG or (was and twist > TWIST_CLEAR_DEG):
+            self._twisted.add(name)
+            return twist
+        self._twisted.discard(name)
+        return None
+
     def wrist_push(self, name: str, q7: Sequence[float], margin: float = 0.0) -> tuple[float, tuple]:
         """-> (how far (m) the last link is out of its box made `margin` smaller, the move (world frame, m) that would
         bring it back in). The distance is the helper's: the largest over the axes. (0, zeros) inside, or without a box."""
