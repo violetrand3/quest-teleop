@@ -463,5 +463,23 @@ class BackToReadyLifted(unittest.TestCase):
         self.assertIn("bring the gripper down", desk.lifted_way_home("left"))
 
 
+    def test_off_at_the_station_a_hold_away_from_home_does_nothing_and_says_so(self):  # NERO_BACK_TO_READY=off
+        from types import SimpleNamespace as NS
+
+        pair = FakePair(start={"left": self.AWAY + [1.0], "right": HOME["right"] + [1.0]})
+        c = BimanualControl(pair, ARMS, LIM)
+        said, now = [], 0
+        desk = ar.RouteDesk(c, None, [], HOME, log=said.append, sticks=False, back_to_ready=False)
+        for down, steps in ((True, self.HOLD), (False, 50)):
+            for _ in range(steps):
+                now += 20_000_000
+                s = NS(available=True, stick_x=0.0, stick_click=down, grip=0.0)
+                desk.tick({n: NS(sample=s) if n == "left" else None for n in c.arms}, now)
+                desk.after_step(c.tick({}), now)
+        self.assertEqual((desk.moving["left"], c.q["left"][:6]), ("", self.AWAY))
+        self.assertFalse(any("keep the stick down" in m for m in said), said)
+        self.assertTrue(any("is off at this station" in m for m in said), said)
+
+
 if __name__ == "__main__":
     unittest.main()

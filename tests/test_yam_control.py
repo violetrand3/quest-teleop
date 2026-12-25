@@ -466,7 +466,7 @@ class ElbowTwistNote(unittest.TestCase):
         c, _ = control(Twisting())
         r = c.tick({})
         self.assertTrue(r["left"].notes[0].startswith("ELBOW TWISTED (52 deg)"), r["left"].notes)
-        self.assertIn("1.5 s", r["left"].notes[0])
+        self.assertIn("toward ready", r["left"].notes[0])
         self.assertFalse(any("TWISTED" in x for x in r["right"].notes))
         self.assertFalse(any("TWISTED" in x for x in control()[0].tick({})["left"].notes))  # an arm layer without it: nothing
 
