@@ -471,5 +471,49 @@ class ElbowTwistNote(unittest.TestCase):
         self.assertFalse(any("TWISTED" in x for x in control()[0].tick({})["left"].notes))  # an arm layer without it: nothing
 
 
+
+class AutoStepKeepsTheWristIn(unittest.TestCase):
+    """Issue #174: a step of a move by itself that would take the last link out of its box, or further out, is not
+    made: the move waits and, held too long, stops (the lab helper would stop both arms at 1 cm out)."""
+
+    def test_a_step_out_of_the_box_waits_then_the_move_stops(self):
+        import arm_routes as ar
+
+        class Boxed(FakePair):  # the "last link" is the tool; its box top at z 0.35
+            def wrist_push(self, n, q, margin=0.0):
+                out = max(0.0, q[2] - (0.35 - margin))
+                return out, (0.0, 0.0, -out)
+
+        c, pair = control(Boxed())
+        start = list(c.q["left"][:6])
+        c.start_auto("left", ar.PathWalker([start, start[:2] + [0.5] + start[3:]], 0.35, LIM.dt), "up", stuck_s=1.0)
+        top, notes = 0.0, set()
+        for _ in range(200):
+            r = c.tick({})
+            top = max(top, c.q["left"][2])
+            notes |= set(r["left"].notes)
+        self.assertLessEqual(top, 0.35 + 1e-9)
+        self.assertIn("wrist at the edge of its area: the move by itself waits", notes)
+        self.assertIsNone(c.auto["left"])
+        self.assertTrue(c.auto_said["left"].startswith("stopped: held"), c.auto_said["left"])
+
+    def test_an_arm_already_out_may_come_back_in(self):
+        import arm_routes as ar
+
+        class Boxed(FakePair):
+            def wrist_push(self, n, q, margin=0.0):
+                out = max(0.0, q[2] - (0.25 - margin))
+                return out, (0.0, 0.0, -out)
+
+        c, pair = control(Boxed())  # starts at z 0.3: 5 cm out
+        start = list(c.q["left"][:6])
+        c.start_auto("left", ar.PathWalker([start, start[:2] + [0.2] + start[3:]], 0.35, LIM.dt), "down")
+        for _ in range(200):
+            c.tick({})
+        self.assertIsNone(c.auto["left"])
+        self.assertEqual(c.auto_said["left"], "")
+        self.assertAlmostEqual(c.q["left"][2], 0.2)
+
+
 if __name__ == "__main__":
     unittest.main()

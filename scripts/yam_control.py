@@ -65,6 +65,8 @@ class ArmReport:
 
 
 class BimanualControl:
+    wrist_margin = WRIST_MARGIN  # (read by arm_routes, which does not import this module)
+
     def __init__(self, pair: Any, arms: Sequence[ArmSetup], lim: Limits):
         self.pair, self.lim = pair, lim
         self.N = int(getattr(pair, "n_arm", 6))  # arm joints per arm (6 on the YAM, 7 on the NERO); the gripper opening follows them
@@ -220,6 +222,10 @@ class BimanualControl:
             meas, lead = self.pair.joints(n), self.lim.joint_lead
             if any(not min(meas[i] - lead, self.q[n][i]) - 1e-12 <= p[i] <= max(meas[i] + lead, self.q[n][i]) + 1e-12 for i in range(self.N)):
                 return ArmReport("auto", q, notes=notes + ["waiting for the arm to catch up"])
+        # the last link's box, as for teleop (#174): a step that takes it out, or further out, is not made; the walk
+        # waits and, held too long, stops. (A plan that keeps it in never gets here; this guards every move by itself.)
+        if self._wrist_worse(n, p, self.q[n][:self.N], 0.0) is not None:
+            return ArmReport("held", q, notes=notes + ["wrist at the edge of its area: the move by itself waits"])
         q[:self.N] = p
         return ArmReport("auto", q, notes=notes)
 
