@@ -24,13 +24,37 @@ what a click would do, e.g. `left arm: >rackA (click: go)` or `left arm: at rack
 | side grip during a move | the move stops, and that hand has the arm from there (as after any grip press) |
 | hold down 1.5 s, the arm at ready | recording a route to the chosen spot starts |
 | hold down 1.5 s while recording | the route is saved |
+| hold down 1.5 s, the arm away from ready | **back to ready, lifted**: the gripper goes straight up, then the arm goes back to ready (below) |
 
 Start a move with the side grip released. The gripper is never moved by a route: what the arm holds stays held.
 
 **Switching the sticks off** (2026-12-18): `NERO_THUMBSTICKS=off` in config/teleop_session.conf. The thumbsticks then do
-nothing at all in a NERO session: no choosing, going or recording, and the headset's page does not move its pictures by
-them. A stick clicked by accident with the arm at ready otherwise starts a move. The saved routes stay, `nero-go` works,
-and at a session's end an arm at a spot still goes home along its route. `on`, or no such line: as described here.
+nothing in a NERO session but **back to ready, lifted** (a hold of 1.5 s, the arm away from ready; a click stops it): no
+choosing, going or recording, and the headset's page does not move its pictures by them. A stick clicked by accident
+with the arm at ready otherwise starts a move; a hold of 1.5 s is not made by accident, and the headset says to keep
+holding when the stick goes down. The saved routes stay, `nero-go` works, and at a session's end an arm at a spot still
+goes home along its route. `on`, or no such line: as described here.
+
+### Back to ready, lifted (issue #165)
+
+For an arm that is stuck or twisted away from ready (its elbow turned far round after reaching the bin, the arm stiff):
+**release the side grip and hold that hand's stick down 1.5 s.** The headset says "keep the stick down" when it goes
+down. Then, by itself:
+
+1. the gripper goes **straight up** 8 cm, to at least 10 cm above the ready pose's height. Its angle may change where
+   the wrist is at an end stop; what it holds stays held (the gripper is not moved);
+2. the arm goes over to the point 10 cm above ready, **in ready's shape** (a twisted elbow comes back on the way), with
+   the gripper never more than 5 cm below the lifted height;
+3. it goes down to ready.
+
+A click on the stick stops it and the arm holds where it is; the side grip stops it and that hand has the arm. The same
+checks as teleop and routes apply (the other arm, the desk, itself, joint speed, the arm keeping up). Where there is no
+such way (the gripper cannot go up, or the way over would bring it down), it says so and does not start: drive the arm
+back by hand. In simulation, from the 18 most twisted poses of the left arm's demos (23-25 Dec), 17 got back to ready
+in 6-10 s; one was not started (the way over would have brought the gripper down).
+
+A demo being recorded is not stopped: the move is marked in its `meta.json` (`auto_moves`: which arm, what, from and to
+in seconds from the demo's start), and its steps say `"arm": "auto"`, so that part can be cut out or the demo rejected.
 
 ### Recording a route
 
