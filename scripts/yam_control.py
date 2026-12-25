@@ -18,7 +18,8 @@ Per step, for each engaged arm with a request: TargetLimiter -> IK -> joint_step
 proposed joints of both arms are checked together: a move that brings any two parts (the two arms, an arm and
 itself, an arm and the table) closer than allowed, and closer than they already are, is not made; the other
 arm still moves if its own move is fine. A request missing for an engaged arm (input lost) lets that arm go.
-A joint measured further than track_err from its command (real arms) stops both arms where they are, latched.
+A joint measured further than track_err from its command (real arms) stops both arms where they are, latched (a joint
+whose reading jumped more than reading_jump since the last step keeps its command: a bad reading, issue #154).
 
 An arm can also move by itself along a joint-space path (start_auto: a saved route, arm_routes.py): its command
 steps along the path under the same rules (the clearance check with the other arm, itself and the table; never more
@@ -75,6 +76,7 @@ class BimanualControl:
         self.floor: dict[str, float | None] = {n: None for n in self.arms}  # the target height at which this arm's fingertips touch the table (while it slides along it)
         self.fault = ""
         self._recent = {n: collections.deque([list(self.q[n][:self.N])], maxlen=max(2, round(0.5 / lim.dt))) for n in self.arms}
+        self._last_meas: dict[str, list[float]] = {}  # each arm's previous measured joints (a reading that jumps from it is a bad one)
         self.auto: dict[str, Any] = {n: None for n in self.arms}  # a path walker (arm_routes.PathWalker) while the arm moves by itself
         self.auto_label = {n: "" for n in self.arms}
         self.auto_said = {n: "" for n in self.arms}  # how the last move ended ("" = it got there)
@@ -464,6 +466,7 @@ class BimanualControl:
         if not self.fault:
             return ""
         was, self.fault = self.fault, ""
+        self._last_meas = {}  # the arms may have been moved by hand meanwhile: no jump from before the stop
         for n in self.arms:
             self.q[n][:self.N] = list(self.pair.joints(n))[:self.N]
             self._recent[n].clear()
@@ -484,18 +487,24 @@ class BimanualControl:
             report.notes.append("waiting for joint " + ", ".join(map(str, held)) + " to catch up")
 
     def _check_tracking(self) -> None:
+        meas = {n: list(self.pair.joints(n)) for n in self.arms}
+        prev, self._last_meas = self._last_meas, meas
+        bad = {n: [i for i in range(self.N) if n in prev and abs(meas[n][i] - prev[n][i]) > self.lim.reading_jump] for n in self.arms}
         for n in self.arms:
-            meas = self.pair.joints(n)
             allowed = self.allowed_tracking_error(n)
             for i in range(self.N):
-                if abs(meas[i] - self.q[n][i]) > allowed[i]:
-                    self.fault = (f"{n} arm joint {i + 1} is {abs(meas[i] - self.q[n][i]):.2f} rad from its command "
-                                  f"(allowed {allowed[i]:.2f} at its recent speed): both arms stopped where they are; Enter clears it")
-                    for m in self.arms:  # stop where they are
-                        self.q[m][:self.N] = list(self.pair.joints(m))[:self.N]
+                if abs(meas[n][i] - self.q[n][i]) > allowed[i]:
+                    off = abs(meas[n][i] - self.q[n][i])
+                    if i in bad[n]:  # 2026-12-25: a NERO joint 7 read 64 deg off for one step while the arm stood still
+                        self.fault = (f"{n} arm joint {i + 1}'s reading jumped {abs(meas[n][i] - prev[n][i]):.2f} rad in one step "
+                                      f"(a bad reading from the arm, not a movement): both arms stopped where they are; Enter clears it")  # fmt: skip
+                    else:
+                        self.fault = (f"{n} arm joint {i + 1} is {off:.2f} rad from its command "
+                                      f"(allowed {allowed[i]:.2f} at its recent speed): both arms stopped where they are; Enter clears it")  # fmt: skip
+                    for m in self.arms:  # stop where they are; a joint whose reading jumped keeps its command (issue #154)
+                        self.q[m][:self.N] = [self.q[m][k] if k in bad[m] else meas[m][k] for k in range(self.N)]
                         self.engaged[m] = False
                     return
-
 
 def tool_gap(pair: Any, name: str, q6: Sequence[float], target: Any) -> float:
     """Distance from the tool to a target, m (for reports and tests)."""
