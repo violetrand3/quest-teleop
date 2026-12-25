@@ -316,3 +316,10 @@ gripper pointing down each NERO reaches only about 0.45 m sideways, so the two g
 - The wall's instruments (roller mixer, racks) are not in the model: the grasp-point box stops at x 0.50 m, the
   links are not kept off them.
 - The simulated arms put the joints straight at each command (no motor dynamics), as on the YAM.
+- **ELBOW TWISTED** (issue #164). The arm has seven joints, so it can hold the gripper in the same place with its elbow
+  in different positions. Turning the gripper far round, e.g. dropping a bag in the bin left of the left arm, can leave
+  joints 1 and 3 turned far opposite ways; the arm is then stiff and hard to bring back. While joints 1 and 3 are
+  turned opposite ways and the smaller of the two is past 40 deg (until it is back under 35), the headset's strip turns
+  orange and says which arm, the PC strip shows a yellow warning, and the arm's notes start with `ELBOW TWISTED`.
+  Release the side grip and hold that hand's stick down 1.5 s: the arm goes back to ready by itself, lifted
+  (docs/nero_routes.md). In the left arm's demos of 23-25 Dec it would have shown in 31 of 284, for a median of 6 s.

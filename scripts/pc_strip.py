@@ -72,10 +72,12 @@ def parse_ep(text: str) -> dict:
 
 def parse_status(line: str) -> dict:
     """The lab program's status line after its robot name: input=... | left: ... | right: ... | ep=..."""
-    st = {"input": "", "left": None, "right": None, "ep": None}
+    st = {"input": "", "left": None, "right": None, "ep": None, "twisted": []}
     for part in line.split(" | "):
         part = part.strip()
-        if part.startswith("input="):
+        if part.startswith("ELBOW TWISTED "):  # an arm's elbow twisted (#164)
+            st["twisted"] = part[len("ELBOW TWISTED "):].split(",")
+        elif part.startswith("input="):
             st["input"] = part[6:]
         elif part.startswith(("left: ", "right: ")):
             side, _, rest = part.partition(": ")
@@ -170,6 +172,8 @@ class Strip:
             age = now - a.src_log.stat().st_mtime
             if age >= SILENT_S:
                 warnings.append(f"THE HEADSET HAS SENT NOTHING FOR {age:.0f} s: asleep, cable out, or its page is not started")
+        for arm in (status or {}).get("twisted") or []:
+            warnings.append(f"{arm.upper()} ARM: ELBOW TWISTED. Release the side grip and hold that stick down 1.5 s: the arm goes back to ready")
         if status and status["input"] and status["input"] != "CONNECTED":
             warnings.append(f"HEADSET INPUT {status['input']}")
         if status and status["ep"] and status["ep"]["kind"] == "nocam":
