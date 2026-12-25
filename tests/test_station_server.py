@@ -41,6 +41,10 @@ class Server(unittest.TestCase):
             (e / "view_rs_color.mp4").write_bytes(VIDEO)
         (s / "episode_0001" / "preview_rs_color.mp4").write_bytes(b"small" * 100)  # demo 2 has no small copy yet
         (s / "session.json").write_text(json.dumps({"created_wall": "2026-12-18T06:46:32+0530"}))
+        for n, saved in (("nerorec_20261207-104700", 3), ("nerorec_20261208-090000", 0)):  # no demos (issue #156): removed, never saved
+            (d / "episodes" / n).mkdir(parents=True)
+            (d / "episodes" / n / "session.json").write_text(json.dumps({"created_wall": "2026-12-07T20:17:17+0530"}))
+            (d / "episodes" / n / "session_end.json").write_text(json.dumps({"saved": saved}))
         raw = d / "episodes" / "nerorec_20261218-010000" / "episode_0001"
         raw.mkdir(parents=True)
         (raw / "cam_rs_color.mjpeg").write_bytes(b"x")
@@ -159,7 +163,19 @@ class Server(unittest.TestCase):
         self.assertIn("<td>2</td><td><span class='muted'>2 to review</span></td><td>4 min 49 s</td><td>20 KB</td>", text)
         self.assertIn("no videos yet", text)  # the session whose videos are not made yet
 
-    def test_the_page_plays_the_small_copy_and_offers_both(self):
+    def test_sessions_without_demos_are_hidden_until_asked_for(self):  # issue #156
+        text = self.get("/")[2].decode()
+        self.assertNotIn("nerorec_20261207-104700", text)
+        self.assertNotIn("nerorec_20261208-090000", text)
+        self.assertIn("2 sessions without demos hidden (1 never saved one and 1 had demos that were removed from this PC (3)). "
+                      "<a href='/?empty=1'>Show them</a>", text)
+        text = self.get("/?empty=1")[2].decode()
+        self.assertIn("href='/s/nerorec_20261207-104700/'", text)
+        self.assertIn("demos removed (3)", text)
+        self.assertIn("no demos</span>", text)
+        self.assertIn("<a href='/'>Hide them</a>", text)
+        self.assertIn("href='/s/nerorec_20261217-211557/'", text)  # the others stay
+
         text = self.get("/s/nerorec_20261217-211557/")[2].decode()
         self.assertIn("src='/v/nerorec_20261217-211557/episode_0001/preview_rs_color.mp4'", text)
         self.assertIn("src='/v/nerorec_20261217-211557/episode_0002/view_rs_color.mp4'", text)  # no small copy: the video
