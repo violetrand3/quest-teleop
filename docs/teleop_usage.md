@@ -247,7 +247,7 @@ keeps each arm's tool positions over time (15 a second, with whether its side gr
 
 An operator standing at the arms often works with the naked eye, the headset hung around the neck. With
 `NERO_PC_STRIP=on` (in `config/my_settings.conf`), a session also shows the headset's status strip big and full screen
-on the PC's own screen: each arm's state and what to do, the demo being recorded, the headset's battery and warnings.
+on the PC's own screen: each arm's state and what to do, the demo being recorded, the headset's battery (its level next to the clock) and warnings.
 It only reads the session's own files and shows them (`scripts/pc_strip.py`, on `http://127.0.0.1:8795/`); it commands
 nothing. The window stays open between sessions. `NERO_PC_STRIP_SIZE` sets its text size (50 to 200 %).
 
