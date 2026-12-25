@@ -39,14 +39,27 @@ goes home along its route. `on`, or no such line: as described here.
 
 **Off at the NERO station** (2026-12-25, `NERO_BACK_TO_READY=off` in config/stations/nero-lab.conf): on the real left
 arm, after the bin, the lift took the arm's last link 1.1 cm over its hard box (z 0.585 m, the box top 0.57 m) and the
-lab helper stopped both arms. The way back checked only the gripper's height, not the last link's. It stays off until
-it does; a hold away from ready then only says that it is off.
+lab helper stopped both arms. The way back checked only the gripper's height, not the last link's. A hold away from
+ready now only says that it is off.
+
+**The last link's box** (issue #174). The way back now keeps the arm's last link inside its box (0.5 cm inside, as
+teleop does) at every point and at every 1 deg between points. The lift stops at the last height where it is inside,
+which may be no lift at all when the wrist is already near the top. Where no such way is found it is not started, and
+the headset says why. Every step of any move by itself (this one, saved routes, `nero-go`) is also checked as it is
+made: a step that would take the last link out, or further out, waits, and the move stops after a few seconds held. An
+arm already outside may still come back in. In simulation, from the pose where it failed and from the 18 most twisted
+poses of the left arm's demos, the last link never left its box (with the old way: 6 of the 19 went out, up to 37 mm,
+the failed pose 29 mm); 17 reached ready, 2 were not started.
+
+To try it before it is on for everyone: `NERO_BACK_TO_READY=on` in your own config/my_settings.conf (it overrides the
+station's file), with an empty gripper and no demo recording; take the line out again afterwards.
 
 For an arm that is stuck or twisted away from ready (its elbow turned far round after reaching the bin, the arm stiff):
 **release the side grip and hold that hand's stick down 1.5 s.** The headset says "keep the stick down" when it goes
 down. Then, by itself:
 
-1. the gripper goes **straight up** 8 cm, to at least 10 cm above the ready pose's height. Its angle may change where
+1. the gripper goes **straight up** 8 cm, to at least 10 cm above the ready pose's height (less where the last link
+   would leave its box: below). Its angle may change where
    the wrist is at an end stop; what it holds stays held (the gripper is not moved);
 2. the arm goes over to the point 10 cm above ready, **in ready's shape** (a twisted elbow comes back on the way), with
    the gripper never more than 5 cm below the lifted height;

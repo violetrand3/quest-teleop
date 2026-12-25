@@ -341,40 +341,64 @@ class RouteDesk:
 
     def lifted_way_home(self, n: str) -> list[list[float]] | str:
         """The path back to home, lifted (HOLD_S on the stick away from home, #165): joint points from where the arm is,
-        or why there is none. The tool goes straight up first, then over to above home in home's shape, then down."""
+        or why there is none. The tool goes straight up first, then over to above home in home's shape, then down.
+
+        Every point, and the joint-space way between points (what the walk follows), keeps the arm's last link inside
+        its box made the control's wrist_margin smaller (an arm already further out: no further out than it is). On
+        the real left arm, after the bin, a lift that only limited the tool's height took the last link 1.1 cm over
+        its hard box and the lab helper stopped both arms (2026-12-25, #174). The lift stops at the last height
+        where it is inside; the way over may not bring the tool more than DIP_M below where it ends up."""
         pair, q = self.c.pair, self._q(n)
         p, rot = pair.fk(n, q)
         home = list(self.home[n])
         hp, hrot = pair.fk(n, home)
+        out0 = self._wrist_out(n, q)
+        allowed = max(out0, 0.0) + 1e-6  # the last link may not go further out than this (m)
         top = self.c.arms[n].box[5] - BOX_TOP_MARGIN_M
-        z_up = min(top, max(p[2] + LIFT_M, hp[2] + READY_CLEAR_M))
-        if z_up < p[2]:
-            z_up = p[2]
+        z_goal = max(p[2], min(top, max(p[2] + LIFT_M, hp[2] + READY_CLEAR_M)))
         pts, z = [], p[2]
-        while z < z_up - 1e-6:
-            z = min(z_up, z + LIFT_STEP_M)
-            q_ik, e_pos, _ = self._solve_giving(n, ((p[0], p[1], z), rot), q)
-            if e_pos > 0.005 or max(abs(a - b) for a, b in zip(q, q_ik)) > self.c.lim.joint_flip:
-                if z - LIFT_STEP_M < p[2] + 0.03:
-                    return f"the gripper cannot go straight up from here ({(z - LIFT_STEP_M - p[2]) * 100:.0f} cm only): drive it up by hand"
-                z_up = z - LIFT_STEP_M  # as high as it goes
-                break
-            q = list(q_ik)
+        while z < z_goal - 1e-6:
+            z_next = min(z_goal, z + LIFT_STEP_M)
+            q_ik, e_pos, _ = self._solve_giving(n, ((p[0], p[1], z_next), rot), q)
+            if (e_pos > 0.005 or max(abs(a - b) for a, b in zip(q, q_ik)) > self.c.lim.joint_flip
+                    or self._way_out(n, q, q_ik) > allowed):
+                break  # as high as it safely goes (the last link at the top of its box, or out of reach)
+            q, z = list(q_ik), z_next
             pts.append(q)
-        clear = READY_CLEAR_M
-        while True:
+        z_up = z
+        clear, why = READY_CLEAR_M, "the point above ready is out of reach"
+        while clear >= READY_CLEAR_MIN_M - 1e-9:
             above, e_pos, _ = pair.solve(n, ((hp[0], hp[1], hp[2] + clear), hrot), home)
             if e_pos <= 0.005:
-                break
+                floor = min(z_up, hp[2] + clear) - DIP_M
+                low = self._way_low(n, q, above)
+                if low < floor:
+                    why = "the way over to ready would bring the gripper down: drive it up and over by hand"
+                elif max(self._way_out(n, q, above), self._way_out(n, above, home)) > allowed:
+                    why = "the way over to ready would take the wrist past the top of its area: drive the arm back by hand"
+                else:
+                    return pts + [list(above), home]
             clear -= 0.02
-            if clear < READY_CLEAR_MIN_M - 1e-9:
-                return "the point above ready is out of reach"
-        start = pts[-1] if pts else self._q(n)
-        for k in range(1, 20):  # the way over, in joint space: the tool may not dip
-            mid = [a + (b - a) * k / 20 for a, b in zip(start, above)]
-            if pair.fk(n, mid)[0][2] < min(z_up, hp[2] + clear) - DIP_M:
-                return "the way over to ready would bring the gripper down: drive it up and over by hand"
-        return pts + [list(above), home]
+        return why
+
+    def _wrist_out(self, n: str, q: Sequence[float]) -> float:
+        """How far (m) the last link is out of its box made the control's wrist_margin smaller; 0 inside, or for an arm without one."""
+        f = getattr(self.c.pair, "wrist_push", None)
+        return 0.0 if f is None else f(n, list(q), getattr(self.c, "wrist_margin", 0.0))[0]
+
+    @staticmethod
+    def _way_points(a: Sequence[float], b: Sequence[float]) -> list[list[float]]:
+        """The joint-space way from a to b in steps of at most 1 deg on any joint (b included, a not)."""
+        k = max(1, math.ceil(max(abs(x - y) for x, y in zip(a, b)) / math.radians(1.0)))
+        return [[x + (y - x) * i / k for x, y in zip(a, b)] for i in range(1, k + 1)]
+
+    def _way_out(self, n: str, a: Sequence[float], b: Sequence[float]) -> float:
+        """The furthest the last link goes out of its box (made the control's wrist_margin smaller) on the joint-space way a -> b."""
+        return max(self._wrist_out(n, q) for q in self._way_points(a, b))
+
+    def _way_low(self, n: str, a: Sequence[float], b: Sequence[float]) -> float:
+        """The tool's lowest height on the joint-space way a -> b (m)."""
+        return min(self.c.pair.fk(n, q)[0][2] for q in self._way_points(a, b))
 
     def _solve_giving(self, n: str, target: tuple, q: list[float]) -> tuple[list[float], float, float]:
         """The IK with the tool's angle giving way to its position (the control's wrist_give), where the arm layer can."""
