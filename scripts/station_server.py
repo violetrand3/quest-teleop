@@ -253,6 +253,7 @@ class Station:
                         "accepted": verdicts.count("accepted"), "rejected": verdicts.count("rejected"),
                         "videos": sum(len(e["videos"]) for e in eps), "seconds": sum(e["seconds"] or 0 for e in eps),
                         "bytes": sum(v["bytes"] for e in eps for v in e["videos"]),
+                        "saved_at_end": int(_read_json(p / "session_end.json").get("saved") or 0),  # demos it saved (issue #156)
                         "started": _read_json(p / "session.json").get("created_wall")
                         or time.strftime("%Y-%m-%dT%H:%M", time.localtime(p.stat().st_mtime))})
         return sorted(out, key=lambda s: s["mtime"], reverse=True)
@@ -629,16 +630,36 @@ def state_html(st: dict) -> str:
             f"<span class='muted'>({html.escape(st['time'])})</span></div>{booked}")
 
 
-def home(stn: Station, who: str | None = None, reviewer: str | None = None, line: str = "") -> bytes:
+def home(stn: Station, who: str | None = None, reviewer: str | None = None, line: str = "", show_empty: bool = False) -> bytes:
     st = stn.status()
+    every = stn.sessions(who)
+    # Sessions without a demo (issue #156) are hidden unless asked for: one that never saved any (a quick test), and one
+    # whose demos were removed from this PC (its session_end.json says how many it saved).
+    empty = [s for s in every if not s["demos"]]
+    shown = every if show_empty else [s for s in every if s["demos"]]
+
+    def videos(s: dict) -> str:
+        if s["demos"]:
+            return _size(s["bytes"]) if s["videos"] else "<span class=muted>no videos yet</span>"
+        return f"<span class=muted>demos removed ({s['saved_at_end']})</span>" if s["saved_at_end"] else "<span class=muted>no demos</span>"
+
     rows = "".join(
         f"<tr><td><a href='/s/{quote(s['name'])}/'>{html.escape(s['name'])}</a></td>"
         f"<td>{_who_link(s['operator']) if s['operator'] else '<span class=muted>not recorded</span>'}</td>"
         f"<td>{html.escape(s['started'][:16].replace('T', ' '))}</td><td>{s['demos']}</td><td>{_reviewed(s)}</td><td>{_dur(s['seconds'])}</td>"
-        f"<td>{_size(s['bytes']) if s['videos'] else '<span class=muted>no videos yet</span>'}</td></tr>"
-        for s in stn.sessions(who))
+        f"<td>{videos(s)}</td></tr>"
+        for s in shown)
+    here = "/o/" + quote(who) + "/" if who else "/"
+    removed = [s for s in empty if s["saved_at_end"]]
+    hidden = ""
+    if empty:
+        what = " and ".join(x for x in (f"{len(empty) - len(removed)} never saved one" if len(empty) > len(removed) else "",
+                                         f"{len(removed)} had demos that were removed from this PC ({sum(s['saved_at_end'] for s in removed)})"
+                                         if removed else "") if x)  # fmt: skip
+        hidden = (f"<p class='muted'>{len(empty)} session{'s' if len(empty) != 1 else ''} without demos "
+                  + (f"shown ({what}). <a href='{here}'>Hide them</a></p>" if show_empty else f"hidden ({what}). <a href='{here}?empty=1'>Show them</a></p>"))
     table = (f"<table><tr><th>Session</th><th>Recorded by</th><th>Started (station's clock)</th><th>Demos</th><th>Reviewed</th><th>Length</th><th>Videos</th></tr>"
-             f"{rows}</table>" if rows else "<p class='muted'>No recorded sessions" + (f" by {html.escape(who)}" if who else "") + " yet.</p>")
+             f"{rows}</table>" if rows else "<p class='muted'>No recorded sessions" + (f" by {html.escape(who)}" if who else "") + " yet.</p>") + hidden
     people = sorted(set(stn.operators().values()))
     pick = ("<p>Show: " + " · ".join(["<a href='/'>everyone</a>" if who else "<b>everyone</b>"]
                                      + [f"<b>{html.escape(p)}</b>" if p == who else _who_link(p) for p in people]) + "</p>") if people else ""
@@ -835,15 +856,15 @@ class Handler(BaseHTTPRequestHandler):
                     if m and stn.operators().get(m.group(1)) != name:
                         return self.not_found()
                     if path == "/" or path.startswith("/o/"):
-                        return self.send(200, home(stn, name, None, self.signed_line()))
+                        return self.send(200, home(stn, name, None, self.signed_line(), self.show_empty()))
             if path == "/":
-                return self.send(200, home(stn, reviewer=self.reviewer(), line=self.signed_line()))
+                return self.send(200, home(stn, reviewer=self.reviewer(), line=self.signed_line(), show_empty=self.show_empty()))
             if path == "/reviewer":
                 q = parse_qs(self.path.split("?", 1)[1]) if "?" in self.path else {}
                 return self.send(200, signin_page(_next(q.get("next", ["/"])[0])))
             m = re.fullmatch(r"/o/([^/]+)/?", path)
             if m:
-                return self.send(200, home(stn, m.group(1), self.reviewer(), self.signed_line())) if NAME.match(m.group(1)) else self.not_found()
+                return self.send(200, home(stn, m.group(1), self.reviewer(), self.signed_line(), self.show_empty())) if NAME.match(m.group(1)) else self.not_found()
             m = re.fullmatch(r"/api/reviews/([^/]+)", path)
             if m:
                 return self.send(200, json.dumps(stn.reviews(m.group(1))).encode(), "application/json") \
@@ -891,6 +912,10 @@ class Handler(BaseHTTPRequestHandler):
         if o:
             return "operator", o
         return ("local", "") if self.client_address[0] in LOCAL else (None, "")
+
+    def show_empty(self) -> bool:
+        """?empty=1: also the sessions without demos (issue #156)"""
+        return parse_qs(self.path.split("?", 1)[1]).get("empty", [""])[0] == "1" if "?" in self.path else False
 
     def signed_line(self) -> str:
         kind, name = self.viewer()

@@ -194,7 +194,28 @@ was 0.82 m above the desk, 0.2 m behind the arm bases, 29.5 deg down), and the t
 cameras above. The programs are the YAM's, run in the NERO environment on the lab PC:
 
 - `lab_usb_cams.py`: the wrist units (Waveshare AR0144 stereo, both eyes side by side in one 2560x720 MJPG picture;
-  the camera view keeps the left eye) as `left_wrist` (RoboCore's wrist_l) and `right_wrist` (wrist_r);
+  the camera view keeps the left eye) as `left_wrist` (RoboCore's wrist_l) and `right_wrist` (wrist_r). How it reads
+  them is the station's `NERO_CAM_CAPTURE` (config/stations/nero-lab.conf; issue #146):
+  - `ffmpeg` (the default, and every recording before 2026-12-24): ffmpeg decodes each picture and encodes it again.
+    The wrist pictures then arrive about 0.8 s after they were taken, against about 0.06 s for the overhead camera.
+  - `direct`: the picture is read from the kernel, the newest each time, without that delay, and encoded again by
+    OpenCV in one thread at `--direct-quality` 50: about 60 KB, as through ffmpeg (the camera's own are 260 KB).
+    Measured 2026-12-25 on both wrists at once: 15 pictures a second, 26% of one core (ffmpeg: 37%), 41 ms median
+    from the capture time to being served. A picture that cannot be decoded is skipped and counted (`/stats`). Each
+    recorded wrist frame then also has `cap_t` in `cam_<camera>.frames.jsonl`: when the PC received the picture from
+    the camera (the kernel's timestamp), on the same clock as `t` and the robot rows. `cap_t` does **not** include the
+    exposure nor the camera's own processing before it sends the picture: the picture was taken somewhat before it.
+    `t` is still when the recorder got the frame.
+  Each camera's entry in a demo's `meta.json` says which it was: `version` (`lab_usb_cams/v4l2-direct-2`,
+  `lab_usb_cams/ffmpeg-1`, or `null` from a camera program before 2026-12-24) and `capture_to_arrival_ms` (the
+  median of `t - cap_t` in the demo, within the PC only). A change of `NERO_CAM_CAPTURE` restarts the wrist cameras'
+  program at the next session, with no gap on its port: a camera watchdog on the station starts its own copy, which
+  turns the pictures 180 degrees, when nothing has listened there for about 15 s. A session whose camera port is
+  served by another program (no version in its `/stats`) stops before anything moves;
+  For one session only, without changing the station's setting for the other operators (issue #152):
+  `TELEOP_CAM_CAPTURE=direct scripts/teleop record nero-lab` (also `try`, `sim`). The session says so at the start, and
+  the next one without it goes back to the station's setting. A session started through the station server
+  (`--remote`) uses the station's setting;
 - `lab_rgbd.py`: the D415's colour and depth (it works with any RealSense; the D415 has no accelerometer, so
   `--describe` prints its lens only; the D455's could not be opened on the lab PC, and its tilt in
   web/depth_camera_nero.json was fitted to the desk and the wall in its depth picture: both gave 53 deg);
@@ -242,7 +263,7 @@ Only one teleop program may have the arms and cameras: while a NERO session runs
 | File | What |
 |---|---|
 | `scripts/nero_setup.py` | where the arms stand (RoboCore's `bench` frame), each arm's grasp-point box, the ready pose, the speed levels |
-| `scripts/nero_sim.py` | the simulated arms: RoboCore's compiled cell of the lab as the model (arms, grippers on their calibrated mounts, wrist cameras, desk, ext camera); mink IK with a light posture task for the 7th joint; the clearance model; the viser view |
+| `scripts/nero_sim.py` | the simulated arms: RoboCore's compiled cell of the lab as the model (arms, grippers on their calibrated mounts, wrist cameras, desk, ext camera); mink IK with a light posture task for the 7th joint, aimed at the arm's own joints moved toward ready by at most 0.5° per step (`NERO_POSTURE_STEP_DEG`), so an elbow that has drifted comes back gradually instead of being refused; the clearance model; the viser view |
 | `scripts/nero_sim_check.py` | the YAM's safety rules on the NERO model: PASS/FAIL per rule |
 | `scripts/nero_real.py` | the real arms through the lab's arm helper's socket (engage, joint targets, gripper, state); its watchdogs' stops become this program's latched stop |
 | `yam_live.py --robot nero --cell ...` | the live program (the YAM's) with the NERO's parts |

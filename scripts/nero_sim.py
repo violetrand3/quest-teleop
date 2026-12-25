@@ -9,7 +9,8 @@ what the control decides, not how smoothly the real arms would follow.
 
 Kinematics: mink's damped least-squares IK toward the tool target (the gripper's `tcp` site), started from the arm's
 last command, inside the joint ranges less joint_margin. The NERO has 7 joints, one more than a pose needs: a light
-posture task (toward the ready pose) settles the spare one, so the elbow does not wander.
+posture task settles the spare one, so the elbow does not wander: its target is the arm's own joints moved toward
+the ready pose by at most POSTURE_STEP, so an elbow that has drifted comes back a little at a time, never in one jump.
 Clearance: one MuJoCo model of the whole cell (its collision shapes, RoboCore's); a pair of parts is a problem when
   - the two arms come closer than lim.clearance (fingertips: lim.tip_gap; the two grippers: lim.gripper_gap when set),
   - an arm part comes closer to the desk ("the table", as on the YAM) than lim.clearance (fingertips: touching is
@@ -37,6 +38,11 @@ from yam_setup import ArmSetup, Limits
 N_ARM = 7
 IK_SETTLED = 5e-6  # rad: an IK iteration that moves every joint less than this has settled
 POSTURE_COST = 0.02  # the posture task's weight per joint (the tool's pose: 1)
+# The posture task's target: the arm's own joints, moved toward ready by at most this much per joint in one solve (rad;
+# NERO_POSTURE_STEP_DEG). Aimed straight at ready, the spare joint jumped all the way back in one step: from an elbow
+# that had drifted far (joint 3 at 91 deg, joint 1 at -72 deg, 2026-12-25), every answer swung joint 3 by ~87 deg,
+# joint_step refused each one, and the arm held for good. Moved a little at a time, it comes back while following.
+POSTURE_STEP = math.radians(float(os.environ.get("NERO_POSTURE_STEP_DEG", "0.5")))
 SELF_OVERLAP = -0.001
 TIPS = {"tool/left_pad", "tool/right_pad", "tool/left_finger", "tool/right_finger"}
 # 2026-12-17: the fingertips may go this far below the desk in the model before "pressing into the table" (m). At 0 a
@@ -191,6 +197,8 @@ class SimNeroPair:
         # the IK starts from the nearest inside them; joint_step keeps the real start's rule (may come back, not go further)
         q_init = [min(max(v, lo + self.lim.joint_margin), hi - self.lim.joint_margin) for v, (lo, hi) in zip(q7_init[:N_ARM], self.ranges)]
         c.update(self._full(name, q_init))
+        q_arm = np.array(q_init)
+        self.posture[name].set_target(self._full(name, q_arm + np.clip(np.array(READY) - q_arm, -POSTURE_STEP, POSTURE_STEP)))
         task = mink.FrameTask(frame_name=self.site[name], frame_type="site", position_cost=1.0,
                               orientation_cost=orientation_cost, lm_damping=1.0)  # fmt: skip
         task.set_target(mink.SE3.from_matrix(pose_to_T(pose)))

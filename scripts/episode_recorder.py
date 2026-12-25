@@ -13,8 +13,8 @@ A press counts only after the button was seen released; a missing value is never
 request("toggle" | "start" | "stop" | "discard") does the same from the program (signal, tests).
 
 Layout:
-    <session>/session.json                        what, where, units, settings, clock reference
-    <session>/episode_0001/meta.json              times, counts, how it ended, camera statistics, problems
+    <session>/session.json                        what, where, units, settings, clock reference, teleop version
+    <session>/episode_0001/meta.json              teleop version, times, counts, how it ended, camera statistics, problems
     <session>/episode_0001/steps.jsonl            one row per control tick (see FIELDS)
     <session>/episode_0001/events.jsonl           clutch transitions, faults, gripper commands during the episode
     <session>/episode_0001/cam_<name>.mjpeg       frames as sent by the camera
@@ -73,6 +73,32 @@ def free_gb(path: Path) -> float:
     return shutil.disk_usage(path).free / 1e9
 
 
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def teleop_version(root: Path = ROOT) -> dict | None:
+    """The teleop version this recorder runs (issue #150): an installed copy says it in SYNCED_FROM.txt (written by
+    scripts/teleop sync; e.g. "a0a8b97 2026-12-24, installed by tirth@nero-lab on 2026-12-24 18:26"), a git checkout
+    by its commit. None when neither can be read: recording goes on."""
+    try:
+        line = (root / "SYNCED_FROM.txt").read_text(encoding="utf-8").splitlines()[0].strip()
+    except (OSError, IndexError, UnicodeDecodeError):
+        line = ""
+    if line:
+        m = re.match(r"([0-9a-f]{7,40}) (\d{4}-\d{2}-\d{2})", line)
+        return {"commit": m.group(1) if m else None, "date": m.group(2) if m else None,
+                "uncommitted_changes": "changes not committed" in line, "from": "SYNCED_FROM.txt", "installed": line}  # fmt: skip
+    try:
+        log = subprocess.run(["git", "-C", str(root), "log", "-1", "--format=%H %cs"], capture_output=True, text=True, timeout=5)
+        st = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "-uno", "--", "scripts"], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.fullmatch(r"([0-9a-f]{40}) (\d{4}-\d{2}-\d{2})", log.stdout.strip()) if log.returncode == 0 else None
+    if m is None:
+        return None
+    return {"commit": m.group(1), "date": m.group(2), "uncommitted_changes": st.returncode == 0 and bool(st.stdout.strip()), "from": "git"}
+
+
 class EpisodeRecorder:
     FORMAT, STEP_FIELDS = FORMAT, FIELDS  # a subclass for another robot names its own row (and overrides _row, _count)
 
@@ -105,11 +131,13 @@ class EpisodeRecorder:
         self._ep: dict | None = None
         self._finishing: int | None = None  # episode number being saved or discarded right now
         self._ticks = 0
+        self.version = teleop_version()  # which teleop version records (issue #150): in session.json and every meta.json
         mono, wall = clock(), time.time_ns()
         with (session_dir / "session.json").open("x", encoding="utf-8") as f:
             json.dump({"format": self.FORMAT, "created_wall": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                        "clock": {"note": "all times are this host's monotonic clock; wall = wall_ns + (t - mono_ns)", "mono_ns": mono, "wall_ns": wall},
-                       "cameras": self.cams, "camera_time": "arrival of the frame on this host; the camera supplies no capture time",
+                       "teleop_version": self.version,
+                       "cameras": self.cams, "camera_time": "t: arrival of the frame in the recorder; cap_t (when the camera program gives it): when this PC received it from the camera, same clock, not including the exposure or the camera's own processing",
                        "steps_fields": self.STEP_FIELDS, **session_meta}, f, indent=1, default=str)  # fmt: skip
         self._err = (session_dir / "cameras.stderr.txt").open("x", encoding="utf-8")
         cmd = [sys.executable, "-u", str(Path(__file__).with_name("episode_cameras.py"))]
@@ -367,7 +395,7 @@ class EpisodeRecorder:
         if ep["rows_without_pose"]:
             problems.append(f"{ep['rows_without_pose']} rows without an arm pose")
         dur = (t - ep["t0"]) / 1e9
-        meta = {"format": self.FORMAT, "episode": ep["n"], "outcome": "saved", "closed_by": closed_by, "t0": ep["t0"], "t1": t,
+        meta = {"format": self.FORMAT, "teleop_version": self.version, "episode": ep["n"], "outcome": "saved", "closed_by": closed_by, "t0": ep["t0"], "t1": t,
                 "duration_s": round(dur, 3), "steps": ep["steps"], "step_rate_hz": round(ep["steps"] / dur, 2) if dur > 0 else None,
                 "arm_following_s": round(ep["active_ns"] / 1e9, 2), "engagements_started": ep["engagements"],
                 "tcp_travel_mm": round(ep["travel_mm"], 1),
