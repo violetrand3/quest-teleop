@@ -37,6 +37,11 @@ goes home along its route. `on`, or no such line: as described here.
 
 ### Back to ready, lifted (issue #165)
 
+**Off at the NERO station** (2026-12-25, `NERO_BACK_TO_READY=off` in config/stations/nero-lab.conf): on the real left
+arm, after the bin, the lift took the arm's last link 1.1 cm over its hard box (z 0.585 m, the box top 0.57 m) and the
+lab helper stopped both arms. The way back checked only the gripper's height, not the last link's. It stays off until
+it does; a hold away from ready then only says that it is off.
+
 For an arm that is stuck or twisted away from ready (its elbow turned far round after reaching the bin, the arm stiff):
 **release the side grip and hold that hand's stick down 1.5 s.** The headset says "keep the stick down" when it goes
 down. Then, by itself:

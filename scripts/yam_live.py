@@ -120,6 +120,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-thumbsticks", action="store_true", help="with --routes-dir: the thumbsticks do nothing (no choosing, going or recording) "
                     "but back to ready, lifted (held down 1.5 s, the arm away from ready; a click stops it); an arm at a spot still goes "
                     "home along its route at the end")
+    ap.add_argument("--no-back-to-ready", action="store_true", help="with --routes-dir: a stick held down 1.5 s away from "
+                    "ready does not bring the arm back to ready by itself (NERO_BACK_TO_READY=off)")
     ap.add_argument("--route-speed", type=float, default=0.35, help="rad/s: the fastest joint during a route move (never more than the speed level's)")
     ap.add_argument("--route-tool-speed", type=float, default=0.10, help="m/s: the tool's top speed during a route move")
     ap.add_argument("--go", metavar="ARM:WHERE", help="no headset: ARM (left/right) goes along its saved route to the spot WHERE "
@@ -252,7 +254,7 @@ def main(argv: list[str] | None = None) -> int:
         desk = RouteDesk(control, a.routes_dir, [x.strip() for x in a.spots.split(",") if x.strip()], rest, a.route_speed,
                          a.route_tool_speed, log=lambda m: print(m, flush=True),
                          meta={"robot": a.robot, "cell": a.cell.name if a.cell else None, "speed_level": speed},
-                         sticks=not a.no_thumbsticks)  # fmt: skip
+                         sticks=not a.no_thumbsticks, back_to_ready=not a.no_back_to_ready)  # fmt: skip
         print(f"saved routes ({a.routes_dir}): " + "; ".join(f"{n} arm: {', '.join(sorted(desk.routes[n])) or 'none'}" for n in desk.routes)
               + f". Spots: {', '.join(desk.spots_cfg) or 'none named (NERO_SPOTS)'}. "
               + ("Thumbsticks: OFF, but held down 1.5 s away from ready: back to ready, lifted" if a.no_thumbsticks else
