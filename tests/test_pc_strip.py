@@ -74,6 +74,15 @@ class PcStripTest(unittest.TestCase):
         self.assertEqual(s["warnings"][0], "HEADSET BATTERY 25%")
         self.assertTrue(any("CAMERA" in w for w in s["warnings"]))
 
+    def test_a_twisted_elbow_is_a_warning(self):  # issue #164
+        with TemporaryDirectory() as t:
+            s = self.strip(Path(t), REC.replace("input=CONNECTED | ", "input=CONNECTED | ELBOW TWISTED right | ") + "\n")
+        self.assertEqual(s["status"]["twisted"], ["right"])
+        self.assertEqual(s["status"]["right"]["state"], "ACTIVE")
+        self.assertTrue(any(w.startswith("RIGHT ARM: ELBOW TWISTED") and "1.5 s" in w for w in s["warnings"]), s["warnings"])
+        with TemporaryDirectory() as t:
+            self.assertEqual(self.strip(Path(t), REC + "\n")["warnings"], [])
+
     def test_a_camera_without_picture_is_a_warning_not_a_block(self):
         with TemporaryDirectory() as t:
             s = self.strip(Path(t), REC.replace("ep=rec#2:271s ENDS-IN-29s", "ep=rec#2:271s ENDS-IN-29s nopic=left_wrist") + "\n")

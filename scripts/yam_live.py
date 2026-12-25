@@ -556,7 +556,10 @@ def main(argv: list[str] | None = None) -> int:
                 # the routes before the hands: the headset shows the first 600 characters of this line
                 st = "" if desk is None else desk.status(time.monotonic_ns())
                 rt = f"routes: {st} | " if st else ""
-                print(f"{t:7.1f}s {banner} | input={'CONNECTED' if last['connected'] else 'DISCONNECTED'} | {pr}{rt}{hands}{ep}", flush=True)
+                # an arm's elbow twisted (#164): first, so the headset and the PC strip show it large
+                tw = [h for h, x in r.items() if x.notes and x.notes[0].startswith("ELBOW TWISTED")]
+                tw = f"ELBOW TWISTED {','.join(tw)} | " if tw else ""
+                print(f"{t:7.1f}s {banner} | input={'CONNECTED' if last['connected'] else 'DISCONNECTED'} | {tw}{pr}{rt}{hands}{ep}", flush=True)
         if phase[0] in ("ending", "returning"):
             if ret_t0 is None:
                 ret_t0 = t

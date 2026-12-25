@@ -38,11 +38,27 @@ from yam_setup import ArmSetup, Limits
 N_ARM = 7
 IK_SETTLED = 5e-6  # rad: an IK iteration that moves every joint less than this has settled
 POSTURE_COST = 0.02  # the posture task's weight per joint (the tool's pose: 1)
+# Joints 1 and 3: their weight in the posture task (NERO_ELBOW_PULL_COST; POSTURE_COST = the old behaviour). Taking a
+# bag to the bin left of the left arm, the hand turns the gripper to where joint 7 is near its end stop; joints 1 and 3
+# then turn far opposite ways to give the rest of the angle (-64 and +109 deg), and the light pull never brought them
+# back over the tray: the arm stayed stiff and twisted, and demos were saved that way (issue #163). The pull on them
+# grows from POSTURE_COST to ELBOW_PULL_COST as the further of the two goes from ELBOW_PULL_FROM to ELBOW_PULL_FULL deg
+# away from ready. Replayed through all 284 left-arm demos of 23-25 Dec (2026-12-25): demos saved twisted 62 -> 12, the
+# seconds spent twisted over the tray 1940 -> 598; in the demos that never twisted, the gripper's position followed as
+# closely (4.2 mm on average, was 4.4) and its angle 3.60 deg off on average (was 3.53). Ramping from 40 to 60 deg left
+# 27 saved twisted; the full pull everywhere, 10, but the angle 3.92 deg off.
+ELBOW_PULL_COST = float(os.environ.get("NERO_ELBOW_PULL_COST", "0.1"))
+ELBOW_PULL_FROM, ELBOW_PULL_FULL = math.radians(15.0), math.radians(35.0)
+ELBOW_JOINTS = (0, 2)  # joints 1 and 3
 # The posture task's target: the arm's own joints, moved toward ready by at most this much per joint in one solve (rad;
 # NERO_POSTURE_STEP_DEG). Aimed straight at ready, the spare joint jumped all the way back in one step: from an elbow
 # that had drifted far (joint 3 at 91 deg, joint 1 at -72 deg, 2026-12-25), every answer swung joint 3 by ~87 deg,
 # joint_step refused each one, and the arm held for good. Moved a little at a time, it comes back while following.
 POSTURE_STEP = math.radians(float(os.environ.get("NERO_POSTURE_STEP_DEG", "0.5")))
+# ELBOW TWISTED (issue #164): joints 1 and 3 turned opposite ways, the smaller of the two past TWIST_WARN_DEG; the
+# warning goes again under TWIST_CLEAR_DEG. In the left arm's 284 demos of 23-25 Dec it would have shown in 31, for a
+# median of 6 s, and was still showing when 3 of them were saved.
+TWIST_WARN_DEG, TWIST_CLEAR_DEG = 40.0, 35.0
 SELF_OVERLAP = -0.001
 TIPS = {"tool/left_pad", "tool/right_pad", "tool/left_finger", "tool/right_finger"}
 # 2026-12-17: the fingertips may go this far below the desk in the model before "pressing into the table" (m). At 0 a
@@ -149,6 +165,7 @@ class SimNeroPair:
             t.set_target(self.q0)
             self.posture[n] = t
         self.state = {n: list(READY) + [1.0] for n in self.names}
+        self._twisted: set[str] = set()  # the arms whose ELBOW TWISTED warning shows (elbow_twist)
         self._build_clearance_model()
 
     # --- the interface yam_control uses ----------------------------------------------------------------------
@@ -174,6 +191,18 @@ class SimNeroPair:
         return T_to_pose(c.get_transform_frame_to_world(self.site[name], "site").as_matrix())
 
     @_one_at_a_time
+    def elbow_twist(self, name: str, q7: Sequence[float]) -> float | None:
+        """The arm's elbow twist in deg (joints 1 and 3 turned opposite ways: the smaller of the two), while it is
+        past TWIST_WARN_DEG (and until it is back under TWIST_CLEAR_DEG); else None."""
+        j1, j3 = math.degrees(q7[0]), math.degrees(q7[2])
+        twist = min(abs(j1), abs(j3)) if j1 * j3 < 0 else 0.0
+        was = name in self._twisted
+        if twist > TWIST_WARN_DEG or (was and twist > TWIST_CLEAR_DEG):
+            self._twisted.add(name)
+            return twist
+        self._twisted.discard(name)
+        return None
+
     def wrist_push(self, name: str, q7: Sequence[float], margin: float = 0.0) -> tuple[float, tuple]:
         """-> (how far (m) the last link is out of its box made `margin` smaller, the move (world frame, m) that would
         bring it back in). The distance is the helper's: the largest over the axes. (0, zeros) inside, or without a box."""
@@ -188,6 +217,16 @@ class SimNeroPair:
         back = np.maximum(np.array(box[0]) + margin - p, 0.0) - np.maximum(p - np.array(box[1]) + margin, 0.0)
         return float(np.max(np.abs(back))), tuple(float(v) for v in R @ back)
 
+    def _posture_cost(self, name: str, q_arm) -> np.ndarray:
+        """The posture task's weights for this solve: POSTURE_COST, joints 1 and 3 more the further they are twisted."""
+        cost = np.zeros(self.model.nv)
+        cost[self.dadr[name]] = POSTURE_COST
+        far = max(abs(float(q_arm[i]) - READY[i]) for i in ELBOW_JOINTS)
+        w = min(1.0, max(0.0, (far - ELBOW_PULL_FROM) / (ELBOW_PULL_FULL - ELBOW_PULL_FROM)))
+        for i in ELBOW_JOINTS:
+            cost[self.dadr[name][i]] = POSTURE_COST + w * (ELBOW_PULL_COST - POSTURE_COST)
+        return cost
+
     @_one_at_a_time
     def solve(self, name: str, pose: Sequence, q7_init: Sequence[float], orientation_cost: float = 1.0) -> tuple[list[float], float, float]:
         """-> (joints, position error m, orientation error rad). orientation_cost < 1 lets the orientation give way
@@ -198,6 +237,7 @@ class SimNeroPair:
         q_init = [min(max(v, lo + self.lim.joint_margin), hi - self.lim.joint_margin) for v, (lo, hi) in zip(q7_init[:N_ARM], self.ranges)]
         c.update(self._full(name, q_init))
         q_arm = np.array(q_init)
+        self.posture[name].set_cost(self._posture_cost(name, q_arm))
         self.posture[name].set_target(self._full(name, q_arm + np.clip(np.array(READY) - q_arm, -POSTURE_STEP, POSTURE_STEP)))
         task = mink.FrameTask(frame_name=self.site[name], frame_type="site", position_cost=1.0,
                               orientation_cost=orientation_cost, lm_damping=1.0)  # fmt: skip
@@ -205,8 +245,10 @@ class SimNeroPair:
         tasks = [task, self.posture[name]]
         err = task.compute_error(c)
         size, stuck = float(np.linalg.norm(err)), 0
-        for _ in range(self.ik_iters):
-            if np.linalg.norm(err[:3]) <= 1e-4 and np.linalg.norm(err[3:]) <= 1e-4:
+        for k in range(self.ik_iters):
+            # the tool on target: done, but after at least one iteration, so the posture pull still acts when the hand
+            # holds still (it never did: a twisted elbow stayed twisted for as long as the hand did not move, #163)
+            if k and np.linalg.norm(err[:3]) <= 1e-4 and np.linalg.norm(err[3:]) <= 1e-4:
                 break
             vel = mink.solve_ik(c, tasks, 0.01, "quadprog", damping=1e-4, limits=self.ik_limits)
             c.integrate_inplace(vel, 0.01)
