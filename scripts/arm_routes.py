@@ -549,8 +549,10 @@ class RouteDesk:
                 s = f"{n} arm: {self.moving[n].upper()}{pct} (click/grip: stop)"
             elif self.rec[n] is not None:
                 s = f"{n} arm: RECORDING {self.rec[n]['spot']} [{(now - self.rec[n]['t0']) / 1e9:.0f} s] (hold stick: save)"
-            elif not self.sticks:  # nothing to choose or to click: nothing to show
-                continue
+            elif not self.sticks:  # nothing to choose or to click: only what just happened (back to ready, lifted: #165)
+                if not (note and now < until):
+                    continue
+                s = f"{n} arm:"
             else:
                 spot = self.chosen(n)
                 at = None if self.at_home(n) else self.where(n)

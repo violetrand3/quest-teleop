@@ -423,6 +423,7 @@ class BackToReadyLifted(unittest.TestCase):
     def test_a_hold_lifts_the_tool_straight_up_then_the_arm_goes_home(self):
         desk, c, said, tools = self.run_desk(self.AWAY, [(False, 0.0, 3), (True, 0.0, self.HOLD), (False, 0.0, 1500)])
         self.assertTrue(any("keep the stick down" in m for m in said), said)
+        self.assertIn("LEFT ARM: [BACK TO READY, LIFTED: THERE]", desk.status(0).upper())  # shown in the headset, sticks off too
         self.assertTrue(any(ar.BACK_LABEL + ": started" in m for m in said), said)
         self.assertTrue(any(ar.BACK_LABEL + ": there" in m for m in said), said)
         self.assertLess(max(abs(a - b) for a, b in zip(c.q["left"][:6], HOME["left"])), 1e-9)
@@ -440,6 +441,7 @@ class BackToReadyLifted(unittest.TestCase):
     def test_nothing_with_the_side_grip_held_a_short_click_or_at_home(self):
         desk, c, said, _ = self.run_desk(self.AWAY, [(True, 1.0, self.HOLD), (False, 1.0, 5)])
         self.assertTrue(any("release the side grip first" in m for m in said), said)
+        self.assertIn("left arm: [release the side grip first", desk.status(2 * 10**9))  # the headset shows why, sticks off
         self.assertEqual(desk.moving["left"], "")
         desk, c, said, _ = self.run_desk(self.AWAY, [(True, 0.0, 20), (False, 0.0, 50)])  # 0.4 s: a click
         self.assertEqual((desk.moving["left"], c.q["left"][:6]), ("", self.AWAY))
