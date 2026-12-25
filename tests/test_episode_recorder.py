@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -146,6 +147,8 @@ class EpisodeRecorderTests(unittest.TestCase):
         self.assertEqual(out["joints"], len(steps))
         sess = json.loads((Path(self.tmp.name) / "sess" / "session.json").read_text())
         self.assertEqual((sess["format"], sess["tool"], set(sess["steps_fields"])), (er.FORMAT, "test", set(er.FIELDS)))
+        self.assertEqual(meta["teleop_version"], sess["teleop_version"])  # issue #150: which version recorded it
+        self.assertEqual(meta["teleop_version"], er.teleop_version())
 
     def test_a_camera_that_sends_png_is_saved_as_pngs(self) -> None:
         import episode_cameras as ec
@@ -360,6 +363,30 @@ class RelativeActionTests(unittest.TestCase):
         act = ei.relative_action((0.3, 0.0, 0.4), yaw90, (0.3, 0.05, 0.4), rpy_to_q(0.0, 0.0, math.pi / 2 + 0.2))
         for got, want in zip(act, (0.05, 0.0, 0.0, 0.0, 0.0, 0.2)):
             self.assertAlmostEqual(got, want, places=9)
+
+
+class TeleopVersion(unittest.TestCase):
+    """Each demo says which teleop version recorded it (issue #150)"""
+
+    def test_an_installed_copy_says_it_in_synced_from(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "SYNCED_FROM.txt").write_text("a0a8b97 2026-12-24, installed by someone@station on 2026-12-24 18:26\n")
+            v = er.teleop_version(Path(d))
+            self.assertEqual((v["commit"], v["date"], v["uncommitted_changes"], v["from"]), ("a0a8b97", "2026-12-24", False, "SYNCED_FROM.txt"))
+            (Path(d) / "SYNCED_FROM.txt").write_text("a0a8b97 2026-12-24 + changes not committed, installed by someone@pc on 2026-12-24 18:26\n")
+            self.assertTrue(er.teleop_version(Path(d))["uncommitted_changes"])
+
+    def test_a_git_checkout_says_its_commit(self) -> None:
+        if subprocess.run(["git", "-C", str(er.ROOT), "rev-parse", "HEAD"], capture_output=True).returncode != 0:
+            self.skipTest("not a git checkout")
+        v = er.teleop_version(er.ROOT)
+        head = subprocess.run(["git", "-C", str(er.ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.assertEqual((v["commit"], v["from"]), (head, "git"))
+        self.assertIsInstance(v["uncommitted_changes"], bool)
+
+    def test_neither_gives_none(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(er.teleop_version(Path(d)))
 
 
 if __name__ == "__main__":
