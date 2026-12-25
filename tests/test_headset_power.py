@@ -128,10 +128,10 @@ class Program(unittest.TestCase):
         self.assertIn("not on USB", r.stdout)
 
     def test_watch_says_it_writes_the_strip_and_ends_with_its_session(self):
-        src, strip = self.d / "src.jsonl", self.d / "strip"
+        src, strip, level = self.d / "src.jsonl", self.d / "strip", self.d / "level.json"
         src.write_text("first line, skipped\n" + json.dumps({"host_ns": time.monotonic_ns() - int(90e9), "kind": "pose", "raw": "{}"}) + "\n")
         self.level("12")
-        cmd = self.args("watch", "--src-log", str(src), "--strip", str(strip), "--real", "--step", "0.05")
+        cmd = self.args("watch", "--src-log", str(src), "--strip", str(strip), "--level-file", str(level), "--real", "--step", "0.05")
         # a shell in between, as the session script: when it is gone, the watch ends by itself
         sh = subprocess.Popen(["bash", "-c", '"$@" & echo $!; read -r _', "x", *cmd], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         pid = int(sh.stdout.readline())
@@ -139,6 +139,7 @@ class Program(unittest.TestCase):
         self.assertIn("HEADSET BATTERY 12%", said[0])
         self.assertIn("THE HEADSET HAS SENT NOTHING FOR 90 s and THE ARMS ARE STILL SWITCHED ON", said[1])
         self.assertEqual(strip.read_text(), "HEADSET BATTERY 12% | ")
+        self.assertEqual(json.loads(level.read_text())["level"], 12)
         sh.stdin.close()
         sh.wait(timeout=10)
         for _ in range(100):

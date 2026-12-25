@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import time
 from argparse import Namespace
@@ -47,7 +48,7 @@ class PcStripTest(unittest.TestCase):
     def strip(self, d: Path, console: str, **kw) -> dict:
         (d / "c.txt").write_text(console)
         a = Namespace(name="s", robot="NERO", console=d / "c.txt", battery=kw.get("battery"), src_log=None,
-                      finishing=kw.get("finishing"), end=kw.get("end"), size=100)
+                      finishing=kw.get("finishing"), end=kw.get("end"), level=kw.get("level"), size=100)
         return pc_strip.Strip(a).state(now=time.time())
 
     def test_recording(self):
@@ -78,6 +79,26 @@ class PcStripTest(unittest.TestCase):
             s = self.strip(Path(t), REC.replace("ep=rec#2:271s ENDS-IN-29s", "ep=rec#2:271s ENDS-IN-29s nopic=left_wrist") + "\n")
         self.assertEqual(s["status"]["ep"]["kind"], "rec")
         self.assertIn("NO PICTURE FROM LEFT_WRIST: demos are recorded without it", s["warnings"])
+
+    def test_the_headsets_battery_level(self):
+        with TemporaryDirectory() as t:
+            f = Path(t) / "level.json"
+            self.assertIsNone(self.strip(Path(t), REC + "\n")["headset"])
+            self.assertIsNone(self.strip(Path(t), REC + "\n", level=f)["headset"])  # not read yet
+            f.write_text(json.dumps({"level": 78, "plugged": True, "t": time.time()}))
+            s = self.strip(Path(t), REC + "\n", level=f)
+            self.assertEqual((s["headset"], s["warnings"]), (78, []))
+            f.write_text(json.dumps({"level": 78, "plugged": True, "t": time.time() - pc_strip.LEVEL_OLD_S - 1}))
+            self.assertIsNone(self.strip(Path(t), REC + "\n", level=f)["headset"])  # too old to be shown as the level now
+
+    def test_the_window_gets_its_own_name_and_picture(self):
+        with TemporaryDirectory() as t:
+            pc_strip.install_launcher(Path("/x y/profile"), 8795, Path(t))
+            entry = (Path(t) / "applications/nero-teleop-strip.desktop").read_text()
+            icon = Path(next(ln for ln in entry.splitlines() if ln.startswith("Icon="))[5:])
+            self.assertEqual(icon.read_text(), pc_strip.ICON)
+        self.assertIn(f"StartupWMClass={pc_strip.WINDOW_CLASS}\n", entry)
+        self.assertIn('"--user-data-dir=/x y/profile"', entry)
 
     def test_phases(self):
         with TemporaryDirectory() as t:

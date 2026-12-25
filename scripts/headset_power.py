@@ -15,6 +15,7 @@ Nothing here ever stops a session or an arm: it only says what is the case, and 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import signal
 import subprocess
@@ -129,6 +130,7 @@ def watch(a: argparse.Namespace) -> int:
     signal.signal(signal.SIGINT, signal.SIG_IGN)  # Ctrl-C ends the session, and the session ends this
     adb, w, parent = Adb(a.adb, a.serial), Watch(a.real), os.getppid()
     strip = Path(a.strip) if a.strip else None
+    level_file = Path(a.level_file) if a.level_file else None
 
     def say(text: str) -> None:
         print(time.strftime("[%H:%M:%S] ") + text + ("\a" if sys.stdout.isatty() else ""), flush=True)
@@ -142,6 +144,10 @@ def watch(a: argparse.Namespace) -> int:
             text = w.battery(b) if b is not None else ""
             if text:
                 say(text)
+            if b is not None and level_file is not None:  # not read: the old one stays, and its time says how old it is
+                tmp = level_file.with_name(level_file.name + ".new")
+                tmp.write_text(json.dumps({"level": b.level, "plugged": b.plugged, "t": time.time()}))
+                tmp.replace(level_file)
             if strip is not None and w.strip() != shown:
                 shown = w.strip()
                 tmp = strip.with_name(strip.name + ".new")
@@ -165,6 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--adb", default="adb")
     ap.add_argument("--src-log", help="watch: the sender's source log (every record the headset sends)")
     ap.add_argument("--strip", help="watch: this file gets what the headset's status strip shows in front (empty: nothing)")
+    ap.add_argument("--level-file", help="watch: this file gets the battery level at every reading, low or not (the PC's strip shows it)")
     ap.add_argument("--real", action="store_true", help="watch: the session has real arms")
     ap.add_argument("--battery-every", type=float, default=BATTERY_EVERY_S)
     ap.add_argument("--step", type=float, default=1.0)

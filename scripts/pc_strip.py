@@ -6,10 +6,11 @@ SHOWS ONLY: it reads the files a session already writes (the lab program's conso
 record log) and serves one page; it commands nothing, sends nothing to the lab program and touches no arm.
 
     python3 scripts/pc_strip.py --name SESSION --console FILE [--battery FILE] [--src-log FILE] [--finishing FILE]
-                                [--end FILE] [--port 8795] [--size 100] [--parent PID]
+                                [--end FILE] [--level FILE] [--browser-profile DIR] [--port 8795] [--size 100] [--parent PID]
 
     /        the page (full screen; it asks /api twice a second and keeps showing the last state when the session ends)
     /api     the state as JSON
+    /icon.svg  the window's picture
 
 Started by scripts/ops/yam_session.sh when NERO_PC_STRIP=on (config/teleop_session.conf). With --parent it ends a few
 seconds after that process (the session) has ended.
@@ -22,6 +23,7 @@ import json
 import os
 import re
 import signal
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,6 +34,16 @@ HAND_RE = re.compile(r"^(\S+) (\S+)(?: grip=(.*?))?(?: \[(.*)\])?$")
 EVENT_RE = re.compile(r"^(episode |EPISODE|X\+Y held|acknowledged:|ENDING:|COULD NOT LOWER|Both arms are)")
 SILENT_S = 20.0  # s without a record from the headset (as headset_power.py's LOST_S)
 TAIL_BYTES = 400_000
+LEVEL_OLD_S = 180.0  # s: a battery level older than this is not shown (headset_power.py reads it once a minute)
+# Brave names an --app window after the address without its port; the desktop finds the window's name and picture by it
+WINDOW_CLASS = "brave-127.0.0.1__-Default"
+ICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+<rect x="4" y="4" width="120" height="120" rx="26" fill="#15202b"/>
+<rect x="20" y="22" width="88" height="30" rx="8" fill="#d22"/><circle cx="37" cy="37" r="8" fill="#fff"/>
+<rect x="53" y="33" width="43" height="8" rx="4" fill="#fff"/>
+<rect x="20" y="62" width="40" height="44" rx="8" fill="#4d4"/><rect x="68" y="62" width="40" height="44" rx="8" fill="#6af"/>
+</svg>
+"""
 
 
 def parse_hand(text: str) -> dict:
@@ -80,6 +92,40 @@ def read_tail(path: Path | None) -> str:
         f.seek(0, os.SEEK_END)
         f.seek(max(0, f.tell() - TAIL_BYTES))
         return f.read().decode("utf-8", errors="replace")
+
+
+def read_level(path: Path | None, now: float) -> int | None:
+    """The headset's battery in %, as headset_power.py last read it; None: not known, or read too long ago."""
+    try:
+        d = json.loads(path.read_text()) if path else {}
+        level, t = int(d["level"]), float(d["t"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return level if now - t < LEVEL_OLD_S else None
+
+
+def install_launcher(profile: Path, port: int, share: Path | None = None) -> None:
+    """The window's own name and picture on a Linux desktop. Without this entry the desktop does not know the window and
+    shows a stand-in gear, which looks like the Settings app. Written only when it is not there yet or has changed."""
+    share = share or Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    icon = share / "icons/hicolor/scalable/apps/nero-teleop-strip.svg"
+    entry = f"""[Desktop Entry]
+Type=Application
+Name=Teleop Strip
+Comment=The teleop session's status, big on this PC's screen (it only shows)
+Exec=brave-browser "--user-data-dir={profile}" --no-first-run --no-default-browser-check --app=http://127.0.0.1:{port}/ --start-maximized
+Icon={icon}
+Terminal=false
+NoDisplay=true
+StartupWMClass={WINDOW_CLASS}
+"""
+    for path, text in ((icon, ICON), (share / "applications/nero-teleop-strip.desktop", entry)):
+        if path.exists() and path.read_text() == text:
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".new")
+        tmp.write_text(text)
+        tmp.replace(path)
 
 
 class Strip:
@@ -136,11 +182,12 @@ class Strip:
                      "Both arms are at ready and hold there: park them." if '"at_rest": true' in end else
                      "LOOK AT THE ARMS: they were not confirmed at rest.")
         return {"name": a.name, "robot": a.robot, "phase": phase, "status": status, "warnings": warnings,
-                "events": events, "ended": ended, "now": now, "size": a.size}
+                "events": events, "ended": ended, "now": now, "size": a.size,
+                "headset": read_level(a.level, now)}
 
 
 PAGE = r"""<!doctype html>
-<html><head><meta charset="utf-8"><title>Strip</title>
+<html><head><meta charset="utf-8"><title>Teleop Strip</title><link rel="icon" type="image/svg+xml" href="/icon.svg">
 <style>
 :root { --k: 1; }
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -153,8 +200,14 @@ body { display: flex; flex-direction: column; padding: 1.5vh 2vw; gap: 1.5vh; }
 #rec.saving { background: #036; color: #fff; }
 #rec.nocam, #rec.error { background: #a70; color: #000; }
 #rec .ends { font-size: calc(6.5vh * var(--k)); background: #ff0; color: #000; padding: 0 1.5vw; border-radius: 1vh; animation: blink 1s steps(2) infinite; }
-#counts { font-size: calc(8vh * var(--k)); font-weight: 700; background: #111; }
+#counts { font-size: calc(6.5vh * var(--k)); font-weight: 700; background: #111; flex-wrap: wrap; column-gap: 2vw; }
 #counts b { color: #6f6; } #counts i { font-style: normal; color: #f96; }
+#right { display: flex; align-items: center; gap: 2.5vw; color: #999; white-space: nowrap; }
+#quest { display: flex; align-items: center; gap: 0.8vw; font-size: calc(4.8vh * var(--k)); color: #6f6; }
+#quest.low { color: #fc3; } #quest.verylow { color: #f44; } #quest.unknown { color: #777; }
+#cell { width: calc(8vh * var(--k)); height: calc(4vh * var(--k)); border: 0.45vh solid currentColor; border-radius: 0.8vh; padding: 0.4vh; }
+#fill { height: 100%; width: 0; background: currentColor; border-radius: 0.3vh; }
+#clock { font-size: calc(4.8vh * var(--k)); }
 #hands { display: flex; gap: 2vw; flex: 1; min-height: 0; }
 .hand { flex: 1; background: #111; border-radius: 1.2vh; padding: 1.5vh 1.5vw; overflow: hidden; }
 .hand h2 { font-size: calc(4vh * var(--k)); color: #888; font-weight: 600; }
@@ -181,7 +234,7 @@ body { display: flex; flex-direction: column; padding: 1.5vh 2vw; gap: 1.5vh; }
 </style></head>
 <body>
 <div id="rec" class="band idle"><span id="rect">-</span><span id="ends"></span></div>
-<div id="counts" class="band"><span>Saved <b id="saved">0</b></span><span>Discarded <i id="disc">0</i></span><span id="clock" style="color:#666"></span></div>
+<div id="counts" class="band"><span>Saved <b id="saved">0</b></span><span>Discarded <i id="disc">0</i></span><span id="right"><span id="quest" class="unknown">Quest <span id="cell"><div id="fill"></div></span><span id="level">?</span></span><span id="clock"></span></span></div>
 <div id="warn"></div>
 <div id="hands">
   <div class="hand"><h2>LEFT HAND</h2><div class="st" id="lst">-</div><div class="hint" id="lhint"></div><div class="notes" id="lnotes"></div></div>
@@ -226,6 +279,9 @@ function show(d) {
   $("ends").className = ep.ends_in != null ? "ends" : "";
   $("saved").textContent = ep.saved; $("disc").textContent = ep.disc;
   $("clock").textContent = new Date(d.now * 1000).toLocaleTimeString();
+  const q = d.headset;
+  $("quest").className = q == null ? "unknown" : q <= 15 ? "verylow" : q <= 30 ? "low" : "";
+  $("level").textContent = q == null ? "?" : q + "%"; $("fill").style.width = (q || 0) + "%";
   $("warn").innerHTML = ""; for (const w of d.warnings) { const e = document.createElement("div"); e.textContent = "⚠ " + w; $("warn").appendChild(e); }
   hand(st.left, "l"); hand(st.right, "r");
   const ev = d.events.slice(-3).reverse();
@@ -273,6 +329,8 @@ def serve(strip: Strip, port: int) -> ThreadingHTTPServer:
             elif self.path.split("?")[0] == "/":
                 init = json.dumps(strip.state()).replace("</", "<\\/")  # the first picture without waiting for /api
                 body, ctype = PAGE.replace("null/*INIT*/", init).encode(), "text/html; charset=utf-8"
+            elif self.path == "/icon.svg":
+                body, ctype = ICON.encode(), "image/svg+xml"
             else:
                 self.send_error(404)
                 return
@@ -306,6 +364,8 @@ def main() -> None:
     ap.add_argument("--src-log", type=Path)
     ap.add_argument("--finishing", type=Path)
     ap.add_argument("--end", type=Path)
+    ap.add_argument("--level", type=Path, help="the headset's battery level (headset_power.py watch --level-file)")
+    ap.add_argument("--browser-profile", type=Path, help="the strip window's browser profile: gives the window its own name and picture")
     ap.add_argument("--port", type=int, default=8795)
     ap.add_argument("--size", type=int, default=100, help="text size in percent (50 to 200)")
     ap.add_argument("--parent", type=int, help="end a few seconds after this process has ended")
@@ -314,6 +374,11 @@ def main() -> None:
     # Ctrl-C in the session's terminal ends the session, not this page: it keeps showing the ending (arms going to
     # rest) and ends by itself a few seconds after the session (--parent)
     signal.signal(signal.SIGINT, signal.SIG_IGN)
+    if a.browser_profile and sys.platform == "linux":
+        try:
+            install_launcher(a.browser_profile, a.port)
+        except (OSError, ValueError) as e:  # only looks: the strip shows without it
+            print(f"the window's name and picture were not set: {e}", flush=True)
     httpd = serve(Strip(a), a.port)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     print(f"strip on http://127.0.0.1:{a.port}/ for {a.name}", flush=True)

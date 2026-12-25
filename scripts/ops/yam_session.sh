@@ -68,12 +68,13 @@ listening() {   # is something on this PC listening on 127.0.0.1:$1?  (ss on Lin
 for p in $LINK_PORT $VIEW_PORT $([ "$WEB" = 1 ] && echo $WEB_PORT) $([ "$SCENE" = 1 ] && echo $SCENE_PORT); do listening $p && { msg "Port $p on this PC is in use (another session?). Ending."; exit 2; }; done
 
 BATT="$R/yam_battery_$N.txt"   # what the battery watch puts in front of the headset's status strip (empty: nothing)
+LEVEL="$R/yam_level_$N.json"  # the headset's battery level at every reading (the strip on this PC's screen)
 finish() {   # $1 = notstarted: the lab program exited at start-up, so there is nothing to lower
   # Exactly once, and only in this script's main process (the traps below make sure of it): a second stop signal
   # while the arms are held (lowering could not finish) would let them go (they drop).
   [ -e "$R/yam_finishing_$N" ] && return
   : > "$R/yam_finishing_$N"
-  T=$(cat "$R/yam_power.pid" 2>/dev/null); ps -o args= -p "$T" 2>/dev/null | grep -q headset_power.py && kill "$T"; rm -f "$R/yam_power.pid" "$BATT"
+  T=$(cat "$R/yam_power.pid" 2>/dev/null); ps -o args= -p "$T" 2>/dev/null | grep -q headset_power.py && kill "$T"; rm -f "$R/yam_power.pid" "$BATT" "$LEVEL"
   if [ "${1:-}" = notstarted ]; then
     T=$(cat "$R/yam_tx.pid" 2>/dev/null); kill -INT "$T" 2>/dev/null
     T=$(cat "$R/yam_tunnel.pid" 2>/dev/null); ps -o args= -p "$T" 2>/dev/null | grep -q -- "$TUNNEL_MARK" && kill "$T"
@@ -184,12 +185,13 @@ SRC=(--serial "$S"); STATUS="$R/yam_status_$N.txt"; echo "starting" > "$STATUS"
 # them; it commands nothing). The window stays open between sessions and finds the next session by itself.
 if [ "$ROBOT" = NERO ] && [ "${NERO_PC_STRIP:-off}" = on ]; then
   STRIP_PORT=${NERO_PC_STRIP_PORT:-8795}
+  STRIP_PROFILE="$R/pc_strip_browser"
   T=$(cat "$R/pc_strip.pid" 2>/dev/null); ps -o args= -p "$T" 2>/dev/null | grep -q pc_strip.py && kill "$T" && sleep 0.5
   python3 -u "$P/scripts/pc_strip.py" --name "$N" --robot "$ROBOT" --console "$D/yam_$N.console.txt" --battery "$BATT" \
     --src-log "$D/yam_src_$N.jsonl" --finishing "$R/yam_finishing_$N" --end "$D/yam_end_$N.txt" --port "$STRIP_PORT" \
+    --level "$LEVEL" --browser-profile "$STRIP_PROFILE" \
     --size "${NERO_PC_STRIP_SIZE:-100}" --parent $$ > "$D/pc_strip_$N.txt" 2>&1 < /dev/null &
   echo $! > "$R/pc_strip.pid"
-  STRIP_PROFILE="$R/pc_strip_browser"
   if ! pgrep -f -- "--user-data-dir=$STRIP_PROFILE" > /dev/null && command -v brave-browser > /dev/null; then
     ( setsid brave-browser --user-data-dir="$STRIP_PROFILE" --no-first-run --no-default-browser-check --app="http://127.0.0.1:$STRIP_PORT/" --start-maximized > /dev/null 2>&1 < /dev/null & )
   elif ! command -v brave-browser > /dev/null && command -v xdg-open > /dev/null; then  # no Brave: the usual browser, once
@@ -234,7 +236,7 @@ msg "Each hand: hold the side grip (middle finger) to move its arm, release to s
 msg "Left controller -> left arm, right controller -> right arm (switch the left controller on too). Ctrl-C ends; Enter acknowledges a latched problem."
 [ "$REC" = 1 ] && msg "Demos: right thumb A starts one and, pressed again, saves it; B discards the one in progress."
 # Says here (and in front of the headset's strip) when its battery is low, and when it has stopped sending
-: > "$BATT"; python3 -u "$P/scripts/headset_power.py" watch --serial "$S" --src-log "$D/yam_src_$N.jsonl" --strip "$BATT" $([ -n "$CONF" ] && echo --real) &
+: > "$BATT"; python3 -u "$P/scripts/headset_power.py" watch --serial "$S" --src-log "$D/yam_src_$N.jsonl" --strip "$BATT" --level-file "$LEVEL" $([ -n "$CONF" ] && echo --real) &
 echo $! > "$R/yam_power.pid"
 prev=""; seen_ep=0; stopped=0; TTY=0; { : < /dev/tty; } 2> /dev/null && TTY=1   # Enter is read only when there is a terminal
 IN_LOOP=1
