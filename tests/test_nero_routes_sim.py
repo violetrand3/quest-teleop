@@ -156,5 +156,49 @@ class FirstLink(unittest.TestCase):
         self.assertEqual(why, "no connection from the operator's PC for 2 s")
 
 
+
+@unittest.skipUnless(mujoco is not None and CELL and (Path(CELL) / "scene.xml").is_file(),
+                     "needs MuJoCo, mink and NERO_CELL (RoboCore's compiled cell of the lab)")
+class BackToReadyKeepsTheWristIn(unittest.TestCase):
+    """Issue #174: on the real left arm (2026-12-25, after the bin) back to ready, lifted took the last link 1.1 cm over
+    its hard box and the lab helper stopped both arms. From that pose, and from twisted poses of the bag demos, the
+    walked way keeps the last link inside its box at every step, or is not started."""
+
+    def walk(self, q0):
+        import arm_routes as ar
+        from nero_setup import ARMS, READY, limits_at
+        from nero_sim import SimNeroPair
+        from yam_control import BimanualControl
+
+        lim = limits_at(7.5)
+        pair = SimNeroPair(ARMS, lim, Path(CELL))
+        pair.place("left", q0)
+        c = BimanualControl(pair, ARMS, lim)
+        desk = ar.RouteDesk(c, None, [], {n: list(READY) for n in pair.names}, log=lambda m: None, sticks=False)
+        desk.grip["left"] = 0.0
+        pts = desk.lifted_way_home("left")
+        if isinstance(pts, str):
+            return pts, 0.0, False
+        desk._go("left", pts, ar.BACK_LABEL, 0)
+        worst, steps = 0.0, 0
+        while c.auto["left"] is not None and steps < 4000:
+            c.tick({})
+            steps += 1
+            worst = max(worst, pair.wrist_push("left", c.q["left"][:7], 0.0)[0])
+        return "", worst, max(abs(a - b) for a, b in zip(c.q["left"][:7], READY)) < 1e-6
+
+    def test_from_the_failed_pose_the_last_link_stays_in_and_the_arm_reaches_ready(self):
+        import math
+
+        why, worst, there = self.walk([math.radians(v) for v in (36, -12, 21, 84, 50, -19, 82)])
+        self.assertEqual(why, "")
+        self.assertEqual(worst, 0.0, f"the last link went {worst * 1000:.1f} mm out of its box")
+        self.assertTrue(there)
+
+    def test_where_the_old_lift_took_it_out_furthest(self):
+        why, worst, there = self.walk([2.0202, -0.31577, -0.70755, 1.3698, 0.21185, -0.63304, 1.41056])  # nerorec_20261223-012831 demo 8: 37 mm out before
+        self.assertEqual(worst, 0.0, f"the last link went {worst * 1000:.1f} mm out of its box ({why or 'started'})")
+
+
 if __name__ == "__main__":
     unittest.main()
