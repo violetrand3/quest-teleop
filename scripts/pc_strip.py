@@ -173,7 +173,7 @@ class Strip:
             if age >= SILENT_S:
                 warnings.append(f"THE HEADSET HAS SENT NOTHING FOR {age:.0f} s: asleep, cable out, or its page is not started")
         for arm in (status or {}).get("twisted") or []:
-            warnings.append(f"{arm.upper()} ARM: ELBOW TWISTED. Release the side grip and hold that stick down 1.5 s: the arm goes back to ready")
+            warnings.append(f"{arm.upper()} ARM: ELBOW TWISTED. Turn the gripper back and bring the arm toward ready")
         if status and status["input"] and status["input"] != "CONNECTED":
             warnings.append(f"HEADSET INPUT {status['input']}")
         if status and status["ep"] and status["ep"]["kind"] == "nocam":

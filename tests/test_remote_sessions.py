@@ -214,6 +214,8 @@ class InstalledCopy(unittest.TestCase):
         conf = (ROOT / "config" / "stations" / "nero-lab.conf").read_text()
         if re.search(r"^NERO_THUMBSTICKS=off", conf, re.M):
             self.assertIn("--no-thumbsticks", args)
+        if re.search(r"^NERO_BACK_TO_READY=off", conf, re.M):
+            self.assertIn("--no-back-to-ready", args)
         m = re.search(r"^NERO_GRIPPER_GAP=([0-9.]+)", conf, re.M)
         if m:
             self.assertIn(f"--gripper-gap {m.group(1)}", args)
@@ -238,6 +240,10 @@ class SameArguments(unittest.TestCase):
          "--spots=a,b --route-speed 0.2 --no-thumbsticks --gripper-gap 0.01"),
         ({"YAM_ROBOT": "nero", "YAM_CELL": "~/cell", "NERO_GRIPPER_GAP": "0.5"}, 2, ""),
         ({"YAM_ROBOT": "nero", "YAM_CELL": "~/cell", "NERO_THUMBSTICKS": "maybe"}, 2, ""),
+        ({"YAM_ROBOT": "nero", "YAM_CELL": "~/cell", "NERO_THUMBSTICKS": "off", "NERO_BACK_TO_READY": "off"}, 0,
+         "--arms sim --robot nero --cell ~/cell --helper-sock ~/shamir-teleop/run/piper.sock --nero-end park --routes-dir routes/nero "
+         "--spots= --route-speed 0.35 --no-thumbsticks --no-back-to-ready"),
+        ({"YAM_ROBOT": "nero", "YAM_CELL": "~/cell", "NERO_BACK_TO_READY": "maybe"}, 2, ""),
     ]
 
     def test_the_arguments_are_unchanged(self):

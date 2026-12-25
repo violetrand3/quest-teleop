@@ -383,7 +383,7 @@ function drawStatus() {
   const now = performance.now();
   const cams = panels.map((p) => p.key + (now - p.lastMs < 1500 ? "" : " (no picture)")).join("   ");
   g.fillText((linkUp ? "" : "NOT CONNECTED to the PC.   ") + (stopped ? "STOPPED: when it is safe, press Enter on the PC or hold X+Y" :
-    twisted ? `${twisted.toUpperCase().replace(",", " AND ")} ELBOW TWISTED: release the grip, hold the stick 1.5 s` : cams), 20, 14);
+    twisted ? `${twisted.toUpperCase().replace(",", " AND ")} ELBOW TWISTED: turn the gripper back, bring the arm toward ready` : cams), 20, 14);
   g.font = "26px system-ui, sans-serif"; g.fillStyle = "#cde";
   const words = statusText.split(" "); let line = "", y = 62;
   for (const w of words) {

@@ -270,8 +270,12 @@ class RouteDesk:
 
     def __init__(self, control: Any, folder: Path | None, spots: Sequence[str], home: dict[str, Sequence[float]],
                  speed: float = ROUTE_SPEED, tool_speed: float = ROUTE_TOOL_SPEED, log: Callable[[str], None] = print,
-                 meta: dict | None = None, sticks: bool = True):
+                 meta: dict | None = None, sticks: bool = True, back_to_ready: bool = True):
         self.sticks = sticks  # False: the thumbsticks do nothing (NERO_THUMBSTICKS=off); the way home at the end stays
+        # False (NERO_BACK_TO_READY=off): a hold away from home does not start back to ready, lifted. Off at the NERO
+        # station since 2026-12-25: on the real left arm, the lift took its last link 1.1 cm over its hard box and the
+        # helper stopped both arms (the way back did not check the last link)
+        self.back_to_ready = back_to_ready
         self.c, self.folder, self.home, self.log = control, Path(folder) if folder else None, home, log
         self.speed, self.tool_speed, self.meta = min(speed, control.lim.joint_speed), tool_speed, meta or {}
         self.spots_cfg = [s for s in spots if NAME_RE.match(s)]
@@ -432,7 +436,11 @@ class RouteDesk:
         if self.moving[n]:
             return
         r = self.rec[n]
-        if r is None and not self.at_home(n):  # away from home: back to ready, lifted (#165)
+        if r is None and not self.at_home(n) and not self.back_to_ready:
+            if not self.sticks:
+                self._say(n, "back to ready by the stick is off at this station: bring the arm back by hand", now, 6.0)
+                return
+        elif r is None and not self.at_home(n):  # away from home: back to ready, lifted (#165)
             if self.c.engaged[n] or self.grip[n] is None or self.grip[n] >= 0.5:
                 self._say(n, "release the side grip first: the arm goes back to ready by itself", now, 6.0)
                 return
@@ -492,7 +500,7 @@ class RouteDesk:
                 if ev == "click" and self.moving[n] != BACK_LABEL:
                     ev = None
             self.grip[n] = s.grip if ok else None
-            if self.stick[n].down_since == now and not self.moving[n] and self.rec[n] is None and not self.at_home(n):
+            if self.stick[n].down_since == now and self.back_to_ready and not self.moving[n] and self.rec[n] is None and not self.at_home(n):
                 self._say(n, f"keep the stick down {HOLD_S:g} s: the arm lifts and goes back to ready by itself", now, HOLD_S + 0.5)
             if self.moving[n] and self.grip[n] is not None:
                 if self.grip[n] < 0.5:
