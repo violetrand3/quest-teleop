@@ -117,8 +117,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--spots", default="", help="with --routes-dir: the spots' names, comma-separated (NERO_SPOTS)")
     ap.add_argument("--gripper-gap", type=float, help="NERO: m kept between the two grippers (every part of them), for handing a "
                     "thing from one gripper to the other (NERO_GRIPPER_GAP); the rest of the arms keep the speed level's clearance")
-    ap.add_argument("--no-thumbsticks", action="store_true", help="with --routes-dir: the thumbsticks do nothing (no choosing, going or recording); "
-                    "an arm at a spot still goes home along its route at the end")
+    ap.add_argument("--no-thumbsticks", action="store_true", help="with --routes-dir: the thumbsticks do nothing (no choosing, going or recording) "
+                    "but back to ready, lifted (held down 1.5 s, the arm away from ready; a click stops it); an arm at a spot still goes "
+                    "home along its route at the end")
     ap.add_argument("--route-speed", type=float, default=0.35, help="rad/s: the fastest joint during a route move (never more than the speed level's)")
     ap.add_argument("--route-tool-speed", type=float, default=0.10, help="m/s: the tool's top speed during a route move")
     ap.add_argument("--go", metavar="ARM:WHERE", help="no headset: ARM (left/right) goes along its saved route to the spot WHERE "
@@ -254,7 +255,7 @@ def main(argv: list[str] | None = None) -> int:
                          sticks=not a.no_thumbsticks)  # fmt: skip
         print(f"saved routes ({a.routes_dir}): " + "; ".join(f"{n} arm: {', '.join(sorted(desk.routes[n])) or 'none'}" for n in desk.routes)
               + f". Spots: {', '.join(desk.spots_cfg) or 'none named (NERO_SPOTS)'}. "
-              + ("Thumbsticks: OFF, they do nothing" if a.no_thumbsticks else
+              + ("Thumbsticks: OFF, but held down 1.5 s away from ready: back to ready, lifted" if a.no_thumbsticks else
                  "Thumbstick: flick to choose, click to go / come back / stop, hold to record"), flush=True)  # fmt: skip
     server = DiagnosticServer(ChannelReceiverState(channel), a.port, a.link_log.open("x") if a.link_log else None,
                               decode_fn=pt.decode, proto_version=pt.PROTOCOL_VERSION, log_fields=log_fields)  # fmt: skip

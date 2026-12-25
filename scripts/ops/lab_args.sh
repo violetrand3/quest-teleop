@@ -13,7 +13,8 @@ lab_args() {
   # Saved routes (docs/nero_routes.md): each hand's thumbstick sends its arm along a route to a spot and back, and records
   # new ones; they are read from and saved into routes/nero in the NERO PC's installed copy (scripts/teleop nero-routes)
   [ "${YAM_ROBOT:-yam}" = nero ] && ARMS="$ARMS --routes-dir routes/nero --spots=$(echo "${NERO_SPOTS:-}" | tr -d ' ') --route-speed ${NERO_ROUTE_SPEED:-0.35}"
-  # NERO_THUMBSTICKS=off (settings): the thumbsticks do nothing, here and in the headset's page (scripts/teleop: YAM_WEB_STICKS)
+  # NERO_THUMBSTICKS=off (settings): the thumbsticks do nothing, here and in the headset's page (scripts/teleop: YAM_WEB_STICKS),
+  # but back to ready, lifted: a stick held down 1.5 s, the arm away from ready (docs/nero_routes.md, #165)
   case "${NERO_THUMBSTICKS:-on}" in on|off) ;; *) echo "NERO_THUMBSTICKS must be on or off (config/teleop_session.conf)"; return 2;; esac
   [ "${YAM_ROBOT:-yam}" = nero ] && [ "${NERO_THUMBSTICKS:-on}" = off ] && ARMS="$ARMS --no-thumbsticks"
   # NERO_GRIPPER_GAP=<m> (settings, 0 to 0.02): the two grippers may come this close (a tube handed from one to the other);

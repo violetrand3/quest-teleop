@@ -41,6 +41,14 @@ ROUTE_SPEED = 0.35  # rad/s, the fastest joint during a route move (the real NER
 ROUTE_TOOL_SPEED = 0.10  # m/s, the tool's top speed during a route move
 STUCK_S = 3.0  # s: a route move held (too close, the arm not keeping up) this long stops
 HOLD_S = 1.5  # s: the stick held down this long: record / save (shorter: a click)
+# Back to ready, lifted (issue #165): the stick held down HOLD_S, the arm away from home and the side grip released. The
+# tool first goes straight up LIFT_M (in LIFT_STEP_M steps), to at least READY_CLEAR_M above home's tool and at most
+# BOX_TOP_MARGIN_M under the arm's box top; its angle gives way where the wrist is at an end stop (at the bin it is:
+# joint 7 at 84 deg, joint 6 at -36, 2026-12-25). Then the arm goes to the point READY_CLEAR_M above home's tool (lower,
+# down to READY_CLEAR_MIN_M, where that is out of reach), in home's shape, and down to home. A twisted elbow (joints 1 and 3 turned far opposite ways) comes back to its normal
+# shape on the way. The tool may not dip below the lifted height less DIP_M on the way over: otherwise not started.
+LIFT_M, LIFT_STEP_M, READY_CLEAR_M, READY_CLEAR_MIN_M, BOX_TOP_MARGIN_M, DIP_M = 0.08, 0.01, 0.10, 0.04, 0.03, 0.05
+BACK_LABEL = "back to ready, lifted"
 FLICK_ON, FLICK_OFF = 0.7, 0.3  # stick x past FLICK_ON, after being back within FLICK_OFF: one step through the spots
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 FRAME = ("the world frame of the teleop (NERO: RoboCore's bench frame of the lab's cell: origin on the desk top midway "
@@ -327,6 +335,50 @@ class RouteDesk:
             self._say(n, f"{self.moving[n]}: stopped ({why})", now, 6.0)
             self.moving[n] = ""
 
+    def lifted_way_home(self, n: str) -> list[list[float]] | str:
+        """The path back to home, lifted (HOLD_S on the stick away from home, #165): joint points from where the arm is,
+        or why there is none. The tool goes straight up first, then over to above home in home's shape, then down."""
+        pair, q = self.c.pair, self._q(n)
+        p, rot = pair.fk(n, q)
+        home = list(self.home[n])
+        hp, hrot = pair.fk(n, home)
+        top = self.c.arms[n].box[5] - BOX_TOP_MARGIN_M
+        z_up = min(top, max(p[2] + LIFT_M, hp[2] + READY_CLEAR_M))
+        if z_up < p[2]:
+            z_up = p[2]
+        pts, z = [], p[2]
+        while z < z_up - 1e-6:
+            z = min(z_up, z + LIFT_STEP_M)
+            q_ik, e_pos, _ = self._solve_giving(n, ((p[0], p[1], z), rot), q)
+            if e_pos > 0.005 or max(abs(a - b) for a, b in zip(q, q_ik)) > self.c.lim.joint_flip:
+                if z - LIFT_STEP_M < p[2] + 0.03:
+                    return f"the gripper cannot go straight up from here ({(z - LIFT_STEP_M - p[2]) * 100:.0f} cm only): drive it up by hand"
+                z_up = z - LIFT_STEP_M  # as high as it goes
+                break
+            q = list(q_ik)
+            pts.append(q)
+        clear = READY_CLEAR_M
+        while True:
+            above, e_pos, _ = pair.solve(n, ((hp[0], hp[1], hp[2] + clear), hrot), home)
+            if e_pos <= 0.005:
+                break
+            clear -= 0.02
+            if clear < READY_CLEAR_MIN_M - 1e-9:
+                return "the point above ready is out of reach"
+        start = pts[-1] if pts else self._q(n)
+        for k in range(1, 20):  # the way over, in joint space: the tool may not dip
+            mid = [a + (b - a) * k / 20 for a, b in zip(start, above)]
+            if pair.fk(n, mid)[0][2] < min(z_up, hp[2] + clear) - DIP_M:
+                return "the way over to ready would bring the gripper down: drive it up and over by hand"
+        return pts + [list(above), home]
+
+    def _solve_giving(self, n: str, target: tuple, q: list[float]) -> tuple[list[float], float, float]:
+        """The IK with the tool's angle giving way to its position (the control's wrist_give), where the arm layer can."""
+        try:
+            return self.c.pair.solve(n, target, q, orientation_cost=self.c.lim.wrist_give)
+        except TypeError:  # an arm layer without the weight (the tests' fake): the plain IK
+            return self.c.pair.solve(n, target, q)
+
     def go_to(self, n: str, target: str, now: int) -> str:
         """Start a move of arm n to a spot (from home, along its route) or `home` (from a spot, back along its route; from
         near home, straight). Returns '' when it started, else why not ("already there" when it is)."""
@@ -380,6 +432,18 @@ class RouteDesk:
         if self.moving[n]:
             return
         r = self.rec[n]
+        if r is None and not self.at_home(n):  # away from home: back to ready, lifted (#165)
+            if self.c.engaged[n] or self.grip[n] is None or self.grip[n] >= 0.5:
+                self._say(n, "release the side grip first: the arm goes back to ready by itself", now, 6.0)
+                return
+            pts = self.lifted_way_home(n)
+            if isinstance(pts, str):
+                self._say(n, f"not going back to ready: {pts}", now, 8.0)
+            else:
+                self._go(n, pts, BACK_LABEL, now)
+            return
+        if not self.sticks:
+            return  # at home with the thumbsticks off: recording routes is off too
         if r is None:
             spot = self.chosen(n)
             if spot is None:
@@ -422,9 +486,14 @@ class RouteDesk:
             v = views.get(n)
             s = None if v is None else v.sample
             ok = s is not None and s.available
-            ev, flick = (None, 0) if not self.sticks else self.stick[n].step(getattr(s, "stick_x", None) if ok else None,
-                                           getattr(s, "stick_click", None) if ok else None, now)
+            ev, flick = self.stick[n].step(getattr(s, "stick_x", None) if ok else None, getattr(s, "stick_click", None) if ok else None, now)
+            if not self.sticks:  # thumbsticks off: only back to ready, lifted (a hold away from home), and a click stops it
+                flick = 0
+                if ev == "click" and self.moving[n] != BACK_LABEL:
+                    ev = None
             self.grip[n] = s.grip if ok else None
+            if self.stick[n].down_since == now and not self.moving[n] and self.rec[n] is None and not self.at_home(n):
+                self._say(n, f"keep the stick down {HOLD_S:g} s: the arm lifts and goes back to ready by itself", now, HOLD_S + 0.5)
             if self.moving[n] and self.grip[n] is not None:
                 if self.grip[n] < 0.5:
                     self.grip_low[n] = True
