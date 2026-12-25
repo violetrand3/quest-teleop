@@ -61,6 +61,8 @@ class Limits:
     track_lag_s: float = 0.25  # ... plus this many seconds of the joint's fastest commanded speed in the last 0.5 s: a
     # moving real joint trails its command. Measured 2026-11-17 (run yam_20261117-180314, 86 s, half speed): still
     # within 0.044 rad, lag 0.04-0.12 s per joint, at worst 51% of this allowance (right joint 5). Was 0.15 + 0.3 s.
+    reading_jump: float = 0.5  # rad: a joint's reading that moved this far since the last step (25 rad/s) is a bad reading:
+    # a stop on it keeps that joint's command instead of taking the reading as where the joint is (issue #154)
 
 
 # Speed levels, named by the tool's top speed in cm/s: (tool m/s, tool turn deg/s, joint rad/s, gripper opening/s,

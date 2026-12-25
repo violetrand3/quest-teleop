@@ -363,7 +363,26 @@ class ControlTests(unittest.TestCase):
         self.assertAlmostEqual(p.cmd["right"][2], 0.3 + LIM.track_err + 0.01)  # stopped at the measured position
         self.assertEqual(c.engage("left"), [f"not engaged: {c.fault}"])
 
-    def test_a_moving_joint_may_trail_further_than_a_still_one(self):
+    def test_a_reading_that_jumps_stops_both_but_never_becomes_the_command(self):  # issue #154
+        c, p = control()
+        c.engage("left"), c.engage("right")
+        both = {"left": Request(pose(0.3, 0.3, 0.3)), "right": Request(pose(0.3, -0.3, 0.3))}
+        c.tick(both)
+        before = list(p.cmd["left"])
+        j = c.N - 1  # the last arm joint (the NERO's joint 7 on 2026-12-25 read 64 deg off for one step while the arm stood still)
+        p.offset["left"][j] = 1.12
+        r = c.tick(both)
+        self.assertEqual(r["left"].state, "fault")
+        self.assertIn(f"left arm joint {j + 1}'s reading jumped 1.12 rad", c.fault)
+        self.assertAlmostEqual(p.cmd["left"][j], before[j])  # held at its command, not at the bad reading
+        for _ in range(5):  # the stop goes on sending the same command
+            c.tick(both)
+        self.assertAlmostEqual(p.cmd["left"][j], before[j])
+        p.offset["left"][j] = 0.0
+        self.assertTrue(c.clear_fault())
+        c.tick(both)
+        self.assertEqual(c.fault, "")
+
         c, p = control()
         c.engage("left")
         for k in range(10):  # left x moving at the speed limit

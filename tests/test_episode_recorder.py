@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -146,6 +147,8 @@ class EpisodeRecorderTests(unittest.TestCase):
         self.assertEqual(out["joints"], len(steps))
         sess = json.loads((Path(self.tmp.name) / "sess" / "session.json").read_text())
         self.assertEqual((sess["format"], sess["tool"], set(sess["steps_fields"])), (er.FORMAT, "test", set(er.FIELDS)))
+        self.assertEqual(meta["teleop_version"], sess["teleop_version"])  # issue #150: which version recorded it
+        self.assertEqual(meta["teleop_version"], er.teleop_version())
 
     def test_a_camera_that_sends_png_is_saved_as_pngs(self) -> None:
         import episode_cameras as ec
@@ -164,6 +167,31 @@ class EpisodeRecorderTests(unittest.TestCase):
         self.assertEqual(stats["rs_depth"]["frames"], 2)
         e.delete()
         self.assertEqual(list(d.iterdir()), [])
+
+    def test_capture_times_and_the_camera_version_are_saved(self) -> None:
+        """a camera program that gives each frame's capture time (lab_usb_cams.py since 2026-12-24): saved as cap_t
+        beside t (still the arrival), and meta.json's camera statistics say which program it was and the delay"""
+        import io
+
+        import episode_cameras as ec
+
+        part = lambda cap, body: (b"--f\r\nContent-Type: image/jpeg\r\n" + (b"X-Capture-Ns: %d\r\n" % cap if cap else b"")  # noqa: E731
+                                  + b"Content-Length: %d\r\n\r\n" % len(body) + body + b"\r\n")
+        jpeg = b"\xff\xd8" + b"abc" * 50 + b"\xff\xd9"  # (the recorder takes a part of fewer than 100 bytes for a broken stream)
+        self.assertEqual(list(ec.read_frames(io.BytesIO(part(123, jpeg) + part(None, jpeg)))), [(jpeg, 123), (jpeg, None)])
+        d = Path(self.tmp.name) / "cap_ep"
+        d.mkdir()
+        e = ec.Episode(d, 0, ["wrist", "old"])
+        for t in (100_000_000, 166_000_000, 233_000_000):
+            e.add("wrist", t, jpeg, t - 40_000_000, "lab_usb_cams/v4l2-direct-2")
+            e.add("old", t, jpeg)
+        e.end_at(200_000_000)
+        stats = e.close()
+        rows = ei.rows(d / "cam_wrist.frames.jsonl")
+        self.assertEqual([(r["t"], r["cap_t"]) for r in rows], [(100_000_000, 60_000_000), (166_000_000, 126_000_000)])
+        self.assertNotIn("cap_t", ei.rows(d / "cam_old.frames.jsonl")[0])
+        self.assertEqual((stats["wrist"]["version"], stats["wrist"]["capture_to_arrival_ms"]), ("lab_usb_cams/v4l2-direct-2", 40.0))
+        self.assertEqual((stats["old"]["version"], stats["old"]["capture_to_arrival_ms"]), (None, None))  # a program from before
 
     def test_frames_taken_after_the_end_are_taken_out_when_the_stop_command_comes(self) -> None:
         import episode_cameras as ec
@@ -335,6 +363,30 @@ class RelativeActionTests(unittest.TestCase):
         act = ei.relative_action((0.3, 0.0, 0.4), yaw90, (0.3, 0.05, 0.4), rpy_to_q(0.0, 0.0, math.pi / 2 + 0.2))
         for got, want in zip(act, (0.05, 0.0, 0.0, 0.0, 0.0, 0.2)):
             self.assertAlmostEqual(got, want, places=9)
+
+
+class TeleopVersion(unittest.TestCase):
+    """Each demo says which teleop version recorded it (issue #150)"""
+
+    def test_an_installed_copy_says_it_in_synced_from(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "SYNCED_FROM.txt").write_text("a0a8b97 2026-12-24, installed by someone@station on 2026-12-24 18:26\n")
+            v = er.teleop_version(Path(d))
+            self.assertEqual((v["commit"], v["date"], v["uncommitted_changes"], v["from"]), ("a0a8b97", "2026-12-24", False, "SYNCED_FROM.txt"))
+            (Path(d) / "SYNCED_FROM.txt").write_text("a0a8b97 2026-12-24 + changes not committed, installed by someone@pc on 2026-12-24 18:26\n")
+            self.assertTrue(er.teleop_version(Path(d))["uncommitted_changes"])
+
+    def test_a_git_checkout_says_its_commit(self) -> None:
+        if subprocess.run(["git", "-C", str(er.ROOT), "rev-parse", "HEAD"], capture_output=True).returncode != 0:
+            self.skipTest("not a git checkout")
+        v = er.teleop_version(er.ROOT)
+        head = subprocess.run(["git", "-C", str(er.ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        self.assertEqual((v["commit"], v["from"]), (head, "git"))
+        self.assertIsInstance(v["uncommitted_changes"], bool)
+
+    def test_neither_gives_none(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            self.assertIsNone(er.teleop_version(Path(d)))
 
 
 if __name__ == "__main__":
