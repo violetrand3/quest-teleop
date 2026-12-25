@@ -299,9 +299,11 @@ class DeskTests(unittest.TestCase):
         r.click("left")  # at home, no route yet
         self.assertIn("no route to rackA", r.said[-1])
         r.drive("left", 0.2, 0.0, 0.0)
-        r.hold("left")  # recording starts at home only
-        self.assertIn("a route starts at home", r.said[-1])
-        r.drive("left", 0.3, 0.0, 0.0)  # 50 cm away: neither near home nor near a spot
+        r.hold("left")  # away from home, a hold no longer starts a recording: the arm goes back to ready, lifted (#165)
+        self.assertIn(ar.BACK_LABEL + ": started", r.said[-1])
+        r.click("left")  # stopped where it is
+        self.assertIn("stopped (stick clicked)", r.said[-1])
+        r.drive("left", 0.3, 0.0, 0.0)  # far away: neither near home nor near a spot
         r.click("left")
         self.assertIn("not at home or near a saved spot", r.said[-1])
         self.assertEqual(r.desk.moving["left"], "")
@@ -393,6 +395,72 @@ class SticksOff(unittest.TestCase):
         c.q["left"][:6] = end  # the session ends with the arm at the spot: it still goes home along its route
         self.assertEqual(desk.return_home(0), ["left"])
         self.assertIn("BACK FROM RACKA", desk.status(0))
+
+
+class BackToReadyLifted(unittest.TestCase):
+    """Issue #165: the stick held down HOLD_S, the arm away from home and the side grip released: the tool goes straight
+    up, then the arm goes over to above home and down to home. Works with the thumbsticks off too (the only thing they do)."""
+
+    def run_desk(self, start, sequence, sticks=False):
+        from types import SimpleNamespace as NS
+
+        pair = FakePair(start={"left": start + [1.0], "right": HOME["right"] + [1.0]})
+        c = BimanualControl(pair, ARMS, LIM)
+        said, now, tools = [], 0, []
+        desk = ar.RouteDesk(c, None, [], HOME, log=said.append, sticks=sticks)
+        for down, grip, steps in sequence:
+            for _ in range(steps):
+                now += 20_000_000
+                s = NS(available=True, stick_x=0.0, stick_click=down, grip=grip)
+                desk.tick({n: NS(sample=s) if n == "left" else None for n in c.arms}, now)
+                desk.after_step(c.tick({}), now)
+                tools.append(list(c.q["left"][:3]))
+        return desk, c, said, tools
+
+    HOLD = int(ar.HOLD_S / 0.02) + 3
+    AWAY = [0.45, 0.45, 0.12, 0.0, 0.0, 0.0]  # 15 cm out, 15 cm sideways and 18 cm lower than home
+
+    def test_a_hold_lifts_the_tool_straight_up_then_the_arm_goes_home(self):
+        desk, c, said, tools = self.run_desk(self.AWAY, [(False, 0.0, 3), (True, 0.0, self.HOLD), (False, 0.0, 1500)])
+        self.assertTrue(any("keep the stick down" in m for m in said), said)
+        self.assertIn("LEFT ARM: [BACK TO READY, LIFTED: THERE]", desk.status(0).upper())  # shown in the headset, sticks off too
+        self.assertTrue(any(ar.BACK_LABEL + ": started" in m for m in said), said)
+        self.assertTrue(any(ar.BACK_LABEL + ": there" in m for m in said), said)
+        self.assertLess(max(abs(a - b) for a, b in zip(c.q["left"][:6], HOME["left"])), 1e-9)
+        first = next(i for i, p in enumerate(tools) if abs(p[2] - self.AWAY[2]) > 1e-6)
+        up = [p for p in tools[first:] if p[2] < self.AWAY[2] + ar.LIFT_M - 1e-6]
+        self.assertTrue(all(abs(p[0] - self.AWAY[0]) < 1e-6 and abs(p[1] - self.AWAY[1]) < 1e-6 for p in up), "not straight up first")
+        self.assertGreaterEqual(max(p[2] for p in tools), HOME["left"][2] + ar.READY_CLEAR_M - 1e-6)
+
+    def test_a_click_stops_it_and_the_arm_holds(self):
+        desk, c, said, _ = self.run_desk(self.AWAY, [(True, 0.0, self.HOLD), (False, 0.0, 40), (True, 0.0, 3), (False, 0.0, 50)])
+        self.assertEqual(desk.moving["left"], "")
+        self.assertTrue(any("stopped (stick clicked)" in m for m in said), said)
+        self.assertGreater(max(abs(a - b) for a, b in zip(c.q["left"][:6], HOME["left"])), 0.05)
+
+    def test_nothing_with_the_side_grip_held_a_short_click_or_at_home(self):
+        desk, c, said, _ = self.run_desk(self.AWAY, [(True, 1.0, self.HOLD), (False, 1.0, 5)])
+        self.assertTrue(any("release the side grip first" in m for m in said), said)
+        self.assertIn("left arm: [release the side grip first", desk.status(2 * 10**9))  # the headset shows why, sticks off
+        self.assertEqual(desk.moving["left"], "")
+        desk, c, said, _ = self.run_desk(self.AWAY, [(True, 0.0, 20), (False, 0.0, 50)])  # 0.4 s: a click
+        self.assertEqual((desk.moving["left"], c.q["left"][:6]), ("", self.AWAY))
+        desk, c, said, _ = self.run_desk(HOME["left"], [(True, 0.0, self.HOLD), (False, 0.0, 50)])  # at home, sticks off
+        self.assertEqual((desk.moving["left"], said), ("", []))
+
+    def test_no_way_over_that_dips_is_started(self):
+        class Dips(FakePair):  # the joints' straight line from the lifted point to above home goes 30 cm down halfway
+            def fk(self, n, q6):
+                p, r = super().fk(n, q6)
+                return (p[0], p[1], p[2] - 0.3 * max(0.0, 1 - abs(q6[0] - 0.4) / 0.02)), r
+
+        from types import SimpleNamespace as NS
+
+        c = BimanualControl(Dips(start={"left": self.AWAY + [1.0], "right": HOME["right"] + [1.0]}), ARMS, LIM)
+        said = []
+        desk = ar.RouteDesk(c, None, [], HOME, log=said.append, sticks=False)
+        desk.grip["left"] = 0.0
+        self.assertIn("bring the gripper down", desk.lifted_way_home("left"))
 
 
 if __name__ == "__main__":

@@ -345,6 +345,11 @@ class EpisodeRecorder:
             "hand_mm": rec.get("ctrl_mm"), "hand_q": rec.get("ctrl_q"), "input_age_ms": rec.get("input_age_ms"), "dt_ms": rec.get("dt_ms"),
         }  # fmt: skip
 
+    @staticmethod
+    def _extra_meta(ep: dict, t: int) -> dict:
+        """More of meta.json, from a subclass's running statistics (none here)."""
+        return {}
+
     def _next_number(self) -> int:
         nums = [int(m.group(1)) for p in self.dir.iterdir() if (m := re.fullmatch(r"episode_(\d{4})(\.recording)?", p.name))]
         return max(nums, default=0) + 1
@@ -401,7 +406,7 @@ class EpisodeRecorder:
                 "tcp_travel_mm": round(ep["travel_mm"], 1),
                 "grip_range_pct": None if ep["grip_min"] > ep["grip_max"] else [ep["grip_min"], ep["grip_max"]],
                 "faults": ep["faults"], "cameras": None if cam is None else cam["cams"],
-                "cameras_without_picture_at_start": ep["cams_down_at_start"], "problems": problems}  # fmt: skip
+                "cameras_without_picture_at_start": ep["cams_down_at_start"], "problems": problems, **self._extra_meta(ep, t)}  # fmt: skip
         with (ep["dir"] / "meta.json").open("x", encoding="utf-8") as f:
             json.dump(meta, f, indent=1)
         final = self.dir / f"episode_{ep['n']:04d}"
