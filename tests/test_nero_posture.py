@@ -1,4 +1,4 @@
-"""The NERO IK's posture pull (nero_sim.POSTURE_STEP) from an elbow that has drifted far from the ready pose.
+"""The NERO IK's posture pull (nero_sim.POSTURE_STEP, ELBOW_PULL_STEP) from an elbow that has drifted far from the ready pose.
 
 On 2026-12-25 the left arm's elbow drifted during teleop to joint 1 at -72 deg and joint 3 at 91 deg. With the posture
 task aimed straight at ready, every IK answer from there swung joint 3 by ~87 deg in one step; joint_step refused each
@@ -22,6 +22,9 @@ except ImportError:
     mujoco = None
 
 STUCK = [-1.2523, 0.1369, 1.5958, 1.7956, -0.178, -0.067, 1.2035]  # the left arm's joints when it was stuck (rad)
+# The left arm over the tray after the bin, still twisted (demo 12 of nerorec_20261224-224306, 60 s; rad): joints 1
+# and 3 at -64 and +109 deg, where a fresh reach to the same tool pose has them near 0 (issue #163)
+TWISTED = [-1.12109, 0.38594, 1.90246, 1.52225, 0.12772, 0.23489, 1.47031]
 
 
 @unittest.skipUnless(mujoco is not None and CELL, "needs MuJoCo, mink and NERO_CELL (RoboCore's compiled cell of the lab)")
@@ -43,9 +46,12 @@ class DriftedElbowTests(unittest.TestCase):
 
     def test_a_small_hand_move_from_the_drifted_elbow_is_followed(self):
         p, r = self.pair.fk("left", STUCK)
-        js, e_pos = self.step(STUCK, ((p[0] + 0.01, p[1], p[2]), r))
-        self.assertIsNotNone(js.q, js.refused)
-        self.assertLess(e_pos, 0.003)
+        target, q = ((p[0] + 0.01, p[1], p[2]), r), list(STUCK)
+        for k in range(5):  # 0.1 s: the elbow far from ready is pulled back harder (#163), the gripper still follows
+            js, _ = self.step(q, target)
+            self.assertIsNotNone(js.q, js.refused)
+            q = list(js.q)
+        self.assertLess(math.dist(self.pair.fk("left", q)[0], target[0]), 0.003)
 
     def test_the_elbow_comes_back_toward_ready_while_following_without_a_refused_step(self):
         from nero_setup import READY
@@ -77,6 +83,31 @@ class DriftedElbowTests(unittest.TestCase):
             q = list(js.q)
         self.assertLess(math.dist(self.pair.fk("left", q)[0], target[0]), 0.005)
         self.assertLess(max(abs(a - b) for a, b in zip(q, READY)), math.radians(30))
+
+    def test_the_elbow_pull_grows_only_past_15_deg_from_ready(self):  # issue #163
+        import nero_sim
+        from nero_setup import READY
+
+        j = self.pair.dadr["left"]
+        cost = lambda q: [round(float(self.pair._posture_cost("left", q)[j[i]]), 4) for i in (0, 1, 2)]  # noqa: E731
+        base, pull = nero_sim.POSTURE_COST, nero_sim.ELBOW_PULL_COST
+        self.assertEqual(cost(list(READY)), [base] * 3)
+        near = list(READY)
+        near[2] += math.radians(14)  # near ready: as before
+        self.assertEqual(cost(near), [base] * 3)
+        near[2] = READY[2] + math.radians(25)  # halfway up the ramp: joints 1 and 3 only
+        self.assertEqual(cost(near), [round(base + (pull - base) / 2, 4), base, round(base + (pull - base) / 2, 4)])
+        self.assertEqual(cost(TWISTED), [pull, base, pull])
+
+    def test_a_twisted_elbow_never_jumps_and_the_gripper_stays_while_the_hand_holds_still(self):  # issue #163
+        q = list(TWISTED)
+        target = self.pair.fk("left", q)
+        for k in range(250):  # 5 s, the hand still
+            js, _ = self.step(q, target)
+            self.assertIsNotNone(js.q, f"step {k}: {js.refused}")
+            self.assertLess(max(abs(b - a) for a, b in zip(q, js.q)), math.radians(1.0))
+            q = list(js.q)
+        self.assertLess(math.dist(self.pair.fk("left", q)[0], target[0]), 0.005, "the gripper moved")
 
 
     def test_elbow_twisted_shows_past_40_deg_and_goes_under_35(self):  # issue #164
