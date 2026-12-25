@@ -17,6 +17,9 @@ lab_args() {
   # but back to ready, lifted: a stick held down 1.5 s, the arm away from ready (docs/nero_routes.md, #165)
   case "${NERO_THUMBSTICKS:-on}" in on|off) ;; *) echo "NERO_THUMBSTICKS must be on or off (config/teleop_session.conf)"; return 2;; esac
   [ "${YAM_ROBOT:-yam}" = nero ] && [ "${NERO_THUMBSTICKS:-on}" = off ] && ARMS="$ARMS --no-thumbsticks"
+  # NERO_BACK_TO_READY=off (settings): a stick held 1.5 s does not bring the arm back to ready by itself (docs/nero_routes.md)
+  case "${NERO_BACK_TO_READY:-on}" in on|off) ;; *) echo "NERO_BACK_TO_READY must be on or off"; return 2;; esac
+  [ "${YAM_ROBOT:-yam}" = nero ] && [ "${NERO_BACK_TO_READY:-on}" = off ] && ARMS="$ARMS --no-back-to-ready"
   # NERO_GRIPPER_GAP=<m> (settings, 0 to 0.02): the two grippers may come this close (a tube handed from one to the other);
   # the rest of the arms keep the speed level's clearance. Unset: the fingertips 1 cm, the other parts the clearance
   if [ "${YAM_ROBOT:-yam}" = nero ] && [ -n "${NERO_GRIPPER_GAP:-}" ]; then

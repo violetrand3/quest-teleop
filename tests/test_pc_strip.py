@@ -79,7 +79,7 @@ class PcStripTest(unittest.TestCase):
             s = self.strip(Path(t), REC.replace("input=CONNECTED | ", "input=CONNECTED | ELBOW TWISTED right | ") + "\n")
         self.assertEqual(s["status"]["twisted"], ["right"])
         self.assertEqual(s["status"]["right"]["state"], "ACTIVE")
-        self.assertTrue(any(w.startswith("RIGHT ARM: ELBOW TWISTED") and "1.5 s" in w for w in s["warnings"]), s["warnings"])
+        self.assertTrue(any(w.startswith("RIGHT ARM: ELBOW TWISTED") and "toward ready" in w for w in s["warnings"]), s["warnings"])
         with TemporaryDirectory() as t:
             self.assertEqual(self.strip(Path(t), REC + "\n")["warnings"], [])
 

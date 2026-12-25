@@ -321,5 +321,5 @@ gripper pointing down each NERO reaches only about 0.45 m sideways, so the two g
   joints 1 and 3 turned far opposite ways; the arm is then stiff and hard to bring back. While joints 1 and 3 are
   turned opposite ways and the smaller of the two is past 40 deg (until it is back under 35), the headset's strip turns
   orange and says which arm, the PC strip shows a yellow warning, and the arm's notes start with `ELBOW TWISTED`.
-  Release the side grip and hold that hand's stick down 1.5 s: the arm goes back to ready by itself, lifted
-  (docs/nero_routes.md). In the left arm's demos of 23-25 Dec it would have shown in 31 of 284, for a median of 6 s.
+  Turn the gripper back to its usual angle and bring the arm toward ready by hand. (The stick hold that brings the
+  arm back by itself is off at the NERO station since 2026-12-25, `NERO_BACK_TO_READY=off`: docs/nero_routes.md.)
