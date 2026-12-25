@@ -8,6 +8,10 @@ The record yam_live.py hands it every step (k = "tick"):
     {"k": "tick", "t": ns, "dt_ms": ..., "btn_a": bool|None, "btn_b": bool|None,
      "arms": {"left": {...}, "right": {...}}}          one entry per arm, the fields of ARM_FIELDS
 and events (k = "transition" with "arm", "old", "new"; k = "fault" with "reason").
+
+A stretch where an arm moved by itself (its "arm" state "auto": a saved route, or the untwist on a thumbstick click) is
+listed in the demo's meta.json as auto_moves (issue #165): which arm, what it did, and when, so that part can be cut
+out of the demo or the demo rejected. Its steps say "auto" too.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ from episode_recorder import EpisodeRecorder
 FORMAT = "quest-yam-bimanual-episode-v1"
 ARM_FIELDS = {
     "clutch": "this hand's clutch state; ACTIVE = the arm is following the hand",
-    "arm": "the arm's state in the control step (idle, following, held, let go, fault)",
+    "arm": "the arm's state in the control step (idle, following, held, let go, fault, auto = moving by itself)",
     "q_cmd": "joint command sent this step: the arm joints (rad; 6 on the YAM, 7 on the NERO) and last the gripper opening (0 = closed, 1 = open)",
     "q_meas": "measured arm joints (rad) and last the gripper opening, read at the start of this step (simulation: the command read back)",
     "tcp_p": "tool (grasp point) position from the measured joints, metres, world frame (yam_setup.py: origin on the table midway between the bases, x away from the operator, y left, z up)",
@@ -70,3 +74,19 @@ class YamEpisodeRecorder(EpisodeRecorder):
                 closed = round((1.0 - q[-1]) * 100.0, 2)
                 ep["grip_min"], ep["grip_max"] = min(ep["grip_min"], closed), max(ep["grip_max"], closed)
         ep["last_p"] = last
+        moves, open_ = ep.setdefault("auto_moves", []), ep.setdefault("auto_open", {})
+        for n, a in arms.items():
+            if a.get("arm") == "auto":
+                if n not in open_:
+                    what = next((x[len("moving by itself ("):-1] for x in a.get("notes") or [] if x.startswith("moving by itself (")), "")
+                    open_[n] = {"arm": n, "what": what, "t0": row["t"]}
+                open_[n]["t1"] = row["t"]
+            elif n in open_:
+                moves.append(open_.pop(n))
+
+    @staticmethod
+    def _extra_meta(ep: dict, t: int) -> dict:
+        """auto_moves: each stretch an arm moved by itself, with its times (ns, the steps' clock) and from the demo's start (s)."""
+        moves = ep.get("auto_moves", []) + list(ep.get("auto_open", {}).values())
+        return {"auto_moves": [{**m, "t1": m.get("t1", m["t0"]), "from_s": round((m["t0"] - ep["t0"]) / 1e9, 2),
+                                "to_s": round((m.get("t1", m["t0"]) - ep["t0"]) / 1e9, 2)} for m in sorted(moves, key=lambda m: m["t0"])]}

@@ -42,6 +42,18 @@ class RowTests(unittest.TestCase):
         self.assertEqual((ep["grip_min"], ep["grip_max"]), (0.0, 100.0))  # percent closed, as the xArm's
         self.assertEqual(ep["rows_without_pose"], 0)
 
+    def test_an_arm_moving_by_itself_is_listed_in_the_demo(self):  # issue #165
+        ep = {**episode(), "t0": 0}
+        states = ["following"] * 3 + ["auto"] * 4 + ["following"] * 2 + ["auto"] * 2
+        for k, st in enumerate(states):
+            left = {**arm(), "arm": st, "notes": ["moving by itself (untwist)"] if st == "auto" else []}
+            rec = {"t": k * 20_000_000, "dt_ms": 20.0, "arms": {"left": left, "right": arm("WAIT_RELEASE")}}
+            YamEpisodeRecorder._count(ep, YamEpisodeRecorder._row(rec, None), rec)
+        moves = YamEpisodeRecorder._extra_meta(ep, len(states) * 20_000_000)["auto_moves"]
+        self.assertEqual([(m["arm"], m["what"], m["from_s"], m["to_s"]) for m in moves],
+                         [("left", "untwist", 0.06, 0.12), ("left", "untwist", 0.18, 0.2)])  # the last one still going at the save
+        self.assertEqual(YamEpisodeRecorder._extra_meta({**episode(), "t0": 0}, 0), {"auto_moves": []})
+
     def test_session_files_name_the_yam_format(self):
         self.assertEqual(YamEpisodeRecorder.FORMAT, "quest-yam-bimanual-episode-v1")
         self.assertIn("left", YamEpisodeRecorder.STEP_FIELDS)
