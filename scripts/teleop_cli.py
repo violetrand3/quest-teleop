@@ -1406,6 +1406,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{st.name} ({stations.ROBOTS[st.robot]}) has no '{mode}'. It has: "
               f"{', '.join(m for m, c in LEGACY[st.robot].items() if c)}.", file=sys.stderr)
         return 2
+    # a simulation-only station (REAL_ARMS=no in its file, issue #179): nothing on real arms there
+    if mode in ("try", "record") and not st.problem and settings_vars(st.name).get("REAL_ARMS", "yes") == "no":
+        print(f"{st.name} is a simulation-only station: it has no real arms. Practise there instead: "
+              f"scripts/teleop practice {st.name} <exercise>", file=sys.stderr)
+        return 2
     # the real arms from a PC without ssh access (issue #119): the station runs its own released version and checks it
     # there (scripts/teleop's server mode, issue #117), so this PC's checkout is not held to the release branch
     if mode in ("try", "record") and st.robot == "nero" and not st.problem and (remote or (operator_key(st.name) and not ssh_works(st))):
@@ -1429,8 +1434,10 @@ def main(argv: list[str] | None = None) -> int:
     adb = find_adb()
     checks += check_headset(adb)
     dropped, rec_cams = [], []
-    if mode != "sim":  # practice in simulation does not use the real arms or cameras
-        settings = settings_vars(st.name)
+    settings = settings_vars(st.name) if mode != "sim" else {}
+    if settings.get("REAL_ARMS", "yes") == "no":  # a simulation-only station (issue #179): no arms or cameras to look at
+        checks.append(Check("ok", "a simulation-only station: no arms or cameras to check"))
+    elif mode != "sim":  # practice in simulation does not use the real arms or cameras
         checks += check_robot(st, s, settings)
         cam_checks, dropped = check_cameras(st, s, settings, mode)
         checks += cam_checks

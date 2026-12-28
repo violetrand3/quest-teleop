@@ -212,12 +212,13 @@ class Station:
         self.bookings = Bookings(self.dir)  # time slots on this station (issue #22)
         self.remote_file = self.dir / "logs" / "remote_session.json"  # the session run through this server (#85, #86)
         self.title, self.robot, self.lab_checkout = name, "", "quest-xarm-teleop"
+        self.real_arms = "yes"  # REAL_ARMS=no in the station file: a simulation-only station (issue #179)
         f = self.dir / "config" / "stations" / f"{name}.conf"
         if not f.exists():  # a copy installed before stations existed: this program's own checkout
             f = Path(__file__).resolve().parents[1] / "config" / "stations" / f"{name}.conf"
         if f.exists():
             for line in f.read_text().splitlines():
-                m = re.match(r'^(TITLE|ROBOT|LAB_CHECKOUT)=("?)(.*?)\2\s*(#.*)?$', line.strip())
+                m = re.match(r'^(TITLE|ROBOT|LAB_CHECKOUT|REAL_ARMS)=("?)(.*?)\2\s*(#.*)?$', line.strip())
                 if m:
                     setattr(self, m.group(1).lower(), m.group(3))
 
@@ -393,6 +394,8 @@ class Station:
         trainer; it waits for someone at the station PC to confirm (scripts/teleop rig). (HTTP status, answer)"""
         if self.robot != "nero":
             return 400, {"error": "the real arms through the station's server are for NERO stations for now"}
+        if self.real_arms == "no":
+            return 400, {"error": f"{self.name} is a simulation-only station: it has no real arms (scripts/teleop practice)"}
         if kind not in ("try", "record"):
             return 400, {"error": "kind is try or record"}
         if (other := self.booked_by_other(operator)):
