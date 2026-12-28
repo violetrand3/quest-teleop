@@ -1434,8 +1434,10 @@ def main(argv: list[str] | None = None) -> int:
     adb = find_adb()
     checks += check_headset(adb)
     dropped, rec_cams = [], []
-    if mode != "sim":  # practice in simulation does not use the real arms or cameras
-        settings = settings_vars(st.name)
+    settings = settings_vars(st.name) if mode != "sim" else {}
+    if settings.get("REAL_ARMS", "yes") == "no":  # a simulation-only station (issue #179): no arms or cameras to look at
+        checks.append(Check("ok", "a simulation-only station: no arms or cameras to check"))
+    elif mode != "sim":  # practice in simulation does not use the real arms or cameras
         checks += check_robot(st, s, settings)
         cam_checks, dropped = check_cameras(st, s, settings, mode)
         checks += cam_checks

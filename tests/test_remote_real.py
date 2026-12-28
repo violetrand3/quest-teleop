@@ -152,6 +152,26 @@ class SimulationOnlyStation(ServerHarness):
                 self.assertEqual(teleop_cli.main([mode, "nero-test", "--remote"]), 2)
             self.assertIn("simulation-only station", err.getvalue())
 
+    def test_its_check_does_not_look_for_arms_or_cameras(self):
+        import stations
+        import teleop_cli
+
+        st = stations.Station("nero-test", "NERO test", "nero", "localhost", "nero-test")
+        up = stations.Status(online=True, installed="abc 2026-12-28")
+        with mock.patch.object(stations, "load", return_value=[st]), mock.patch.object(teleop_cli, "probe", return_value=up, create=True), \
+                mock.patch.object(teleop_cli, "settings_vars", return_value={"REAL_ARMS": "no"}), \
+                mock.patch.object(teleop_cli, "check_robot", side_effect=AssertionError("looked for arms")), \
+                mock.patch.object(teleop_cli, "check_cameras", side_effect=AssertionError("looked for cameras")), \
+                mock.patch.object(teleop_cli, "check_headset", return_value=[]), \
+                mock.patch("builtins.print") as pr, mock.patch("sys.stderr", io.StringIO()):
+            try:
+                teleop_cli.main(["check", "nero-test"])
+            except AssertionError:
+                raise
+            except Exception:  # noqa: BLE001 (the rest of the check needs a real station; only the arms and cameras matter)
+                pass
+        self.assertIn("simulation-only station", "\n".join(" ".join(map(str, c.args)) for c in pr.call_args_list))
+
     def test_the_test_station_file_in_the_repository_is_simulation_only(self):
         f = ROOT / "config" / "stations" / "nero-test.conf"
         self.assertIn("\nREAL_ARMS=no", f.read_text())
