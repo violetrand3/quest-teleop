@@ -176,6 +176,7 @@ it to practise without waiting for nero-lab to be free:
 Its address goes in your own `config/my_stations.conf` (ask for it). A reviewer gives you an operator key for it as for
 nero-lab (`scripts/teleop operators nero-test add <name>`), and `scripts/teleop key nero-test` saves it on your PC.
 It installs the newest `nero`, not `nero-stable`: it never moves an arm.
+A tester's walk through it, step by step: `docs/tester_checklist.md`.
 
 ### Robot profiles
 
