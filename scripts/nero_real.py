@@ -158,7 +158,8 @@ def bring_up(sock, ready: Sequence[float], names: Sequence[str] = ("left", "righ
             if a is None:
                 return f"the helper has no {n} arm"
             if a.get("phase") == "nocan":
-                return f"the {n} arm does not report (no CAN feedback): look at its power and cable"
+                why = f": {a['link']}" if a.get("link") not in (None, "", "ok") else ""   # the helper's reason, if it sends one
+                return f"the {n} arm does not report (no CAN feedback{why}): look at its power, its cable and its USB-CAN adapter"
             if a.get("fault"):
                 return f"the {n} arm has a fault ({a['fault']}): look at it, then tele.sh clear {n}"
             if a.get("parking"):  # 2026-12-17: the helper then switched the raised arm off as if it had finished folding
