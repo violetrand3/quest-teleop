@@ -119,5 +119,42 @@ class RealArms(ServerHarness):
         self.assertIn("Level 2 signed off", out.getvalue())
 
 
+
+class SimulationOnlyStation(ServerHarness):
+    """a station with REAL_ARMS=no in its file (issue #179: a test station with no robot) refuses the real arms, through
+    its server and from the front end, even for an operator whose Level 2 is signed off"""
+
+    def test_its_server_refuses_a_request_for_the_real_arms(self):
+        station_server.SignOffs(self.d).add("utsav", "passed", "shamir", "tube to the printer")
+        self.stn.real_arms = "no"
+        code, a = self.call("POST", "/api/real", self.key, {"kind": "try"})
+        self.assertEqual(code, 400, a)
+        self.assertIn("simulation-only station", a["error"])
+        self.assertEqual(self.stn.real_request(), {})
+
+    def test_the_station_file_sets_it(self):
+        conf = self.d / "config" / "stations"
+        conf.mkdir(parents=True, exist_ok=True)
+        (conf / "simtest.conf").write_text('TITLE="a test"\nROBOT=nero\nREAL_ARMS=no   # no robot here\n')
+        self.assertEqual(station_server.Station("simtest", self.d).real_arms, "no")
+        self.assertEqual(self.stn.real_arms, "yes")
+
+    def test_the_front_end_refuses_try_and_record(self):
+        import stations
+        import teleop_cli
+
+        st = stations.Station("nero-test", "NERO test", "nero", "localhost", "nero-test")
+        for mode in ("try", "record"):
+            with mock.patch.object(stations, "load", return_value=[st]), \
+                    mock.patch.object(teleop_cli, "settings_vars", return_value={"REAL_ARMS": "no"}), \
+                    mock.patch.object(teleop_cli, "remote_real", side_effect=AssertionError("asked the server")), \
+                    mock.patch("sys.stderr", io.StringIO()) as err:
+                self.assertEqual(teleop_cli.main([mode, "nero-test", "--remote"]), 2)
+            self.assertIn("simulation-only station", err.getvalue())
+
+    def test_the_test_station_file_in_the_repository_is_simulation_only(self):
+        f = ROOT / "config" / "stations" / "nero-test.conf"
+        self.assertIn("\nREAL_ARMS=no", f.read_text())
+        self.assertEqual(station_server.Station("nero-test", ROOT).real_arms, "no")
 if __name__ == "__main__":
     unittest.main()

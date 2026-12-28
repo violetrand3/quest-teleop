@@ -163,6 +163,20 @@ A station is one robot setup that an operator picks by name: `config/stations/ne
 programs installed there. A station file takes its address from your own settings (`HOST=${NERO_LAB_HOST:-}`), so no
 address is committed; `scripts/teleop stations` says which setting is missing.
 
+### The test station (simulation only)
+
+`nero-test` is a NERO station on a lab PC with no robot and no cameras (issue #179). Its file says `REAL_ARMS=no`:
+`scripts/teleop try|record nero-test` and its server refuse the real arms. Everything else works as on nero-lab: the
+check, practice in the simulation (Levels 0 and 1), results, keys, bookings and the demos page. Testers and trainees use
+it to practise without waiting for nero-lab to be free:
+
+    scripts/teleop check nero-test
+    scripts/teleop practice nero-test reach --remote
+
+Its address goes in your own `config/my_stations.conf` (ask for it). A reviewer gives you an operator key for it as for
+nero-lab (`scripts/teleop operators nero-test add <name>`), and `scripts/teleop key nero-test` saves it on your PC.
+It installs the newest `nero`, not `nero-stable`: it never moves an arm.
+
 ### Robot profiles
 
 Each kind of robot has a profile, `config/robots/<robot>.conf` (nero, yam, xarm6): its title, how its session shows
