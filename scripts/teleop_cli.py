@@ -455,6 +455,19 @@ def run_on(st: stations.Station, argv: list[str]) -> tuple[bool, str]:
     return r.returncode == 0, r.stdout if r.returncode == 0 else (r.stderr.strip().splitlines() or ["?"])[-1]
 
 
+# Why the NERO arm helper hears nothing from an arm: its state's "link" (helpers before 29 Dec 2026 send none).
+# link -> (what, what to do)
+NERO_SILENT = {
+    "": ("it does not report (no CAN feedback)", "look at its power and cable"),
+    "no adapter": ("its USB-CAN adapter is not found on the PC (unplugged?); the helper keeps looking for it",
+                   "look at the adapter's USB plug and cable at the PC"),
+    "adapter link down": ("its USB-CAN adapter is there, but its CAN link is down",
+                          "unplug the adapter and plug it in again (the PC brings it up)"),
+    "could not open": ("its USB-CAN adapter is there, but the helper could not open it", "tele.sh status"),
+    "arm silent": ("its USB-CAN adapter is there, but the arm does not answer", "look at the arm's power and its CAN cable"),
+}
+
+
 def nero_arms(state: dict, session_running: bool) -> list[Check]:
     """the arm helper's state ({"op": "state"}) in plain words"""
     if state.get("error") == "nohelper":
@@ -468,7 +481,8 @@ def nero_arms(state: dict, session_running: bool) -> list[Check]:
         if a is None:
             out.append(Check("fix", f"the helper has no {n} arm", "someone at the lab: tele.sh status"))
         elif a.get("phase") == "nocan":
-            out.append(Check("fix", f"the {n} arm does not report (no CAN feedback)", "someone at the lab looks at its power and cable"))
+            what, fix = NERO_SILENT.get(a.get("link", ""), NERO_SILENT[""])
+            out.append(Check("fix", f"the {n} arm: {what}", f"someone at the lab: {fix}"))
         elif a.get("fault"):
             out.append(Check("fix", f"the {n} arm has a fault ({a['fault']})", f"someone at the lab looks at it, then: tele.sh clear {n}"))
         elif a.get("parking"):

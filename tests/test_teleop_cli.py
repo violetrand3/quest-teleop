@@ -93,6 +93,15 @@ class NeroArms(unittest.TestCase):
             self.assertIn(words, got[0].what)
         self.assertEqual(teleop_cli.nero_arms({"error": "nohelper"}, False)[0].state, "fix")
 
+    def test_a_silent_arm_says_why_when_the_helper_knows(self):
+        for link, words in (("no adapter", "adapter is not found"), ("arm silent", "the arm does not answer"),
+                            ("adapter link down", "CAN link is down"), ("could not open", "could not open it")):
+            got = teleop_cli.nero_arms({"arms": {"left": self.arm(phase="nocan", link=link), "right": self.arm()}}, False)
+            self.assertEqual(got[0].state, "fix", link)
+            self.assertIn(words, got[0].what)
+        got = teleop_cli.nero_arms({"arms": {"left": self.arm(phase="nocan"), "right": self.arm()}}, False)
+        self.assertIn("does not report", got[0].what)    # a helper from before 29 Dec 2026 sends no link
+
     def test_an_arm_left_switched_on_and_still_is_only_a_note(self):
         got = teleop_cli.nero_arms({"arms": {"left": self.arm(phase="running"), "right": self.arm()}}, False)
         self.assertEqual(got[0].state, "warn")
