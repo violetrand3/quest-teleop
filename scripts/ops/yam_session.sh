@@ -198,7 +198,13 @@ if [ "$ROBOT" = NERO ] && [ "${NERO_PC_STRIP:-off}" = on ]; then
   echo $! > "$R/pc_strip.pid"
   if ! pgrep -f -- "--user-data-dir=$STRIP_PROFILE" > /dev/null && command -v brave-browser > /dev/null; then
     ( setsid brave-browser --user-data-dir="$STRIP_PROFILE" --no-first-run --no-default-browser-check --app="http://127.0.0.1:$STRIP_PORT/" --start-maximized > /dev/null 2>&1 < /dev/null & )
-  elif ! command -v brave-browser > /dev/null && command -v xdg-open > /dev/null; then  # no Brave: the usual browser, once
+  elif ! command -v brave-browser > /dev/null && command -v firefox > /dev/null; then
+    # no Brave (2026-12-30: uninstalled at the NERO PC, and the strip never showed): its own Firefox window, full screen,
+    # once (it stays open between sessions and finds the next session by itself, as Brave's does); F11 leaves full screen
+    FF_PROFILE="$R/pc_strip_firefox"; mkdir -p "$FF_PROFILE"
+    pgrep -f -- "$FF_PROFILE" > /dev/null \
+      || ( setsid firefox --profile "$FF_PROFILE" --no-remote --kiosk "http://127.0.0.1:$STRIP_PORT/" > /dev/null 2>&1 < /dev/null & )
+  elif ! command -v brave-browser > /dev/null && command -v xdg-open > /dev/null; then  # neither: the usual browser, once
     ( setsid xdg-open "http://127.0.0.1:$STRIP_PORT/" > /dev/null 2>&1 < /dev/null & )
   fi
   msg "The strip, full screen on this PC: http://127.0.0.1:$STRIP_PORT/  (a window like any other: minimize it, or F11 for full screen; Ctrl-C works in this terminal)"
