@@ -377,12 +377,13 @@ function arrange() {
 function drawStatus() {
   const g = textCanvas.getContext("2d"), stopped = /STOPPED| fault/.test(statusText), ending = /ENDS-IN-/.test(statusText);
   const twisted = (/ELBOW TWISTED ([a-z,]+) \|/.exec(statusText) || [])[1];   // an arm's elbow twisted (#164): orange
+  const only = (/\b(LEFT|RIGHT) ARM ONLY \|/.exec(statusText) || [])[1];   // a session that leaves an arm out (#185)
   g.fillStyle = !linkUp ? "#5a3a00" : stopped ? "#8a1010" : twisted ? "#a04a00" : ending ? "#7a5200" : "#10202c";   // amber: the demo closes itself within 30 s
   g.fillRect(0, 0, textCanvas.width, textCanvas.height);
   g.fillStyle = "#fff"; g.font = "600 34px system-ui, sans-serif"; g.textBaseline = "top";
   const now = performance.now();
   const cams = panels.map((p) => p.key + (now - p.lastMs < 1500 ? "" : " (no picture)")).join("   ");
-  g.fillText((linkUp ? "" : "NOT CONNECTED to the PC.   ") + (stopped ? "STOPPED: when it is safe, press Enter on the PC or hold X+Y" :
+  g.fillText((linkUp ? "" : "NOT CONNECTED to the PC.   ") + (only ? only + " ARM ONLY.   " : "") + (stopped ? "STOPPED: when it is safe, press Enter on the PC" + (only ? "" : " or hold X+Y") :
     twisted ? `${twisted.toUpperCase().replace(",", " AND ")} ELBOW TWISTED: turn the gripper back, bring the arm toward ready` : cams), 20, 14);
   g.font = "26px system-ui, sans-serif"; g.fillStyle = "#cde";
   const words = statusText.split(" "); let line = "", y = 62;

@@ -17,6 +17,12 @@ openings every control step, and reads both arms' joints back for the tracking c
 clearance model are nero_sim's (RoboCore's compiled cell of the lab).
 One client at a time: RoboCore's stack (its `dev` engages the same helper) must not run during a session, nor a second
 helper on the same arms.
+
+An arm left out of the session (NERO_ARMS=right, issue #185: `used`) gets NO request at all: not on, engage, target,
+grip, hold, goto or park, at the start, the end, on a fault or when the connection ends; only the helper's state, read
+for every arm at once, says where it is. It may be off, faulty or silent (no CAN feedback), never on or moving. While it
+reports it is an obstacle where it is; while it does not, the box around its rest pose is (nero_sim.set_blocked), and
+the operator must have confirmed that it is folded at rest there (`left_out_at_rest`).
 """
 
 from __future__ import annotations
@@ -30,6 +36,7 @@ import time
 from pathlib import Path
 from typing import Sequence
 
+from nero_setup import REST
 from nero_sim import N_ARM, SimNeroPair
 from yam_setup import ArmSetup, Limits
 
@@ -120,6 +127,28 @@ def other_clients() -> list[str]:
     if len(helpers) > 1:
         found += [f"a second NERO helper: {h}" for h in helpers]
     return found
+
+
+def left_out_problem(name: str, a: dict | None) -> str:
+    """Why an arm the session leaves out cannot stay out, or '': it is off (motors off, reporting), faulty, or silent
+    (no CAN feedback). Not on and following, not moving (folding into rest): nothing here would stop it."""
+    if a is None:
+        return f"the helper has no {name} arm"
+    if a.get("phase") == "nocan" or a.get("fault"):
+        return ""
+    if a.get("parking"):
+        return f"the {name} arm is still folding into rest: wait until its motors are off, then start again"
+    if a.get("motion") or a.get("phase") == "running":
+        return (f"the {name} arm is switched on: a session that leaves it out needs it off (parked: tele.sh park {name}, "
+                f"with someone at the arm) or without power")
+    return ""
+
+
+def left_out_state(a: dict | None) -> str:
+    """'silent' (no CAN feedback: where it is is not known), 'fault' or 'off', for what is said and asked."""
+    if a is None or a.get("phase") == "nocan":
+        return "silent"
+    return "fault" if a.get("fault") else "off"
 
 
 BRINGUP_SPEED = 0.35  # rad/s per joint, bringing an arm to ready at the start (tele.sh goto's speed with the helper's default cap)
@@ -229,9 +258,11 @@ def bring_up(sock, ready: Sequence[float], names: Sequence[str] = ("left", "righ
 class RealNeroPair(SimNeroPair):
     sim = False
 
-    def __init__(self, arms: Sequence[ArmSetup], lim: Limits, cell: Path, helper_sock: str, log=print):
-        super().__init__(arms, lim, cell)
+    def __init__(self, arms: Sequence[ArmSetup], lim: Limits, cell: Path, helper_sock: str, log=print,
+                 used: Sequence[str] | None = None, left_out_at_rest: bool = False):
+        super().__init__(arms, lim, cell, used=used)
         self.log = log
+        self.news: list[str] = []  # a left-out arm that stopped reporting, for yam_live to stop the used arms (until Enter)
         busy = other_clients()
         if busy:
             raise HelperError("another program would command the arms; nothing was engaged:\n  " + "\n  ".join(busy))
@@ -243,11 +274,19 @@ class RealNeroPair(SimNeroPair):
                               f"choose a slower level")
         self.link = HelperLink(helper_sock)
         st = self._read(fresh=True)
-        bad = [f"{n}: phase {a.get('phase')}{' (' + a['fault'] + ')' if a.get('fault') else ''}" for n, a in st.items() if a.get("phase") != "running"]
+        self.news = []
+        bad = [f"{n}: phase {a.get('phase')}{' (' + a['fault'] + ')' if a.get('fault') else ''}" for n, a in st.items()
+               if n in self.used and a.get("phase") != "running"]
         if bad:
             self.link.close()
-            raise HelperError("both arms must be switched on and free of faults (`tele.sh on left|right`, then `goto ... ready`, "
-                              "with a person at the arms): " + "; ".join(bad))
+            raise HelperError(("both arms" if len(self.used) > 1 else f"the {self.used[0]} arm") + " must be switched on and free of faults "
+                              "(`tele.sh on left|right`, then `goto ... ready`, with a person at the arms): " + "; ".join(bad))
+        bad = [w for n in self.left_out if (w := left_out_problem(n, st.get(n)))]
+        bad += [f"the {n} arm does not report where it is, and nobody confirmed that it is folded at rest" for n in self.left_out
+                if self.blocked[n] and not left_out_at_rest]
+        if bad:
+            self.link.close()
+            raise HelperError("; ".join(bad) + ": nothing was engaged")
         e = self.engage_all()
         if e:
             self.link.close()
@@ -268,6 +307,13 @@ class RealNeroPair(SimNeroPair):
             self._arms, self._t_state = arms, now
             for n in self.names:
                 a = arms[n]
+                if n in self.left_out:  # never commanded: where it is (an obstacle), or its rest area while it is silent
+                    silent = a.get("phase") == "nocan" or not isinstance(a.get("q"), list) or len(a["q"]) < N_ARM
+                    if silent and not self.blocked[n]:
+                        self.news.append(f"the {n} arm stopped reporting where it is")
+                    self.set_blocked(n, silent)
+                    self.state[n] = (list(REST[n]) if silent else [float(v) for v in a["q"][:N_ARM]]) + [0.0]
+                    continue
                 w = a.get("width")
                 g = min(max(w / STROKE, 0.0), 1.0) if isinstance(w, (int, float)) else (self.state[n][N_ARM] if len(self.state.get(n, [])) > N_ARM else 0.0)
                 self.state[n] = [float(v) for v in a["q"][:N_ARM]] + [g]
@@ -281,9 +327,9 @@ class RealNeroPair(SimNeroPair):
             self.log(f"arm helper: {text}")
 
     def engage_all(self) -> str:
-        """Both arms follow this program's targets from where they are (again after the operator cleared a fault and
+        """The arms used follow this program's targets from where they are (again after the operator cleared a fault and
         switched the arm on). Returns why not, or ''."""
-        for n in self.names:
+        for n in self.used:
             r = self.link.ask({"op": "engage", "role": n})
             if r.get("error"):
                 return f"engaging the {n} arm: {r['error']}"
@@ -295,7 +341,7 @@ class RealNeroPair(SimNeroPair):
         speed, then motors off). Returns why not, or ''. The helper stops following this program's targets."""
         errs = []
         self._park_goal: dict[str, list[float]] = {}
-        for n in self.names:
+        for n in self.used:
             r = self.link.ask({"op": "park", "role": n})
             if r.get("error"):
                 errs.append(f"{n} arm: {r['error']}")
@@ -307,7 +353,7 @@ class RealNeroPair(SimNeroPair):
         """{arm: 'parked, motors off' | 'fault: <why>' | 'folding into rest, <deg> to go'} from the helper, now."""
         out = {}
         for n, a in self._read(fresh=True).items():
-            if n not in self.names:
+            if n not in self.used:
                 continue
             if a.get("fault"):
                 out[n] = f"fault: {a['fault']}"
@@ -326,7 +372,7 @@ class RealNeroPair(SimNeroPair):
         leaves it on and not engaged, and until 2026-12-10 Enter was refused for that for ever."""
         out = {}
         for n, a in self._read(fresh=not need_engaged).items():
-            if n in self.names and (a.get("phase") != "running" or a.get("fault") or (need_engaged and not a.get("engaged"))):
+            if n in self.used and (a.get("phase") != "running" or a.get("fault") or (need_engaged and not a.get("engaged"))):
                 out[n] = a.get("fault") or f"phase {a.get('phase')}, {'engaged' if a.get('engaged') else 'not engaged'}"
         return out
 
@@ -336,6 +382,8 @@ class RealNeroPair(SimNeroPair):
         return list(self.state[name])
 
     def command(self, name: str, q: Sequence[float]) -> None:
+        if name not in self.used:
+            raise HelperError(f"the {name} arm is left out of this session: it is never commanded")
         r = self.link.ask({"op": "target", "role": name, "q": [float(v) for v in q[:N_ARM]]})
         if r.get("error"):
             self._say(f"{name}/target", r["error"])
@@ -353,8 +401,8 @@ class RealNeroPair(SimNeroPair):
         raise RuntimeError("the real arms are not placed: they start where the operator left them")
 
     def close(self) -> None:
-        """Both arms hold where they are (the helper keeps their motors on); the connection ends."""
-        for n in self.names:
+        """The arms used hold where they are (the helper keeps their motors on); the connection ends."""
+        for n in self.used:
             try:
                 self.link.ask({"op": "hold", "role": n})
             except (OSError, HelperError, ValueError):

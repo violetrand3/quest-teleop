@@ -52,7 +52,7 @@ class RowTests(unittest.TestCase):
         moves = YamEpisodeRecorder._extra_meta(ep, len(states) * 20_000_000)["auto_moves"]
         self.assertEqual([(m["arm"], m["what"], m["from_s"], m["to_s"]) for m in moves],
                          [("left", "untwist", 0.06, 0.12), ("left", "untwist", 0.18, 0.2)])  # the last one still going at the save
-        self.assertEqual(YamEpisodeRecorder._extra_meta({**episode(), "t0": 0}, 0), {"auto_moves": []})
+        self.assertEqual(YamEpisodeRecorder._extra_meta({**episode(), "t0": 0}, 0), {"active_arms": ["left", "right"], "auto_moves": []})
 
     def test_session_files_name_the_yam_format(self):
         self.assertEqual(YamEpisodeRecorder.FORMAT, "quest-yam-bimanual-episode-v1")

@@ -27,6 +27,11 @@ Ctrl-C stops the move where the arm is.
 SIGUSR1 (Enter in the operator's terminal), or X and Y held together on the left controller for 1.5 s
 (yam_teleop.ControllerAck), acknowledges latched hand problems (e.g. a headset reference change) and a
 stopped-arms fault: the arms keep holding; a hand is released and pressed again to move its arm.
+--arms-used right (the NERO, NERO_ARMS=right; issue #185): only the right arm is driven. The left arm gets no request at
+all (nero_real.py), the left controller is not read (X+Y does not acknowledge: Enter does), the status line starts with
+RIGHT ARM ONLY, and demos record the left arm's values as not valid. The left arm may be off, faulty or silent; it stays
+an obstacle where it is measured, or, while silent, the box around its rest pose (--left-out-at-rest: the operator
+confirmed that it is folded at rest; a left arm that stops reporting during the session stops the right arm until Enter).
 Console: one status line every 0.5 s; "ENDING: <why>" when it ends by itself; a JSON result line last.
 """
 
@@ -126,6 +131,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--route-tool-speed", type=float, default=0.10, help="m/s: the tool's top speed during a route move")
     ap.add_argument("--go", metavar="ARM:WHERE", help="no headset: ARM (left/right) goes along its saved route to the spot WHERE "
                     "(from home), or WHERE=home back from a spot; then the program ends, both arms holding where they are (needs --routes-dir)")
+    ap.add_argument("--arms-used", choices=("both", "right"), default="both",
+                    help="NERO: the arms this session drives (right: the left arm is left out, never commanded; NERO_ARMS)")
+    ap.add_argument("--left-out-at-rest", action="store_true",
+                    help="with --arms-used right: the operator confirmed that the left arm is folded at rest (needed while it does not report)")
+    ap.add_argument("--sim-left-out", choices=("reports", "silent"), default="reports",
+                    help="simulation with --arms-used right: the simulated left arm reports where it is (at rest), or is silent")
     ap.add_argument("--exercise", help="simulation only: a practice exercise with a goal in the 3D view and a score (practice.py: reach, pick)")
     ap.add_argument("--exercise-operator", default="", help="who practises: kept in the exercise's result (issue #45)")
     ap.add_argument("--scene-port", type=int, help="NERO simulation: the simulated cell for the headset page on this loopback port "
@@ -138,6 +149,8 @@ def main(argv: list[str] | None = None) -> int:
     nero = a.robot == "nero"
     if a.exercise and (real or a.go):
         ap.error("--exercise is for the simulation only (--arms sim), not with --go")
+    if a.arms_used != "both" and (not nero or a.exercise):
+        ap.error("--arms-used is for the NERO's sessions (not the YAM, not a practice exercise)")
     arms_setup, speeds, limits_for = ARMS, SPEEDS, limits_at  # the YAM's, or the NERO's below
     if nero:
         if a.cell is None:
@@ -171,6 +184,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     robot = "NERO" if nero else "YAM"
     banner = f"{robot} REAL ARMS (THE ARMS MOVE)" if real else f"{robot} SIMULATION (no hardware)"
+    used = ("left", "right") if a.arms_used == "both" else (a.arms_used,)
+    left_out = tuple(n for n in ("left", "right") if n not in used)
+    only = f"{used[0].upper()} ARM ONLY" if left_out else ""  # first in the status line: the headset and the PC strip show it
+    if go is not None and go[0] not in used:
+        print(f"error: the {go[0]} arm is left out of this session (--arms-used {a.arms_used}); nothing was opened", file=sys.stderr)
+        return 2
 
     speed = a.speed if a.speed is not None else (REAL_SPEED if real or nero else 15)
     if speed not in speeds:
@@ -200,12 +219,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: another program has the real NERO arms ({NERO_LOCK} is held, pid {NERO_LOCK.read_text().strip() or '?'}); nothing was engaged", file=sys.stderr)
             return 2
         try:
-            pair = RealNeroPair(arms_setup, lim, a.cell, a.helper_sock, log=lambda m: print(m, flush=True))
+            pair = RealNeroPair(arms_setup, lim, a.cell, a.helper_sock, log=lambda m: print(m, flush=True), used=used,
+                                left_out_at_rest=a.left_out_at_rest)
         except (OSError, ValueError, HelperError) as e:
             print(f"error: {e}", file=sys.stderr)
             return 2
         grip_max = None
-        print(f"{banner}: both arms engaged through the lab's helper, holding where they are. Confirmation: {a.human_confirmation.strip()[:300]}", flush=True)
+        engaged = "both arms" if not left_out else f"the {used[0]} arm only ({', '.join(left_out)} left out: never commanded; " + ", ".join(
+            f"{n} {'silent: its rest area is kept free' if pair.blocked[n] else 'reports: kept clear of where it is'}" for n in left_out) + ")"
+        print(f"{banner}: {engaged} engaged through the lab's helper, holding where they are. Confirmation: {a.human_confirmation.strip()[:300]}", flush=True)
     elif real:
         from yam_real import GRIP_REST_MAX, HARDWARE_FILE, GripperStartError, HardwareFileError, RealYamPair
 
@@ -228,13 +250,17 @@ def main(argv: list[str] | None = None) -> int:
     elif nero:
         from nero_sim import SimNeroPair
 
+        from nero_setup import REST
+
         try:
-            pair = SimNeroPair(arms_setup, lim, a.cell)
+            pair = SimNeroPair(arms_setup, lim, a.cell, used=used)
         except (OSError, ValueError) as e:
             print(f"error: {e}; nothing was opened", file=sys.stderr)
             return 2
-        for n in pair.names:
-            pair.place(n, list(READY) + [1.0])
+        for n in pair.names:  # an arm left out: folded at rest, reporting or not (--sim-left-out)
+            pair.place(n, (list(READY) + [1.0]) if n in used else (list(REST[n]) + [0.0]))
+            if n in left_out and a.sim_left_out == "silent":
+                pair.set_blocked(n, True)
         grip_max = None
     else:
         from yam_sim import SimYamPair
@@ -243,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
         for n in pair.names:
             pair.place(n, WORK)
         grip_max = None
-    rest = {n: pair.rest(n) for n in pair.names}
+    rest = {n: pair.rest(n) for n in used}  # where the arms used end (an arm left out is never lowered)
     control = BimanualControl(pair, arms_setup, lim)
     teleop = YamTeleop(control, a.scale, a.operator_yaw, a.input_fresh_ms)
     channel = BimanualChannel(a.max_link_delay_ms)
@@ -251,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.routes_dir is not None:
         from arm_routes import RouteDesk
 
-        desk = RouteDesk(control, a.routes_dir, [x.strip() for x in a.spots.split(",") if x.strip()], rest, a.route_speed,
+        desk = RouteDesk(control, a.routes_dir, [x.strip() for x in a.spots.split(",") if x.strip()], {n: pair.rest(n) for n in pair.names}, a.route_speed,
                          a.route_tool_speed, log=lambda m: print(m, flush=True),
                          meta={"robot": a.robot, "cell": a.cell.name if a.cell else None, "speed_level": speed},
                          sticks=not a.no_thumbsticks, back_to_ready=not a.no_back_to_ready)  # fmt: skip
@@ -307,7 +333,8 @@ def main(argv: list[str] | None = None) -> int:
         from yam_recorder import YamEpisodeRecorder
 
         cams = dict(c.split("=", 1) for c in a.record_cam)
-        episodes = YamEpisodeRecorder(a.record_dir, {"tool": "yam_live", "robot": a.robot, "arms": a.arms, "args": {k: str(v) for k, v in vars(a).items()},
+        episodes = YamEpisodeRecorder(a.record_dir, {"tool": "yam_live", "robot": a.robot, "arms": a.arms, "active_arms": list(used),
+                                                     "args": {k: str(v) for k, v in vars(a).items()},
                                                      "setup": {n: vars(x) for n, x in control.arms.items()}, "limits": vars(lim),
                                                      "rest_q": rest, "human_confirmation": a.human_confirmation},
                                       cams, None, a.record_min_free_gb, a.record_max_s, log=lambda m: print(m, flush=True))  # fmt: skip
@@ -320,6 +347,9 @@ def main(argv: list[str] | None = None) -> int:
         """One step for the demo recorder (only while teleop runs; never while lowering)."""
         arms = {}
         for h, r in reports.items():
+            if h in left_out:  # not used: no value of it is valid (none is made up: all null)
+                arms[h] = {"valid": False}
+                continue
             s = views[h].sample if views.get(h) is not None else None
             meas = pair.joints(h)
             tool = pair.fk(h, meas[:control.N])
@@ -343,7 +373,7 @@ def main(argv: list[str] | None = None) -> int:
                             "btn_a": None if rs is None else rs.a, "btn_b": None if rs is None else rs.b})  # fmt: skip
         last_t[0] = now
     closing, ack = threading.Event(), threading.Event()
-    button_ack = ControllerAck()  # X+Y held on the left controller: as Enter
+    button_ack = ControllerAck()  # X+Y held on the left controller: as Enter (not when the left arm is left out: not read)
     stops = [0]
     phase = ["teleop"]  # teleop -> (ending -> returning: arms at a saved spot go home along its route) -> parking -> parked, or -> holding
     last: dict[str, Any] = {"reports": None, "connected": False, "steps": 0, "park": {}}
@@ -384,6 +414,7 @@ def main(argv: list[str] | None = None) -> int:
                     phase[0] = "done"
                 elif phase[0] == "teleop":
                     views = channel.hand_views()
+                    views = {h: (None if h in left_out else v) for h, v in views.items()}  # a left-out arm's controller is not read
                     if button_ack.update(views["left"].sample if views.get("left") is not None else None, now):
                         print("X+Y held on the left controller: acknowledging, as Enter does", flush=True)
                         ack.set()
@@ -425,7 +456,7 @@ def main(argv: list[str] | None = None) -> int:
                                         control.auto_said[n] or "there") for n in pair.names if desk.moving[n] or control.auto_said[n]}  # fmt: skip
                     if log:
                         log.write(json.dumps({"t": round((now - start) / 1e9, 3), "returning": last["park"], "q": control.q}) + "\n")
-                    if all(control.auto[n] is None for n in pair.names):
+                    if all(control.auto[n] is None for n in used):
                         phase[0] = "parking"
                 elif phase[0] == "parking":
                     done, said = control.park_tick(rest, a.park_speed, grip_max)
@@ -436,8 +467,8 @@ def main(argv: list[str] | None = None) -> int:
                         phase[0] = "parked"
                 elif phase[0] in ("folding", "folded"):
                     pass  # the lab's helper has the real NERO arms: its park folds them into rest, then switches them off
-                else:  # parked or holding: the arms keep their last command
-                    for n in pair.names:
+                else:  # parked or holding: the arms keep their last command (an arm left out: none, ever)
+                    for n in used:
                         pair.command(n, control.q[n])
             except Exception:
                 traceback.print_exc()
@@ -498,7 +529,9 @@ def main(argv: list[str] | None = None) -> int:
     threads = [threading.Thread(target=scheduler, name="scheduler", daemon=True), threading.Thread(target=viewer, name="viewer", daemon=True)]
     for th in threads:
         th.start()
-    print(f"{banner}. Listening on 127.0.0.1:{server.port}; view on 127.0.0.1:{a.view_port}. Left hand -> left arm, right hand -> right arm.", flush=True)
+    hands_say = ("Left hand -> left arm, right hand -> right arm." if not left_out else
+                 f"{only}: right hand -> right arm; the left arm and the left controller are not used (Enter acknowledges, not X+Y).")
+    print(f"{banner}. Listening on 127.0.0.1:{server.port}; view on 127.0.0.1:{a.view_port}. {hands_say}", flush=True)
     last_link, park_t0, warned, fold_t0, ret_t0, ever_linked = 0.0, None, 0, 0.0, None, False
     while True:
         closing.wait(0.5)
@@ -514,7 +547,13 @@ def main(argv: list[str] | None = None) -> int:
                 hf = {"both": f"the arm helper does not answer ({type(e).__name__}: {e})"[:200]}
             if hf:
                 control.fault = ("stopped by the lab's arm helper: " + "; ".join(f"{n} arm: {w}" for n, w in hf.items())
-                                 + ". Both arms hold. Look at the arm, then on the lab PC tele.sh clear <arm> and tele.sh on <arm>; Enter here continues")
+                                 + f". {'Both arms hold' if not left_out else 'The ' + used[0] + ' arm holds'}. Look at the arm, then on the lab PC tele.sh clear <arm> and tele.sh on <arm>; Enter here continues")
+                for n in control.arms:
+                    control.engaged[n] = False
+            elif left_out and pair.news:  # a left-out arm stopped reporting: its rest area is kept free now; the operator checks it is there
+                said, pair.news[:] = "; ".join(pair.news), []
+                control.fault = (f"{said}: the {used[0]} arm holds and now keeps clear of the space around its rest pose. Make sure "
+                                 f"the {left_out[0]} arm is folded at rest there; Enter here continues")
                 for n in control.arms:
                     control.engaged[n] = False
         if phase[0] == "teleop" and go is not None:
@@ -561,7 +600,8 @@ def main(argv: list[str] | None = None) -> int:
                 # an arm's elbow twisted (#164): first, so the headset and the PC strip show it large
                 tw = [h for h, x in r.items() if x.notes and x.notes[0].startswith("ELBOW TWISTED")]
                 tw = f"ELBOW TWISTED {','.join(tw)} | " if tw else ""
-                print(f"{t:7.1f}s {banner} | input={'CONNECTED' if last['connected'] else 'DISCONNECTED'} | {tw}{pr}{rt}{hands}{ep}", flush=True)
+                on = f"{only} | " if only else ""
+                print(f"{t:7.1f}s {banner} | {on}input={'CONNECTED' if last['connected'] else 'DISCONNECTED'} | {tw}{pr}{rt}{hands}{ep}", flush=True)
         if phase[0] in ("ending", "returning"):
             if ret_t0 is None:
                 ret_t0 = t
@@ -589,7 +629,7 @@ def main(argv: list[str] | None = None) -> int:
                 phase[0] = "holding"
         if phase[0] == "parked" and real and nero:
             # the commands reached ready; the real arms must have too (an arm the helper stopped did not follow)
-            off = {n: max(abs(m - r) for m, r in zip(pair.joints(n)[:control.N], rest[n])) for n in pair.names}
+            off = {n: max(abs(m - r) for m, r in zip(pair.joints(n)[:control.N], rest[n])) for n in used}
             if max(off.values()) > 0.05:
                 last["park"] = {n: (f"{math.degrees(d):.0f} deg from ready (measured)" if d > 0.05 else "at ready") for n, d in off.items()}
                 phase[0] = "holding"
@@ -602,7 +642,8 @@ def main(argv: list[str] | None = None) -> int:
                 phase[0] = "holding"
             else:
                 phase[0], fold_t0 = "folding", t
-                print("Both arms are at ready; the lab's helper now folds them into rest (slowly) and switches them off ...", flush=True)
+                print(("Both arms are at ready; the lab's helper now folds them into rest (slowly) and switches them off ..." if not left_out else
+                       f"The {used[0]} arm is at ready; the lab's helper now folds it into rest (slowly) and switches it off ..."), flush=True)
         if phase[0] == "folding":
             try:
                 prog = pair.park_progress()
@@ -610,24 +651,25 @@ def main(argv: list[str] | None = None) -> int:
                 prog = {"helper": f"does not answer ({type(e).__name__}: {e})"[:200]}
             last["park"] = prog
             print(f"{t:7.1f}s {banner} | LOWERING | " + " | ".join(f"{n}: {s}" for n, s in prog.items()), flush=True)
-            if set(prog) == set(pair.names) and all(s == "parked, motors off" for s in prog.values()):
+            if set(prog) == set(used) and all(s == "parked, motors off" for s in prog.values()):
                 phase[0] = "folded"
-            elif set(prog) != set(pair.names) or any(s.startswith("fault") for s in prog.values()):
+            elif set(prog) != set(used) or any(s.startswith("fault") for s in prog.values()):
                 phase[0] = "holding"
             elif t - fold_t0 > FOLD_TIMEOUT_S:
                 last["park"] = {**prog, "time": f"not parked after {FOLD_TIMEOUT_S:g} s"}
                 phase[0] = "holding"
+        arms_are = "Both arms are" if not left_out else f"The {used[0]} arm is"
         if phase[0] == "folded":
-            print("Both arms are at rest: parked by the lab's helper, motors off.", flush=True)
+            print(f"{arms_are} at rest: parked by the lab's helper, motors off.", flush=True)
             break
         if phase[0] == "parked":
-            print("Both arms are at rest.", flush=True)
+            print(f"{arms_are} at rest.", flush=True)
             break
         if phase[0] == "holding":
             if warned != -1:
                 warned = -1
                 stops[0] = 1
-                print("COULD NOT LOWER BOTH ARMS TO REST: " + " | ".join(f"{n}: {s}" for n, s in last["park"].items())
+                print(f"COULD NOT LOWER {'BOTH ARMS' if not left_out else 'THE ' + used[0].upper() + ' ARM'} TO REST: " + " | ".join(f"{n}: {s}" for n, s in last["park"].items())
                       + (". They are held where they are. Stop again (Ctrl-C) to let them go: THEY WILL DROP." if real and not nero else
                          ". They hold where they are (the lab's helper keeps them on, or stopped them): look at them, then park them with tele.sh." if real else ""), flush=True)  # fmt: skip
             if not real or nero or stops[0] > 1:
@@ -651,7 +693,7 @@ def main(argv: list[str] | None = None) -> int:
               + (f"; RECORDING ERROR: {rec_end['error']}" if rec_end.get("error") else ""), flush=True)
     if log:
         log.close()
-    out = {"result": "stopped", "arms": a.arms, "steps": last["steps"], "ended_by": ended[0], "at_rest": phase[0] in ("parked", "folded"),
+    out = {"result": "stopped", "arms": a.arms, "arms_used": list(used), "steps": last["steps"], "ended_by": ended[0], "at_rest": phase[0] in ("parked", "folded"),
            "parked_off": phase[0] == "folded"}
     if go is not None:
         arrived = go_state["result"] in ("there", "already there")

@@ -20,6 +20,17 @@ lab_args() {
   # NERO_BACK_TO_READY=off (settings): a stick held 1.5 s does not bring the arm back to ready by itself (docs/nero_routes.md)
   case "${NERO_BACK_TO_READY:-on}" in on|off) ;; *) echo "NERO_BACK_TO_READY must be on or off"; return 2;; esac
   [ "${YAM_ROBOT:-yam}" = nero ] && [ "${NERO_BACK_TO_READY:-on}" = off ] && ARMS="$ARMS --no-back-to-ready"
+  # NERO_ARMS=right (for one session: NERO_ARMS=right scripts/teleop record nero-lab; issue #185): only the right arm is
+  # driven; the left arm gets no command at all and stays an obstacle (yam_live.py --arms-used). NERO_LEFT_AT_REST=1:
+  # the operator confirmed that the left arm is folded at rest (scripts/teleop asks while it does not report);
+  # NERO_SIM_LEFT=silent: in a simulation, the left arm does not report (its rest area is kept free)
+  case "${NERO_ARMS:-both}" in both|right) ;; *) echo "NERO_ARMS must be both or right, not '${NERO_ARMS}'"; return 2;; esac
+  if [ "${YAM_ROBOT:-yam}" = nero ] && [ "${NERO_ARMS:-both}" = right ]; then
+    ARMS="$ARMS --arms-used right"
+    [ "${NERO_LEFT_AT_REST:-0}" = 1 ] && ARMS="$ARMS --left-out-at-rest"
+    [ -z "$CONF" ] && case "${NERO_SIM_LEFT:-reports}" in reports|silent) ARMS="$ARMS --sim-left-out ${NERO_SIM_LEFT:-reports}";;
+                                                        *) echo "NERO_SIM_LEFT must be reports or silent"; return 2;; esac
+  fi
   # NERO_GRIPPER_GAP=<m> (settings, 0 to 0.02): the two grippers may come this close (a tube handed from one to the other);
   # the rest of the arms keep the speed level's clearance. Unset: the fingertips 1 cm, the other parts the clearance
   if [ "${YAM_ROBOT:-yam}" = nero ] && [ -n "${NERO_GRIPPER_GAP:-}" ]; then

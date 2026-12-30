@@ -273,6 +273,7 @@ class Station:
                                  "preview": p.name if p.is_file() else "", "preview_bytes": p.stat().st_size if p.is_file() else 0})
             out.append({"name": e.name, "videos": vids, "seconds": meta.get("duration_s"), "outcome": meta.get("outcome", ""),
                         "closed_by": meta.get("closed_by", ""), "problems": meta.get("problems") or [],
+                        "arms": list(meta.get("active_arms") or ["left", "right"]),
                         "raw": any(e.glob("cam_*.mjpeg"))})
         return out
 
@@ -712,6 +713,8 @@ def session_page(stn: Station, s: str, sdir: Path, reviewer: str | None = None, 
         info = [_dur(e["seconds"])]
         if e["closed_by"]:
             info.append(f"ended by {html.escape(e['closed_by'])}")
+        if len(e.get("arms") or []) == 1:  # a session that left an arm out (#185): the other arm's values are not valid
+            info.append(f"<b>{html.escape(e['arms'][0].upper())} ARM ONLY</b>")
         if e["problems"]:
             info.append(f"<span class='warn'>problems: {html.escape('; '.join(map(str, e['problems']))[:300])}</span>")
         if e["videos"]:

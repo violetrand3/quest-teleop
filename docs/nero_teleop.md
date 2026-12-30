@@ -185,6 +185,38 @@ discards it; the demos are in ~/nero-teleop/episodes/<session>/ on the lab PC (c
   stops both arms) is a guess for the NERO. Measured at 7.5 cm/s (2026-12-07, two sessions): the arms trail their
   commands by 80-120 ms, median 0.5-1.5 deg, at most 5 deg.
 
+## One arm only (NERO_ARMS=right)
+
+For a session while the left arm is broken or without power (issue #185). Put it before the command, at the NERO PC
+(or on a PC with ssh access to it); it holds for that one session and changes nothing for the next:
+
+```
+NERO_ARMS=right scripts/teleop record nero-lab     # or: try nero-lab, nero-try, nero-record, nero-go right <spot>|home
+```
+
+Without it nothing changes. With it:
+
+- The left arm gets no request at all: not on, engage, target, grip, hold, goto, clear or park. Not at the start, not at
+  the end (Ctrl-C, scripts/teleop stop, a lost link), not on a fault, and not from a thumbstick (the left one does
+  nothing). Only the right arm is switched on, brought to ready, driven and parked. nero-go refuses the left arm.
+- Before the questions, the left arm may be silent (no CAN feedback, or no power), off (motors off) or faulty. If it is
+  switched on, or still folding into rest, the session does not start: park it first (`tele.sh park left`, with
+  someone at the arm), or take its power off when it is folded at rest. The right arm gets every check, as before.
+- The left arm stays an obstacle. While it reports, the right arm keeps its clearance from where the left arm really
+  is. While it is silent, its last reading is not trusted and it is not taken to be at ready: the right arm keeps clear
+  of a fixed box around its folded rest pose (its first joint turned up to 20 degrees either way, plus 5 cm). The start
+  then asks the operator to confirm that the left arm is folded at rest. If it stops reporting during a session, the
+  right arm stops (latched) until Enter; from then on the box is kept clear.
+- The left controller is not read. The headset, the PC strip, the terminal and the start's questions say RIGHT ARM
+  ONLY. A stop is acknowledged with Enter in the terminal (X+Y is on the left controller, so it does nothing).
+- Recordings: each demo's meta.json has `"active_arms": ["right"]`, and in steps.jsonl the left arm's entry is
+  `"valid": false` with all its values null (never made-up numbers). The demos page shows RIGHT ARM ONLY on those
+  demos. `scripts/teleop export` puts only the right arm in observation.state and action (8 numbers, `right_...`), and
+  refuses to mix one-arm and two-arm demos in one dataset: export them separately.
+- Not through the station's server: `--remote` and a start from the demos page refuse it (the server would start both
+  arms). In simulation, `NERO_ARMS=right scripts/teleop nero-sim` runs it with a simulated left arm at rest;
+  `NERO_SIM_LEFT=silent` also makes it silent (its box kept clear).
+
 ## The cameras (step 2)
 
 As the YAM's `YAM_HEADSET=web` with `YAM_STEREO=depth` (docs/yam_teleop.md, "A 3D scene"): the headset's browser shows

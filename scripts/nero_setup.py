@@ -46,6 +46,19 @@ ARMS = (LEFT, RIGHT)
 READY_LOW = [math.radians(v) for v in (0.9, 24.6, -1.3, 87.1, -8.3, -21.2, 66.6)]
 READY = [0.015708, 0.157963, -0.022689, 1.399296, -0.144862, -0.37001, 1.162389]  # deg: 0.9, 9.1, -1.3, 80.2, -8.3, -21.2, 66.6
 
+# Each arm's folded rest pose, where the lab's helper parks it (RoboCore's places/nero_lab/real.json, `rest`: the
+# firmware's reading after switch-off, 1 Dec 2026; within 0.02 rad of the model's joints). A session that leaves an arm
+# out (NERO_ARMS=right, issue #185) keeps the other arm clear of the space around this pose while that arm does not
+# report where it is (nero_sim, BLOCK_MARGIN).
+REST = {"left": [-0.2443, -1.7506, -0.014, 2.2044, -0.0401, 0.0401, 1.6982],
+        "right": [-0.2635, -1.761, -0.0768, 2.2148, 0.0646, -0.0785, 1.6982]}
+# The blocked area of an arm left out that does not report: a box around its parts at REST, with joint 1 turned this far
+# either way (a parked arm pushed by hand turns most easily there), and BLOCK_MARGIN more on every side
+BLOCK_J1_SWING = math.radians(20.0)
+BLOCK_MARGIN = 0.05  # m
+# The sessions that leave an arm out: NERO_ARMS (scripts/teleop) -> yam_live.py --arms-used
+ARMS_USED = {"both": ("left", "right"), "right": ("right",)}
+
 # Speed levels, named by the tool's top speed in cm/s: (tool m/s, turn deg/s, joint rad/s, gripper opening/s,
 # clearance m). The real arms' helper (RoboCore's nero_side.py) walks every joint at no more than 0.35 rad/s
 # (NERO_VMAX, 20 deg/s) as the lab starts it: above that a command only runs ahead of the arm, so the levels 5 and 7.5
