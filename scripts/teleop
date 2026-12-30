@@ -1023,7 +1023,7 @@ SETUP
 $pre"
     echo
     [ "$1" = nero-record ] && echo && echo "Demos are recorded on the NERO PC (episodes/<session>/): right thumb A starts one and saves it, B discards it."
-    [ -n "$NERO_ONLY" ] && echo "RIGHT ARM ONLY (NERO_ARMS=right): the left arm gets no command at all (not switched on, moved or parked, now or at the end), and the left controller is not used."
+    [ -n "$NERO_ONLY" ] && echo "RIGHT ARM ONLY (NERO_ARMS=right): the left arm gets no command at all (not switched on, moved or parked, now or at the end); the left controller drives nothing (X+Y held on it only acknowledges a stop)."
     echo "THE NERO $([ -n "$NERO_ONLY" ] && echo "RIGHT ARM" || echo ARMS) WILL MOVE: $([ -n "$NERO_ONLY" ] && echo "the right arm only" || echo "both arms"), at speed level ${YAM_SPEED:-7.5} (the tool at most ${YAM_SPEED:-7.5} cm/s, every joint at most $(case "${YAM_SPEED:-7.5}" in 15) echo 40;; 10) echo 29;; *) echo 20;; esac) deg/s), hand scale ${YAM_SCALE:-0.667}, until Ctrl-C."
     if [ -n "$NERO_ONLY" ] && [ "${NERO_END:-park}" = park ]; then
       END_SAYS="Ending (Ctrl-C, scripts/teleop stop, a lost connection, a fault) brings the right arm back to ready, then the lab's helper folds it into rest (10 deg/s) and switches it off, as tele.sh park right does. The left arm stays as it is."
@@ -1045,11 +1045,11 @@ $pre"
     echo "  - someone is at the arms RIGHT NOW, agrees, and has the e-stop in reach"
     echo "  - the way from where the arms are to ready is clear, and so is the desk around them"
     echo "  - nothing else will command the NERO arms (RoboCore's stack is down: tele.sh down; no other session or agent)"
-    echo "  - you face the wall, the way the arms work; $([ -n "$NERO_ONLY" ] && echo "the right controller is on" || echo "both controllers are on")"
+    echo "  - you face the wall, the way the arms work; $([ -n "$NERO_ONLY" ] && echo "both controllers are on (the left one only for X+Y)" || echo "both controllers are on")"
     echo "  - $AFTER"
     [ "$1" = nero-record ] && [ "$SERVER_START" = 0 ] && ask_operator
     WHICH="both real NERO arms"; [ -n "$NERO_ONLY" ] && WHICH="RIGHT ARM ONLY (NERO_ARMS=right): the real right NERO arm only, the left arm getting no command at all,"
-    CONFIRM_TEXT="Operator ${OPERATOR_NAME:+$OPERATOR_NAME as }$(id -un)@$(hostname -s) at the terminal prompt of scripts/teleop $1 on $(date '+%Y-%m-%d %H:%M:%S %Z'): $WHICH through the lab's arm helper, speed level ${YAM_SPEED:-7.5} cm/s, hand scale ${YAM_SCALE:-0.667}, until Ctrl-C. Shown as conditions that must all be true: someone is at the arms right now, agrees, and has the e-stop in reach; starting switches on $([ -n "$NERO_ONLY" ] && echo "the right arm if it is off and brings it" || echo "any arm that is off and brings both arms") to ready$([ -n "$NERO_ONLY" ] || echo ", left then right"), at 20 deg/s; the way there and the desk around the arms are clear; nothing else will command the NERO arms (RoboCore's stack is down); the operator faces the wall, $([ -n "$NERO_ONLY" ] && echo "the right controller" || echo "both controllers") on; $AFTER. $END_SAYS"
+    CONFIRM_TEXT="Operator ${OPERATOR_NAME:+$OPERATOR_NAME as }$(id -un)@$(hostname -s) at the terminal prompt of scripts/teleop $1 on $(date '+%Y-%m-%d %H:%M:%S %Z'): $WHICH through the lab's arm helper, speed level ${YAM_SPEED:-7.5} cm/s, hand scale ${YAM_SCALE:-0.667}, until Ctrl-C. Shown as conditions that must all be true: someone is at the arms right now, agrees, and has the e-stop in reach; starting switches on $([ -n "$NERO_ONLY" ] && echo "the right arm if it is off and brings it" || echo "any arm that is off and brings both arms") to ready$([ -n "$NERO_ONLY" ] || echo ", left then right"), at 20 deg/s; the way there and the desk around the arms are clear; nothing else will command the NERO arms (RoboCore's stack is down); the operator faces the wall, both controllers on$([ -n "$NERO_ONLY" ] && echo " (the left one only for X+Y)"); $AFTER. $END_SAYS"
     if [ "$SERVER_START" = 1 ]; then   # what the server wrote: who asked, from where, and who confirmed it at the rig
       CONFIRM_TEXT=$(tr -d '\000-\010\013-\037' < "$TELEOP_CONFIRM_FILE"); echo "Confirmed at the rig: $CONFIRM_TEXT"
     else

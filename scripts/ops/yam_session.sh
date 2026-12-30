@@ -237,7 +237,7 @@ elif [ -z "$CONF" ]; then  # simulation without it: the arms move only in that 3
   command -v xdg-open > /dev/null && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && ( setsid xdg-open "http://127.0.0.1:$VIEW_PORT/" > /dev/null 2>&1 < /dev/null & )
 fi
 msg "Each hand: hold the side grip (middle finger) to move its arm, release to stop; while the grip is held, the index trigger closes its gripper (as on the xArm)."
-if [ -n "$ONLY" ]; then msg "RIGHT ARM ONLY: right controller -> right arm. The left arm gets no command and the left controller is not used. Ctrl-C ends; Enter acknowledges a latched problem (X+Y does not)."
+if [ -n "$ONLY" ]; then msg "RIGHT ARM ONLY: right controller -> right arm. The left arm gets no command; keep the left controller on: X+Y held on it (or Enter) acknowledges a stop, nothing else. Ctrl-C ends."
 else msg "Left controller -> left arm, right controller -> right arm (switch the left controller on too). Ctrl-C ends; Enter acknowledges a latched problem."; fi
 [ "$REC" = 1 ] && msg "Demos: right thumb A starts one and, pressed again, saves it; B discards the one in progress."
 # Says here (and in front of the headset's strip) when its battery is low, and when it has stopped sending

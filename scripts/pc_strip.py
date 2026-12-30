@@ -304,7 +304,7 @@ function show(d) {
   if (d.phase === "ended") over("ended", "SESSION ENDED", d.ended, d.name);
   else if (d.phase === "ending") over("ending", "ENDING", "The arms are going to rest. Stay near the arms.", d.name);
   else if (d.phase === "starting") over("start", "STARTING", "Put the headset on and press Start on its page. Then hang it around your neck.", d.name);
-  else if (fault.length) over("stop", "STOPPED", st.only ? "The " + st.only + " arm holds where it is. Look at the arms, then press Enter in the session's terminal."
+  else if (fault.length) over("stop", "STOPPED", st.only ? "The " + st.only + " arm holds where it is. Look at the arms, then hold X + Y on the left controller for 1.5 s."
                                : "Both arms hold where they are. Look at the arms, then hold X + Y on the left controller for 1.5 s.",
                                fault.map((h) => h.notes).filter(Boolean)[0] || "");
   else over(null);

@@ -207,8 +207,9 @@ Without it nothing changes. With it:
   of a fixed box around its folded rest pose (its first joint turned up to 20 degrees either way, plus 5 cm). The start
   then asks the operator to confirm that the left arm is folded at rest. If it stops reporting during a session, the
   right arm stops (latched) until Enter; from then on the box is kept clear.
-- The left controller is not read. The headset, the PC strip, the terminal and the start's questions say RIGHT ARM
-  ONLY. A stop is acknowledged with Enter in the terminal (X+Y is on the left controller, so it does nothing).
+- The left controller drives nothing: only X+Y held on it acknowledges a stop, as Enter in the terminal does (the
+  operator is away from the PC in the headset). The headset, the PC strip, the terminal and the start's questions say
+  RIGHT ARM ONLY.
 - Recordings: each demo's meta.json has `"active_arms": ["right"]`, and in steps.jsonl the left arm's entry is
   `"valid": false` with all its values null (never made-up numbers). The demos page shows RIGHT ARM ONLY on those
   demos. `scripts/teleop export` puts only the right arm in observation.state and action (8 numbers, `right_...`), and

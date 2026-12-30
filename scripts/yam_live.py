@@ -28,7 +28,7 @@ SIGUSR1 (Enter in the operator's terminal), or X and Y held together on the left
 (yam_teleop.ControllerAck), acknowledges latched hand problems (e.g. a headset reference change) and a
 stopped-arms fault: the arms keep holding; a hand is released and pressed again to move its arm.
 --arms-used right (the NERO, NERO_ARMS=right; issue #185): only the right arm is driven. The left arm gets no request at
-all (nero_real.py), the left controller is not read (X+Y does not acknowledge: Enter does), the status line starts with
+all (nero_real.py), the left controller drives nothing (only X+Y held acknowledges a stop, as Enter), the status line starts with
 RIGHT ARM ONLY, and demos record the left arm's values as not valid. The left arm may be off, faulty or silent; it stays
 an obstacle where it is measured, or, while silent, the box around its rest pose (--left-out-at-rest: the operator
 confirmed that it is folded at rest; a left arm that stops reporting during the session stops the right arm until Enter).
@@ -373,7 +373,7 @@ def main(argv: list[str] | None = None) -> int:
                             "btn_a": None if rs is None else rs.a, "btn_b": None if rs is None else rs.b})  # fmt: skip
         last_t[0] = now
     closing, ack = threading.Event(), threading.Event()
-    button_ack = ControllerAck()  # X+Y held on the left controller: as Enter (not when the left arm is left out: not read)
+    button_ack = ControllerAck()  # X+Y held on the left controller: as Enter (also when the left arm is left out: only these two buttons)
     stops = [0]
     phase = ["teleop"]  # teleop -> (ending -> returning: arms at a saved spot go home along its route) -> parking -> parked, or -> holding
     last: dict[str, Any] = {"reports": None, "connected": False, "steps": 0, "park": {}}
@@ -414,10 +414,12 @@ def main(argv: list[str] | None = None) -> int:
                     phase[0] = "done"
                 elif phase[0] == "teleop":
                     views = channel.hand_views()
-                    views = {h: (None if h in left_out else v) for h, v in views.items()}  # a left-out arm's controller is not read
+                    # X+Y held on the left controller acknowledges a stop, as Enter does, also in a RIGHT ARM ONLY session: the
+                    # operator is away from the PC in the headset. Nothing else of a left-out arm's controller is read.
                     if button_ack.update(views["left"].sample if views.get("left") is not None else None, now):
                         print("X+Y held on the left controller: acknowledging, as Enter does", flush=True)
                         ack.set()
+                    views = {h: (None if h in left_out else v) for h, v in views.items()}  # a left-out arm's controller drives nothing
                     if ack.is_set():
                         ack.clear()
                         hf = pair.helper_faults(need_engaged=False) if real and nero else {}
@@ -530,7 +532,7 @@ def main(argv: list[str] | None = None) -> int:
     for th in threads:
         th.start()
     hands_say = ("Left hand -> left arm, right hand -> right arm." if not left_out else
-                 f"{only}: right hand -> right arm; the left arm and the left controller are not used (Enter acknowledges, not X+Y).")
+                 f"{only}: right hand -> right arm; the left arm is not used and the left controller only acknowledges a stop (X+Y, or Enter).")
     print(f"{banner}. Listening on 127.0.0.1:{server.port}; view on 127.0.0.1:{a.view_port}. {hands_say}", flush=True)
     last_link, park_t0, warned, fold_t0, ret_t0, ever_linked = 0.0, None, 0, 0.0, None, False
     while True:

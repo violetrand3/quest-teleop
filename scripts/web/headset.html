@@ -383,7 +383,7 @@ function drawStatus() {
   g.fillStyle = "#fff"; g.font = "600 34px system-ui, sans-serif"; g.textBaseline = "top";
   const now = performance.now();
   const cams = panels.map((p) => p.key + (now - p.lastMs < 1500 ? "" : " (no picture)")).join("   ");
-  g.fillText((linkUp ? "" : "NOT CONNECTED to the PC.   ") + (only ? only + " ARM ONLY.   " : "") + (stopped ? "STOPPED: when it is safe, press Enter on the PC" + (only ? "" : " or hold X+Y") :
+  g.fillText((linkUp ? "" : "NOT CONNECTED to the PC.   ") + (only ? only + " ARM ONLY.   " : "") + (stopped ? "STOPPED: when it is safe, press Enter on the PC or hold X+Y" :
     twisted ? `${twisted.toUpperCase().replace(",", " AND ")} ELBOW TWISTED: turn the gripper back, bring the arm toward ready` : cams), 20, 14);
   g.font = "26px system-ui, sans-serif"; g.fillStyle = "#cde";
   const words = statusText.split(" "); let line = "", y = 62;
