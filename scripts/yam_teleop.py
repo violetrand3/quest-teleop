@@ -136,6 +136,8 @@ class YamTeleop:
         notes: dict[str, list[str]] = {h: [] for h in self.names}
         grip_state: dict[str, str] = {}
         for h in self.names:
+            if h not in self.control.active:  # an arm left out of the session (#185): its controller is not read at all
+                continue
             e, v = self.eng[h], views.get(h)
             s = None if v is None else v.sample
             if e.state == ACTIVE:
@@ -176,6 +178,9 @@ class YamTeleop:
         out = {}
         for h in self.names:
             r = reports[h]
+            if h not in self.control.active:
+                out[h] = HandReport("OFF", r.state, "not used", [f"the {h} arm and the {h} controller are not used in this session"])
+                continue
             if self.eng[h].state == ACTIVE and not self.control.engaged[h]:  # the control let this arm go
                 self.eng[h].disengage("; ".join(r.notes) or r.state, False)
             extra = []
@@ -190,7 +195,7 @@ class YamTeleop:
     def acknowledge(self) -> list[str]:
         """The operator's explicit acknowledgement of latched hand problems and of a stopped-arms fault (never
         engages anything: a hand must still be released and pressed again)."""
-        out = [f"{h}: {self.eng[h].acknowledge()[1]}" for h in self.names]
+        out = [f"{h}: {self.eng[h].acknowledge()[1]}" for h in self.names if h in self.control.active]
         cleared = self.control.clear_fault()
         return out + ([cleared] if cleared else [])
 

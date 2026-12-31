@@ -455,6 +455,19 @@ def run_on(st: stations.Station, argv: list[str]) -> tuple[bool, str]:
     return r.returncode == 0, r.stdout if r.returncode == 0 else (r.stderr.strip().splitlines() or ["?"])[-1]
 
 
+# Why the NERO arm helper hears nothing from an arm: its state's "link" (helpers before 29 Dec 2026 send none).
+# link -> (what, what to do)
+NERO_SILENT = {
+    "": ("it does not report (no CAN feedback)", "look at its power and cable"),
+    "no adapter": ("its USB-CAN adapter is not found on the PC (unplugged?); the helper keeps looking for it",
+                   "look at the adapter's USB plug and cable at the PC"),
+    "adapter link down": ("its USB-CAN adapter is there, but its CAN link is down",
+                          "unplug the adapter and plug it in again (the PC brings it up)"),
+    "could not open": ("its USB-CAN adapter is there, but the helper could not open it", "tele.sh status"),
+    "arm silent": ("its USB-CAN adapter is there, but the arm does not answer", "look at the arm's power and its CAN cable"),
+}
+
+
 def nero_arms(state: dict, session_running: bool) -> list[Check]:
     """the arm helper's state ({"op": "state"}) in plain words"""
     if state.get("error") == "nohelper":
@@ -468,7 +481,8 @@ def nero_arms(state: dict, session_running: bool) -> list[Check]:
         if a is None:
             out.append(Check("fix", f"the helper has no {n} arm", "someone at the lab: tele.sh status"))
         elif a.get("phase") == "nocan":
-            out.append(Check("fix", f"the {n} arm does not report (no CAN feedback)", "someone at the lab looks at its power and cable"))
+            what, fix = NERO_SILENT.get(a.get("link", ""), NERO_SILENT[""])
+            out.append(Check("fix", f"the {n} arm: {what}", f"someone at the lab: {fix}"))
         elif a.get("fault"):
             out.append(Check("fix", f"the {n} arm has a fault ({a['fault']})", f"someone at the lab looks at it, then: tele.sh clear {n}"))
         elif a.get("parking"):
@@ -1406,6 +1420,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{st.name} ({stations.ROBOTS[st.robot]}) has no '{mode}'. It has: "
               f"{', '.join(m for m, c in LEGACY[st.robot].items() if c)}.", file=sys.stderr)
         return 2
+    # a simulation-only station (REAL_ARMS=no in its file, issue #179): nothing on real arms there
+    if mode in ("try", "record") and not st.problem and settings_vars(st.name).get("REAL_ARMS", "yes") == "no":
+        print(f"{st.name} is a simulation-only station: it has no real arms. Practise there instead: "
+              f"scripts/teleop practice {st.name} <exercise>", file=sys.stderr)
+        return 2
     # the real arms from a PC without ssh access (issue #119): the station runs its own released version and checks it
     # there (scripts/teleop's server mode, issue #117), so this PC's checkout is not held to the release branch
     if mode in ("try", "record") and st.robot == "nero" and not st.problem and (remote or (operator_key(st.name) and not ssh_works(st))):
@@ -1429,8 +1448,10 @@ def main(argv: list[str] | None = None) -> int:
     adb = find_adb()
     checks += check_headset(adb)
     dropped, rec_cams = [], []
-    if mode != "sim":  # practice in simulation does not use the real arms or cameras
-        settings = settings_vars(st.name)
+    settings = settings_vars(st.name) if mode != "sim" else {}
+    if settings.get("REAL_ARMS", "yes") == "no":  # a simulation-only station (issue #179): no arms or cameras to look at
+        checks.append(Check("ok", "a simulation-only station: no arms or cameras to check"))
+    elif mode != "sim":  # practice in simulation does not use the real arms or cameras
         checks += check_robot(st, s, settings)
         cam_checks, dropped = check_cameras(st, s, settings, mode)
         checks += cam_checks

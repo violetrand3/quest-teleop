@@ -212,12 +212,13 @@ class Station:
         self.bookings = Bookings(self.dir)  # time slots on this station (issue #22)
         self.remote_file = self.dir / "logs" / "remote_session.json"  # the session run through this server (#85, #86)
         self.title, self.robot, self.lab_checkout = name, "", "quest-xarm-teleop"
+        self.real_arms = "yes"  # REAL_ARMS=no in the station file: a simulation-only station (issue #179)
         f = self.dir / "config" / "stations" / f"{name}.conf"
         if not f.exists():  # a copy installed before stations existed: this program's own checkout
             f = Path(__file__).resolve().parents[1] / "config" / "stations" / f"{name}.conf"
         if f.exists():
             for line in f.read_text().splitlines():
-                m = re.match(r'^(TITLE|ROBOT|LAB_CHECKOUT)=("?)(.*?)\2\s*(#.*)?$', line.strip())
+                m = re.match(r'^(TITLE|ROBOT|LAB_CHECKOUT|REAL_ARMS)=("?)(.*?)\2\s*(#.*)?$', line.strip())
                 if m:
                     setattr(self, m.group(1).lower(), m.group(3))
 
@@ -272,6 +273,7 @@ class Station:
                                  "preview": p.name if p.is_file() else "", "preview_bytes": p.stat().st_size if p.is_file() else 0})
             out.append({"name": e.name, "videos": vids, "seconds": meta.get("duration_s"), "outcome": meta.get("outcome", ""),
                         "closed_by": meta.get("closed_by", ""), "problems": meta.get("problems") or [],
+                        "arms": list(meta.get("active_arms") or ["left", "right"]),
                         "raw": any(e.glob("cam_*.mjpeg"))})
         return out
 
@@ -393,6 +395,8 @@ class Station:
         trainer; it waits for someone at the station PC to confirm (scripts/teleop rig). (HTTP status, answer)"""
         if self.robot != "nero":
             return 400, {"error": "the real arms through the station's server are for NERO stations for now"}
+        if self.real_arms == "no":
+            return 400, {"error": f"{self.name} is a simulation-only station: it has no real arms (scripts/teleop practice)"}
         if kind not in ("try", "record"):
             return 400, {"error": "kind is try or record"}
         if (other := self.booked_by_other(operator)):
@@ -709,6 +713,8 @@ def session_page(stn: Station, s: str, sdir: Path, reviewer: str | None = None, 
         info = [_dur(e["seconds"])]
         if e["closed_by"]:
             info.append(f"ended by {html.escape(e['closed_by'])}")
+        if len(e.get("arms") or []) == 1:  # a session that left an arm out (#185): the other arm's values are not valid
+            info.append(f"<b>{html.escape(e['arms'][0].upper())} ARM ONLY</b>")
         if e["problems"]:
             info.append(f"<span class='warn'>problems: {html.escape('; '.join(map(str, e['problems']))[:300])}</span>")
         if e["videos"]:

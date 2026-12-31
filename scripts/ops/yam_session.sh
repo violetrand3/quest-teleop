@@ -15,6 +15,9 @@ ROBOT=YAM; ENDWAIT=120   # the robot's name in what is said; half-seconds to wai
 H=$LAB_HOST; D=${TELEOP_DATA_DIR:-$P/data/sessions}; R=$P/run; N=$1; CONF=${2:-}; REC=$([ "${3:-}" = rec ] && echo 1 || echo 0); L=$LAB_DIR/logs
 YAM_RECORD_CAMS=${YAM_RECORD_CAMS:-rs_color}   # cameras saved with every demo (settings): rs_color, rs_depth, left_wrist, right_wrist, zed
 . "$P/scripts/ops/lab_args.sh"; lab_args || exit 2   # KIND and ARMS (the same for a session the station's server starts)
+# NERO_ARMS=right (issue #185): one arm only; what is said here says so
+ONLY=""; BOTH="Both arms"; BOTHL="both arms"
+[ "${YAM_ROBOT:-yam}" = nero ] && [ "${NERO_ARMS:-both}" = right ] && { ONLY=right; BOTH="The right arm"; BOTHL="the right arm"; KIND="$KIND, RIGHT ARM ONLY"; }
 LAB_PY=${YAM_PYTHON:-/home/dev/yam/i2rt/.venv/bin/python}   # I2RT's environment on the lab host
 LINK_PORT=18766; VIEW_PORT=18767                               # this PC; the lab program listens on 28766 / 28767
 . "$P/scripts/ops/local_mode.sh"; local_ports                  # at the lab host itself: no SSH, no tunnels, the programs' own ports
@@ -47,7 +50,7 @@ lab_follow() { bg_exec ssh "${SSHO[@]}" "$H" "tail -n +1 $([ "$LOCAL" = 1 ] && e
 lab_running() { ssh "${SSHO[@]}" "$H" "ps -o args= -p \$(cat ~/$L/yam_pid_$N 2>/dev/null) 2>/dev/null | grep -q yam_live.py"; }
 lab_enter() { ssh "${SSHO[@]}" "$H" "kill -USR1 \$(cat ~/$L/yam_pid_$N)"; }
 lab_stop() { ssh "${SSHO[@]}" "$H" "grep -q '^ENDING:' ~/$L/yam_$N.console.txt || kill -INT \$(cat ~/$L/yam_pid_$N) 2>/dev/null"; }
-lab_end_lines() { ssh "${SSHO[@]}" "$H" "for i in \$(seq 1 $ENDWAIT); do grep -q '^{\"result\"\|^COULD NOT LOWER' ~/$L/yam_$N.console.txt && break; sleep 0.5; done; grep '^Both arms are at rest\|^COULD NOT LOWER\|^demos:\|^{\"result\"' ~/$L/yam_$N.console.txt"; }
+lab_end_lines() { ssh "${SSHO[@]}" "$H" "for i in \$(seq 1 $ENDWAIT); do grep -q '^{\"result\"\|^COULD NOT LOWER' ~/$L/yam_$N.console.txt && break; sleep 0.5; done; grep '^Both arms are at rest\|^The right arm is at rest\|^COULD NOT LOWER\|^demos:\|^{\"result\"' ~/$L/yam_$N.console.txt"; }
 # A terminal session (-tt, running "sleep infinity") and not -N: only then does ssh send each small message at once.
 # Over -N it held every hand record back until the one before it was confirmed (TCP's Nagle rule on ssh's own
 # connection): the arms got each command about 95 ms late, on top of the network (measured 2026-11-26: round trip
@@ -86,7 +89,7 @@ finish() {   # $1 = notstarted: the lab program exited at start-up, so there is 
     python3 "$P/scripts/headset_power.py" release --serial "$S"
     return
   fi
-  msg "Lowering both arms to rest and ending ..."
+  msg "Lowering $BOTHL to rest and ending ..."
   # One stop signal, and none if the program is already ending by itself: a second one, while the arms are held
   # because lowering could not finish, lets them go (they drop). That stays the operator's decision (scripts/teleop stop).
   # Sent before the sender stops, so the lab program ends on the operator's stop, not on a lost connection.
@@ -95,8 +98,9 @@ finish() {   # $1 = notstarted: the lab program exited at start-up, so there is 
   sed -i "s/$S/[REDACTED]/g" "$D/yam_tx_$N.console.txt" 2>/dev/null
   T=$(cat "$R/yam_tunnel.pid" 2>/dev/null); ps -o args= -p "$T" 2>/dev/null | grep -q -- "$TUNNEL_MARK" && kill "$T"
   lab_end_lines > "$D/yam_end_$N.txt" 2>&1
-  if grep -q '"parked_off": true' "$D/yam_end_$N.txt"; then msg "Both NERO arms are parked at rest and switched off (the lab's helper still runs: the next session switches them on and brings them to ready itself)."
-  elif grep -q '"at_rest": true' "$D/yam_end_$N.txt" && [ "${YAM_ROBOT:-yam}" = nero ] && [ -n "$CONF" ]; then msg "Both NERO arms are back at ready and hold there (still on): park them with tele.sh park left / right."
+  if [ -n "$ONLY" ] && grep -q '"parked_off": true' "$D/yam_end_$N.txt"; then msg "The right NERO arm is parked at rest and switched off; the left arm got no command (the lab's helper still runs)."
+  elif grep -q '"parked_off": true' "$D/yam_end_$N.txt"; then msg "Both NERO arms are parked at rest and switched off (the lab's helper still runs: the next session switches them on and brings them to ready itself)."
+  elif grep -q '"at_rest": true' "$D/yam_end_$N.txt" && [ "${YAM_ROBOT:-yam}" = nero ] && [ -n "$CONF" ]; then msg "$BOTH of the NERO $([ -n "$ONLY" ] && echo "is" || echo "are") back at ready and hold$([ -n "$ONLY" ] && echo "s") there (still on): park with tele.sh park $([ -n "$ONLY" ] && echo right || echo "left / right")."
   elif grep -q '"at_rest": true' "$D/yam_end_$N.txt"; then msg "Both arms are at rest and the program has ended."
   elif grep -q '^COULD NOT LOWER' "$D/yam_end_$N.txt" && [ "${YAM_ROBOT:-yam}" = nero ]; then
     msg "WARNING: $(grep -m1 '^COULD NOT LOWER' "$D/yam_end_$N.txt" | cut -c1-300)"
@@ -182,7 +186,8 @@ echo $! > "$R/yam_tunnel.pid"; for i in $(seq 1 40); do listening $LINK_PORT && 
 SRC=(--serial "$S"); STATUS="$R/yam_status_$N.txt"; echo "starting" > "$STATUS"
 # NERO_PC_STRIP=on (settings): the headset's strip, big and full screen on this PC's screen, for an operator who works
 # with the naked eye, the headset hung around the neck (scripts/pc_strip.py: it only reads this session's files and shows
-# them; it commands nothing). The window stays open between sessions and finds the next session by itself.
+# them; it commands nothing). The page is only served: whoever wants it opens it in their own browser (a bookmark).
+# NERO_PC_STRIP_OPEN=on also opens its window here; that one stays open and finds the next session by itself.
 if [ "$ROBOT" = NERO ] && [ "${NERO_PC_STRIP:-off}" = on ]; then
   STRIP_PORT=${NERO_PC_STRIP_PORT:-8795}
   STRIP_PROFILE="$R/pc_strip_browser"
@@ -192,12 +197,19 @@ if [ "$ROBOT" = NERO ] && [ "${NERO_PC_STRIP:-off}" = on ]; then
     --level "$LEVEL" --browser-profile "$STRIP_PROFILE" \
     --size "${NERO_PC_STRIP_SIZE:-100}" --parent $$ > "$D/pc_strip_$N.txt" 2>&1 < /dev/null &
   echo $! > "$R/pc_strip.pid"
-  if ! pgrep -f -- "--user-data-dir=$STRIP_PROFILE" > /dev/null && command -v brave-browser > /dev/null; then
+  if [ "${NERO_PC_STRIP_OPEN:-off}" != on ]; then :   # no window by itself (the operators asked, 2026-12-31)
+  elif ! pgrep -f -- "--user-data-dir=$STRIP_PROFILE" > /dev/null && command -v brave-browser > /dev/null; then
     ( setsid brave-browser --user-data-dir="$STRIP_PROFILE" --no-first-run --no-default-browser-check --app="http://127.0.0.1:$STRIP_PORT/" --start-maximized > /dev/null 2>&1 < /dev/null & )
-  elif ! command -v brave-browser > /dev/null && command -v xdg-open > /dev/null; then  # no Brave: the usual browser, once
+  elif ! command -v brave-browser > /dev/null && command -v firefox > /dev/null; then
+    # no Brave (2026-12-30: uninstalled at the NERO PC, and the strip never showed): its own Firefox window, full screen,
+    # once (it stays open between sessions and finds the next session by itself, as Brave's does); F11 leaves full screen
+    FF_PROFILE="$R/pc_strip_firefox"; mkdir -p "$FF_PROFILE"
+    pgrep -f -- "$FF_PROFILE" > /dev/null \
+      || ( setsid firefox --profile "$FF_PROFILE" --no-remote --kiosk "http://127.0.0.1:$STRIP_PORT/" > /dev/null 2>&1 < /dev/null & )
+  elif ! command -v brave-browser > /dev/null && command -v xdg-open > /dev/null; then  # neither: the usual browser, once
     ( setsid xdg-open "http://127.0.0.1:$STRIP_PORT/" > /dev/null 2>&1 < /dev/null & )
   fi
-  msg "The strip, full screen on this PC: http://127.0.0.1:$STRIP_PORT/  (a window like any other: minimize it, or F11 for full screen; Ctrl-C works in this terminal)"
+  msg "The strip, if you want it on this PC's screen: open http://127.0.0.1:$STRIP_PORT/ in the browser (F11 for full screen)"
 fi
 [ "$WEB" = 1 ] && SRC=(--source web --web-port "$WEB_PORT" --web-cams "http://127.0.0.1:${RELAY_LOCAL_PORT:-18091}" --web-views "${YAM_WEB_VIEWS:-}" --web-big "${YAM_WEB_BIG:-}" --web-stereo "${YAM_WEB_STEREO:-}" --web-depth "${YAM_WEB_DEPTH:-}" --web-status "$STATUS")
 ( cd "$P/scripts" && exec python3 -u quest_pose_stream_sender.py "${SRC[@]}" --port $LINK_PORT --max-rate $CMD_HZ --ack-timeout 8 --source-log "$D/yam_src_$N.jsonl" \
@@ -233,7 +245,8 @@ elif [ -z "$CONF" ]; then  # simulation without it: the arms move only in that 3
   command -v xdg-open > /dev/null && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] && ( setsid xdg-open "http://127.0.0.1:$VIEW_PORT/" > /dev/null 2>&1 < /dev/null & )
 fi
 msg "Each hand: hold the side grip (middle finger) to move its arm, release to stop; while the grip is held, the index trigger closes its gripper (as on the xArm)."
-msg "Left controller -> left arm, right controller -> right arm (switch the left controller on too). Ctrl-C ends; Enter acknowledges a latched problem."
+if [ -n "$ONLY" ]; then msg "RIGHT ARM ONLY: right controller -> right arm. The left arm gets no command; keep the left controller on: X+Y held on it (or Enter) acknowledges a stop, nothing else. Ctrl-C ends."
+else msg "Left controller -> left arm, right controller -> right arm (switch the left controller on too). Ctrl-C ends; Enter acknowledges a latched problem."; fi
 [ "$REC" = 1 ] && msg "Demos: right thumb A starts one and, pressed again, saves it; B discards the one in progress."
 # Says here (and in front of the headset's strip) when its battery is low, and when it has stopped sending
 : > "$BATT"; python3 -u "$P/scripts/headset_power.py" watch --serial "$S" --src-log "$D/yam_src_$N.jsonl" --strip "$BATT" --level-file "$LEVEL" $([ -n "$CONF" ] && echo --real) &
@@ -262,7 +275,7 @@ while true; do
   # A latched stop: the hands' state says "fault" until Enter. Said once, plainly (the status line is long; on
   # 2026-11-19 the operator did not see "Enter clears it" at its end and kept pressing the grip).
   if printf '%s' "$now" | grep -q ' fault'; then
-    [ "$stopped" = 0 ] && { msg "STOPPED: both arms are holding where they are (the reason is in [...] above). The grip does not restart them."
+    [ "$stopped" = 0 ] && { msg "STOPPED: $BOTHL $([ -n "$ONLY" ] && echo "is" || echo "are") holding where $([ -n "$ONLY" ] && echo "it is" || echo "they are") (the reason is in [...] above). The grip does not restart $([ -n "$ONLY" ] && echo it || echo them)."
                             msg "         Look at the arms; when it is safe, press Enter here to continue."; stopped=1; }
   else stopped=0; fi
 done

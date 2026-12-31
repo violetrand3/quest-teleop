@@ -72,10 +72,12 @@ def parse_ep(text: str) -> dict:
 
 def parse_status(line: str) -> dict:
     """The lab program's status line after its robot name: input=... | left: ... | right: ... | ep=..."""
-    st = {"input": "", "left": None, "right": None, "ep": None, "twisted": []}
+    st = {"input": "", "left": None, "right": None, "ep": None, "twisted": [], "only": ""}
     for part in line.split(" | "):
         part = part.strip()
-        if part.startswith("ELBOW TWISTED "):  # an arm's elbow twisted (#164)
+        if part.endswith(" ARM ONLY") and part.split()[0] in ("LEFT", "RIGHT"):  # a session that leaves an arm out (#185)
+            st["only"] = part.split()[0].lower()
+        elif part.startswith("ELBOW TWISTED "):  # an arm's elbow twisted (#164)
             st["twisted"] = part[len("ELBOW TWISTED "):].split(",")
         elif part.startswith("input="):
             st["input"] = part[6:]
@@ -219,6 +221,7 @@ body { display: flex; flex-direction: column; padding: 1.5vh 2vw; gap: 1.5vh; }
 .hand .hint { font-size: calc(3.6vh * var(--k)); color: #fc3; }
 .hand .notes { font-size: calc(2.8vh * var(--k)); color: #888; margin-top: 0.8vh; }
 .green { color: #4f4; } .grey { color: #999; } .yellow { color: #fc3; } .red { color: #f44; } .blue { color: #6af; }
+#only { display: none; background: #fff; color: #000; font-size: calc(6.5vh * var(--k)); font-weight: 900; justify-content: center; }
 #warn { display: flex; flex-direction: column; gap: 1vh; }
 #warn div { background: #fc3; color: #000; font-size: calc(4.5vh * var(--k)); font-weight: 700; padding: 1vh 2vw; border-radius: 1vh; }
 #events { font-size: calc(2.8vh * var(--k)); color: #aaa; display: flex; justify-content: space-between; gap: 2vw; }
@@ -239,6 +242,7 @@ body { display: flex; flex-direction: column; padding: 1.5vh 2vw; gap: 1.5vh; }
 <body>
 <div id="rec" class="band idle"><span id="rect">-</span><span id="ends"></span></div>
 <div id="counts" class="band"><span>Saved <b id="saved">0</b></span><span>Discarded <i id="disc">0</i></span><span id="right"><span id="quest" class="unknown">Quest <span id="cell"><div id="fill"></div></span><span id="level">?</span></span><span id="clock"></span></span></div>
+<div id="only" class="band"></div>
 <div id="warn"></div>
 <div id="hands">
   <div class="hand"><h2>LEFT HAND</h2><div class="st" id="lst">-</div><div class="hint" id="lhint"></div><div class="notes" id="lnotes"></div></div>
@@ -255,7 +259,8 @@ function hand(h, p) {
   let st = "-", cls = "grey", hint = "", notes = "";
   if (h) {
     notes = h.notes || "";
-    if (h.state === "FAULT_LATCHED") { st = "STOPPED"; cls = "red"; }
+    if (h.state === "OFF") { st = "NOT USED"; cls = "grey"; hint = ""; notes = "this arm gets no command in this session"; }
+    else if (h.state === "FAULT_LATCHED") { st = "STOPPED"; cls = "red"; }
     else if (h.state === "STALLED") { st = "LINK STALLED"; cls = "yellow"; hint = "let go and grip again"; }
     else if (h.state === "ACTIVE") { st = "MOVING"; cls = "green"; }
     else if (h.state === "ARMED") { st = "READY"; cls = "blue"; hint = "hold the side grip to move"; }
@@ -288,6 +293,9 @@ function show(d) {
   $("level").textContent = q == null ? "?" : q + "%"; $("fill").style.width = (q || 0) + "%";
   $("warn").innerHTML = ""; for (const w of d.warnings) { const e = document.createElement("div"); e.textContent = "⚠ " + w; $("warn").appendChild(e); }
   hand(st.left, "l"); hand(st.right, "r");
+  const only = st.only || "";   // a session that leaves an arm out (#185): said large, all the time
+  $("only").style.display = only ? "flex" : "none";
+  $("only").textContent = only ? only.toUpperCase() + " ARM ONLY: the " + (only === "right" ? "left" : "right") + " arm is not used" : "";
   const ev = d.events.slice(-3).reverse();
   $("events").innerHTML = "";
   for (const [t, x] of ev) { const e = document.createElement("span"); if (t && d.now - t < 15) e.className = "new";
@@ -296,7 +304,8 @@ function show(d) {
   if (d.phase === "ended") over("ended", "SESSION ENDED", d.ended, d.name);
   else if (d.phase === "ending") over("ending", "ENDING", "The arms are going to rest. Stay near the arms.", d.name);
   else if (d.phase === "starting") over("start", "STARTING", "Put the headset on and press Start on its page. Then hang it around your neck.", d.name);
-  else if (fault.length) over("stop", "STOPPED", "Both arms hold where they are. Look at the arms, then hold X + Y on the left controller for 1.5 s.",
+  else if (fault.length) over("stop", "STOPPED", st.only ? "The " + st.only + " arm holds where it is. Look at the arms, then hold X + Y on the left controller for 1.5 s."
+                               : "Both arms hold where they are. Look at the arms, then hold X + Y on the left controller for 1.5 s.",
                                fault.map((h) => h.notes).filter(Boolean)[0] || "");
   else over(null);
 }

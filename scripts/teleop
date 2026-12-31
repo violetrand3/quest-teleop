@@ -30,6 +30,8 @@
 #   scripts/teleop nero-try           the REAL NERO arms: THEY MOVE (through the lab's arm helper; go/no-go questions first;
 #                                     the arms switched on and at ready with tele.sh first, parked with it after)
 #   scripts/teleop nero-record        nero-try recording demos (right thumb A starts / saves, B discards)
+#                                     NERO_ARMS=right before either (one session): RIGHT ARM ONLY, the left arm gets no
+#                                     command at all and stays an obstacle (docs/nero_teleop.md, One arm only)
 #   scripts/teleop nero-sim           both controllers drive the two SIMULATED NERO arms on the NERO lab's PC (no arm moves);
 #                                     the lab's cameras in the headset (the D415 as a 3D scene); the arms at http://127.0.0.1:18767/
 #   scripts/teleop nero-go ARM SPOT   the REAL NERO arm ARM (left/right) goes by itself along its saved route to SPOT, or
@@ -140,6 +142,12 @@ mkdir -p "$D" "$R"
 case "$CAMERAS" in ""|*[!a-z0-9_,]*|,*|*,|*,,*) echo "STOP: CAMERAS in the settings must be camera names separated by commas, e.g. iphone,rs_color" >&2; exit 2;; esac
 lab() { ssh -n "${SSHO[@]}" "$LAB_HOST" "$@"; }   # -n: never let ssh swallow what the operator types
 die() { echo "STOP: $*" >&2; exit 2; }
+# NERO_ARMS=right (one session: NERO_ARMS=right scripts/teleop record nero-lab; issue #185): only the right NERO arm is
+# switched on, brought to ready, driven and parked; the left arm gets no request at all (it may be off, faulty or
+# without power) and stays an obstacle. NERO_USED: the arms driven, with commas; NERO_ONLY: right, or empty.
+NERO_USED=left,right; NERO_ONLY=""
+unset NERO_LEFT_AT_REST   # set only by the operator's own answer at the start (left_out_ask), never carried in
+case "${NERO_ARMS:-both}" in both) ;; right) NERO_USED=right; NERO_ONLY=right;; *) die "NERO_ARMS must be both or right, not '${NERO_ARMS}'";; esac
 note() { echo "  - $*"; }
 for t in $([ "${TELEOP_SERVER_START:-}" = 1 ] || echo adb) $([ "$LOCAL" = 1 ] || echo ssh) rsync python3; do   # (a session the station server starts has no headset there: issue #117)
    command -v "$t" > /dev/null || die "'$t' is not installed on this PC (see docs/getting_started.md)"; done
@@ -637,8 +645,8 @@ ask() {   # ask "<question>" -> the typed answer in $ANS (spaces and stray contr
 nero_helper() {   # JOINT_SPEED: the lab's arm helper runs, and at least that fast. Starts it when it does not run; restarts it
   # faster when its joint cap is too low AND no arm's motors are on AND no session runs (then nothing can move or drop).
   # Anything else is left as it is: nero_pre then says what is wrong. Prints one line when it did something.
-  ssh "${SSHO[@]}" "$LAB_HOST" "bash -s $1" <<'SH' 2>&1 | tail -3
-need=$1; cd ~/shamir-teleop 2>/dev/null || exit 0
+  ssh "${SSHO[@]}" "$LAB_HOST" "bash -s $1 $NERO_USED" <<'SH' 2>&1 | tail -3
+need=$1; used=${2:-left,right}; cd ~/shamir-teleop 2>/dev/null || exit 0
 pid=$(cat run/nero.pid 2>/dev/null); [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || pid=""
 if [ -n "$pid" ]; then
   vmax=$(tr '\0' '\n' < /proc/$pid/environ | sed -n 's/^NERO_VMAX=//p'); vmax=${vmax:-0.35}
@@ -652,18 +660,23 @@ source .teleop-env > /dev/null 2>&1; cd ~/shamir-teleop
 export NERO_GRIP_SPEED=${NERO_GRIP_SPEED:-0.1} NERO_VMAX=0.7 NERO_SPEED_PCT=50
 [ -n "$pid" ] && python/dev/helpers.sh stop nero > /dev/null 2>&1
 python/dev/helpers.sh start nero > /dev/null 2>&1
-for i in 1 2 3 4 5 6 7 8 9 10; do sleep 1; ./tele.sh status 2>/dev/null | grep -cE '^(left|right) (ready|running)' | grep -q 2 && break; done
+# the arms the session drives report again (an arm left out, NERO_ARMS=right, may stay silent)
+for i in 1 2 3 4 5 6 7 8 9 10; do sleep 1; ./tele.sh status 2>/dev/null | grep -cE "^(${used//,/|}) (ready|running)" | grep -qx "$(echo "${used//,/ }" | wc -w)" && break; done
 echo "The lab's arm helper was $([ -n "$pid" ] && echo "restarted (its joint cap was $vmax rad/s, this speed level needs $need)" || echo started): joint cap 0.7 rad/s, motors off."
 SH
 }
 nero_pre() {   # JOINT_SPEED [spots]: read-only on the NERO PC; prints OK, or what is wrong: the lab's helper runs (at least
   # that fast), both arms report and are free of faults, nothing else would command them; with `spots`, also that no arm
   # that is on stands at a saved spot (a session's start walks an arm straight to ready, not along its route)
-  ssh "${SSHO[@]}" "$LAB_HOST" "cd ~/$LAB_DIR && $YAM_PYTHON - ${NERO_HELPER_SOCK:-~/shamir-teleop/run/piper.sock} $1 ${2:-}" <<'PY'
+  # An arm left out of the session (NERO_ARMS=right) must be off, faulty or silent; then a line "LEFT-OUT <arm> <off|fault|silent>"
+  # follows the OK (the start asks the operator to confirm a silent one is folded at rest)
+  ssh "${SSHO[@]}" "$LAB_HOST" "cd ~/$LAB_DIR && $YAM_PYTHON - ${NERO_HELPER_SOCK:-~/shamir-teleop/run/piper.sock} $1 ${2:-nospots} $NERO_USED" <<'PY'
 import math, sys
 from pathlib import Path
 sys.path.insert(0, "scripts")
-from nero_real import HelperError, HelperLink, helper_vmax, other_clients
+from nero_real import HelperError, HelperLink, helper_vmax, left_out_problem, left_out_state, other_clients
+used = sys.argv[4].split(",") if len(sys.argv) > 4 else ["left", "right"]
+notes = []
 bad = other_clients()
 need = float(sys.argv[2])
 vmax = helper_vmax()
@@ -675,6 +688,13 @@ try:
     link.close()
     for n in ("left", "right"):
         a = arms.get(n)
+        if n not in used:  # never commanded: only how it is (off, faulty, silent; not on or moving)
+            w = left_out_problem(n, a)
+            if w:
+                bad.append(w)
+            else:
+                notes.append(f"LEFT-OUT {n} {left_out_state(a)}" + (f" ({a['fault']})" if a and a.get("fault") else ""))
+            continue
         if a is None:
             bad.append(f"the helper has no {n} arm")
         elif a.get("fault"):
@@ -684,7 +704,7 @@ try:
         elif a.get("parking"):  # 2026-12-17: raised while its last park was unfinished, the helper switched it off at ready and it fell
             bad.append(f"the {n} arm is still folding into rest from the last session: wait until tele.sh status says its motors are off "
                        f"(if it does not finish: tele.sh park {n}, with someone at the arm), then start again")
-        elif len(sys.argv) > 3 and a.get("phase") == "running":
+        elif len(sys.argv) > 3 and sys.argv[3] == "spots" and a.get("phase") == "running":
             from arm_routes import AT_HOME, NEAR_JOINTS, load_routes
             from nero_setup import READY
             q = [float(v) for v in a.get("q", [])[:7]]
@@ -696,8 +716,20 @@ try:
                                f"Bring it home first: scripts/teleop nero-go {n} home")
 except (OSError, HelperError) as e:
     bad.append(str(e) + (": NERO_VMAX=0.7 NERO_SPEED_PCT=50 ~/shamir-teleop/tele.sh check" if "not running" in str(e) else ""))
-print("\n".join(bad) if bad else "OK")
+print("\n".join(bad) if bad else "\n".join(["OK"] + notes))
 PY
+}
+pre_ok() { [ "$(printf '%s\n' "$1" | head -n 1)" = OK ]; }   # nero_pre's answer: OK first, then what it says of an arm left out
+left_out_ask() {   # nero_pre's answer: an arm left out (NERO_ARMS=right) is said; a silent one must be confirmed folded at rest
+  local st; st=$(printf '%s\n' "$1" | sed -n 's/^LEFT-OUT left //p')
+  [ -n "$NERO_ONLY" ] || return 0
+  case "$st" in
+    silent*) echo "The left arm does not report where it is (no CAN feedback): the right arm will keep clear of the space around its rest pose."
+             ask_yes "Is the left arm folded at rest over its base, nothing raised and nothing near it?"
+             export NERO_LEFT_AT_REST=1;;
+    fault*) echo "The left arm has a fault ${st#fault }: it gets no command; the right arm keeps clear of it where it is.";;
+    *) echo "The left arm is off (motors off) and reports where it is: it gets no command; the right arm keeps clear of it there.";;
+  esac
 }
 headset_battery() {   # one line, with advice when it is low; never stops anything (callers have checked that there is exactly one headset)
   python3 "$P/scripts/headset_power.py" level --serial "$(adb devices | tr -d '\r' | awk 'NR>1 && $2=="device"{print $1}')"
@@ -858,7 +890,7 @@ case "${1:-}" in
           lab "p=\$(cat ~/$L/yam_pid_$y 2>/dev/null) && ps -ww -o args= -p \"\$p\" 2>/dev/null | grep -q yam_live.py && kill -INT \"\$p\""; rc=$?
           case $rc in
             0) sent=1
-               if [ "$RN" = NERO ]; then echo "stop sent to the NERO program of $y: it brings both arms back to ready and has the lab's helper park them (software stop, not the e-stop); the helper keeps holding an arm that cannot be lowered"
+               if [ "$RN" = NERO ]; then echo "stop sent to the NERO program of $y: it brings the arms it drives back to ready (a RIGHT ARM ONLY session: the right arm; the left gets no command) and has the lab's helper park them (software stop, not the e-stop); the helper keeps holding an arm that cannot be lowered"
                else echo "stop sent to the $RN program of $y: it lowers both arms to rest (software stop, not the e-stop); if it already could not lower them, this lets them go (they drop)"; fi;;
             255) echo "COULD NOT REACH the lab host (ssh failed): no stop was sent to $y. End it with Ctrl-C in the session's terminal." >&2;;
             *) echo "no running $RN program ($y)";;
@@ -956,6 +988,9 @@ SETUP
       [[ "${OPERATOR_NAME:-}" =~ ^[a-z0-9][a-z0-9_-]{0,31}$ ]] && [ -s "${TELEOP_CONFIRM_FILE:-}" ] || die "TELEOP_SERVER_START needs OPERATOR_NAME and TELEOP_CONFIRM_FILE"
       SERVER_START=1
     fi
+    # NERO_ARMS=right: started at the station PC (or over ssh to it) only; the station's server would start both arms
+    [ -n "$NERO_ONLY" ] && { [ "${TELEOP_REMOTE:-0}" = 1 ] || [ "$SERVER_START" = 1 ]; } \
+      && die "NERO_ARMS=right: a one-arm session is started at the station PC itself (or over ssh to it), not through the station's server"
     if [ "${TELEOP_REMOTE:-0}" = 1 ]; then   # from a PC without ssh access (issue #119): the station's server asks the rig,
       # then checks, brings up and starts it there with the station's settings (#117); this PC has the headset
       [ "${TELEOP_REAL:-}" = "${1#nero-}" ] || die "TELEOP_REMOTE for the real arms needs TELEOP_REAL=${1#nero-} (scripts/teleop ${1#nero-} <station>)"
@@ -984,32 +1019,42 @@ SETUP
     # operator's go, below), nothing else would command them, no arm that is on stands at a saved spot
     NEED=$(case "${YAM_SPEED:-7.5}" in 15) echo 0.70;; 10) echo 0.50;; *) echo 0.35;; esac); nero_helper "$NEED"
     pre=$(nero_pre "$NEED" spots)   # the level's joint speed (nero_setup.SPEEDS)
-    [ "$pre" = OK ] || die "not ready on the lab PC:
+    pre_ok "$pre" || die "not ready on the lab PC:
 $pre"
     echo
     [ "$1" = nero-record ] && echo && echo "Demos are recorded on the NERO PC (episodes/<session>/): right thumb A starts one and saves it, B discards it."
-    echo "THE NERO ARMS WILL MOVE: both arms, at speed level ${YAM_SPEED:-7.5} (the tool at most ${YAM_SPEED:-7.5} cm/s, every joint at most $(case "${YAM_SPEED:-7.5}" in 15) echo 40;; 10) echo 29;; *) echo 20;; esac) deg/s), hand scale ${YAM_SCALE:-0.667}, until Ctrl-C."
-    if [ "${NERO_END:-park}" = park ]; then
+    [ -n "$NERO_ONLY" ] && echo "RIGHT ARM ONLY (NERO_ARMS=right): the left arm gets no command at all (not switched on, moved or parked, now or at the end); the left controller drives nothing (X+Y held on it only acknowledges a stop)."
+    echo "THE NERO $([ -n "$NERO_ONLY" ] && echo "RIGHT ARM" || echo ARMS) WILL MOVE: $([ -n "$NERO_ONLY" ] && echo "the right arm only" || echo "both arms"), at speed level ${YAM_SPEED:-7.5} (the tool at most ${YAM_SPEED:-7.5} cm/s, every joint at most $(case "${YAM_SPEED:-7.5}" in 15) echo 40;; 10) echo 29;; *) echo 20;; esac) deg/s), hand scale ${YAM_SCALE:-0.667}, until Ctrl-C."
+    if [ -n "$NERO_ONLY" ] && [ "${NERO_END:-park}" = park ]; then
+      END_SAYS="Ending (Ctrl-C, scripts/teleop stop, a lost connection, a fault) brings the right arm back to ready, then the lab's helper folds it into rest (10 deg/s) and switches it off, as tele.sh park right does. The left arm stays as it is."
+      AFTER="someone stays at the arms until the session says the right arm is parked"
+    elif [ -n "$NERO_ONLY" ]; then
+      END_SAYS="Ending (Ctrl-C, scripts/teleop stop, a lost connection, a fault) brings the right arm back to ready; it stays switched on and holds (NERO_END=ready). The left arm stays as it is."
+      AFTER="after the session someone parks the right arm with tele.sh park right (never by switching the power off)"
+    elif [ "${NERO_END:-park}" = park ]; then
       END_SAYS="Ending (Ctrl-C, scripts/teleop stop, a lost connection, a fault) brings both arms back to ready, then the lab's helper folds them into rest (10 deg/s) and switches them off, as tele.sh park does."
       AFTER="someone stays at the arms until the session says both are parked"
     else
       END_SAYS="Ending (Ctrl-C, scripts/teleop stop, a lost connection, a fault) brings both arms back to ready; they stay switched on and hold (NERO_END=ready)."
       AFTER="after the session someone parks both arms with tele.sh park left / right (never by switching the power off)"
     fi
-    echo "Starting switches on any arm that is off and brings both arms to ready, the left one and then the right one, at 20 deg/s."
+    if [ -n "$NERO_ONLY" ]; then echo "Starting switches on the right arm if it is off and brings it to ready, at 20 deg/s."
+    else echo "Starting switches on any arm that is off and brings both arms to ready, the left one and then the right one, at 20 deg/s."; fi
     echo "$END_SAYS"
     echo "The lab's helper stops an arm on its own (and it holds) if it falls behind, loses feedback or leaves its box. All of this must be true:"
     echo "  - someone is at the arms RIGHT NOW, agrees, and has the e-stop in reach"
     echo "  - the way from where the arms are to ready is clear, and so is the desk around them"
     echo "  - nothing else will command the NERO arms (RoboCore's stack is down: tele.sh down; no other session or agent)"
-    echo "  - you face the wall, the way the arms work; both controllers are on"
+    echo "  - you face the wall, the way the arms work; $([ -n "$NERO_ONLY" ] && echo "both controllers are on (the left one only for X+Y)" || echo "both controllers are on")"
     echo "  - $AFTER"
     [ "$1" = nero-record ] && [ "$SERVER_START" = 0 ] && ask_operator
-    CONFIRM_TEXT="Operator ${OPERATOR_NAME:+$OPERATOR_NAME as }$(id -un)@$(hostname -s) at the terminal prompt of scripts/teleop $1 on $(date '+%Y-%m-%d %H:%M:%S %Z'): both real NERO arms through the lab's arm helper, speed level ${YAM_SPEED:-7.5} cm/s, hand scale ${YAM_SCALE:-0.667}, until Ctrl-C. Shown as conditions that must all be true: someone is at the arms right now, agrees, and has the e-stop in reach; starting switches on any arm that is off and brings both arms to ready, left then right, at 20 deg/s; the way there and the desk around the arms are clear; nothing else will command the NERO arms (RoboCore's stack is down); the operator faces the wall, both controllers on; $AFTER. $END_SAYS"
+    WHICH="both real NERO arms"; [ -n "$NERO_ONLY" ] && WHICH="RIGHT ARM ONLY (NERO_ARMS=right): the real right NERO arm only, the left arm getting no command at all,"
+    CONFIRM_TEXT="Operator ${OPERATOR_NAME:+$OPERATOR_NAME as }$(id -un)@$(hostname -s) at the terminal prompt of scripts/teleop $1 on $(date '+%Y-%m-%d %H:%M:%S %Z'): $WHICH through the lab's arm helper, speed level ${YAM_SPEED:-7.5} cm/s, hand scale ${YAM_SCALE:-0.667}, until Ctrl-C. Shown as conditions that must all be true: someone is at the arms right now, agrees, and has the e-stop in reach; starting switches on $([ -n "$NERO_ONLY" ] && echo "the right arm if it is off and brings it" || echo "any arm that is off and brings both arms") to ready$([ -n "$NERO_ONLY" ] || echo ", left then right"), at 20 deg/s; the way there and the desk around the arms are clear; nothing else will command the NERO arms (RoboCore's stack is down); the operator faces the wall, both controllers on$([ -n "$NERO_ONLY" ] && echo " (the left one only for X+Y)"); $AFTER. $END_SAYS"
     if [ "$SERVER_START" = 1 ]; then   # what the server wrote: who asked, from where, and who confirmed it at the rig
       CONFIRM_TEXT=$(tr -d '\000-\010\013-\037' < "$TELEOP_CONFIRM_FILE"); echo "Confirmed at the rig: $CONFIRM_TEXT"
     else
       ask_yes "Is all of this true? Start?"
+      left_out_ask "$pre"   # RIGHT ARM ONLY: how the left arm is; a silent one confirmed folded at rest (in the confirmation too)
     fi
     if [ "${NERO_CAMERAS:-1}" = 1 ]; then
       rig_status; RELOAD=0; ensure_usb_cams; ensure_rgbd; ensure_cameras 21600 "$YAM_VIEWS" "$YAM_VIEW_ARGS"; echo "Camera view: $URL$([ "$RELOAD" = 1 ] && echo '   (restarted: reload the page)')"
@@ -1018,13 +1063,14 @@ $pre"
     echo "$n" > "$R/current_yam_session"; echo "$CONFIRM_TEXT" > "$D/confirm_$n.txt"
     [ -n "${TELEOP_DRY_RUN:-}" ] && { echo "DRY RUN, nothing started: bring-up to ready, then yam_session.sh $n $D/confirm_$n.txt $([ "$1" = nero-record ] && echo rec)"; exit 0; }
     # THE ARMS MOVE: switched on if off, then each brought to ready (nero_real.bring_up: as tele.sh on / goto ready, 20 deg/s)
-    echo "Bringing the arms to ready on the lab PC ..."
-    up=$(ssh "${SSHO[@]}" "$LAB_HOST" "cd ~/$LAB_DIR && $YAM_PYTHON -u - ${NERO_HELPER_SOCK:-~/shamir-teleop/run/piper.sock}" <<'PY' | tee /dev/stderr | tail -n 1
+    echo "Bringing $([ -n "$NERO_ONLY" ] && echo "the right arm" || echo "the arms") to ready on the lab PC ..."
+    up=$(ssh "${SSHO[@]}" "$LAB_HOST" "cd ~/$LAB_DIR && $YAM_PYTHON -u - ${NERO_HELPER_SOCK:-~/shamir-teleop/run/piper.sock} $NERO_USED" <<'PY' | tee /dev/stderr | tail -n 1
 import sys
 sys.path.insert(0, "scripts")
 from nero_real import bring_up
 from nero_setup import READY
-why = bring_up(sys.argv[1], READY, log=lambda m: print("  " + m, flush=True))
+# only the arms the session drives (NERO_ARMS=right: the right one; the left arm gets no request at all)
+why = bring_up(sys.argv[1], READY, names=tuple(sys.argv[2].split(",")), log=lambda m: print("  " + m, flush=True))
 print("READY" if not why else "NOT READY: " + why, flush=True)
 PY
 )
@@ -1036,6 +1082,7 @@ Look at the arms. Nothing else was started; an arm that moved holds where it is 
   nero-go)   # THE REAL NERO ARM MOVES: one arm by itself along its saved route, to a spot or home (no headset; docs/nero_routes.md)
     arm=${2:-}; to=${3:-}
     case "$arm" in left|right) ;; *) die "usage: scripts/teleop nero-go left|right <spot>|home   (scripts/teleop nero-routes lists the saved routes)";; esac
+    [ -n "$NERO_ONLY" ] && [ "$arm" != "$NERO_ONLY" ] && die "NERO_ARMS=$NERO_ARMS: the $arm arm is left out; it gets no command"
     [[ "$to" =~ ^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$ ]] || die "usage: scripts/teleop nero-go left|right <spot>|home"
     LAB_STARTS=$YAM_STARTS; lab_check; yam_free
     ps -eo args | grep -q '[b]ash .*teleop_live_session\|[b]ash .*yam_session' && die "another session is running on this PC; end it first"
@@ -1043,24 +1090,31 @@ Look at the arms. Nothing else was started; an arm that moved holds where it is 
     lab "test -f $YAM_CELL/scene.xml" || die "RoboCore's compiled cell of the lab is not where NERO_CELL says ($YAM_CELL) on $LAB_HOST"
     [ "$to" = home ] || lab "test -f ~/$LAB_DIR/routes/nero/${arm}_$to.json" || die "no saved route to $to for the $arm arm on the NERO PC (~/$LAB_DIR/routes/nero; scripts/teleop nero-routes lists them)"
     nero_helper 0.35; pre=$(nero_pre 0.35)
-    [ "$pre" = OK ] || die "not ready on the lab PC:
+    pre_ok "$pre" || die "not ready on the lab PC:
 $pre"
     echo
     if [ "$to" = home ]; then WHAT="back home (ready) along the saved route of the spot it stands at (from near ready: straight to it)"; else WHAT="from ready to $to along its saved route"; fi
     echo "THE NERO $(echo "$arm" | tr a-z A-Z) ARM WILL MOVE by itself: $WHAT; every joint at most 20 deg/s, the tool at most 10 cm/s. Then it holds there."
-    echo "An arm that is switched off is first switched on and brought to ready (20 deg/s), as at a session's start. Both arms stay on"
-    echo "afterwards: the next nero-go or session takes them from there (tele.sh park left / right parks them). Ctrl-C stops the move where"
+    if [ -n "$NERO_ONLY" ]; then
+      echo "RIGHT ARM ONLY (NERO_ARMS=right): the left arm gets no command at all. The right arm, if it is off, is first switched on and brought"
+      echo "to ready (20 deg/s); it stays on afterwards (tele.sh park right parks it). Ctrl-C stops the move where"
+    else
+      echo "An arm that is switched off is first switched on and brought to ready (20 deg/s), as at a session's start. Both arms stay on"
+      echo "afterwards: the next nero-go or session takes them from there (tele.sh park left / right parks them). Ctrl-C stops the move where"
+    fi
     echo "the arm is. The lab's helper stops an arm on its own if it falls behind, loses feedback or leaves its box. All of this must be true:"
     echo "  - someone is at the arms RIGHT NOW, agrees, and has the e-stop in reach"
     echo "  - the route is clear: nothing was put in its way since it was recorded (the racks, the centrifuge, the mixer where they were)"
     echo "  - nothing else will command the NERO arms (RoboCore's stack is down: tele.sh down; no other session or agent)"
     CONFIRM_TEXT="Operator ${OPERATOR_NAME:+$OPERATOR_NAME as }$(id -un)@$(hostname -s) at the terminal prompt of scripts/teleop nero-go $arm $to on $(date '+%Y-%m-%d %H:%M:%S %Z'): the real NERO $arm arm by itself through the lab's arm helper, $WHAT, joints at most 20 deg/s, the tool at most 10 cm/s, then holding; an arm that is off first switched on and brought to ready. Shown as conditions that must all be true: someone is at the arms right now, agrees, and has the e-stop in reach; the route is clear (nothing put in its way since it was recorded); nothing else will command the NERO arms (RoboCore's stack is down)."
+    [ -n "$NERO_ONLY" ] && CONFIRM_TEXT="$CONFIRM_TEXT RIGHT ARM ONLY (NERO_ARMS=right): the left arm gets no command at all."
     ask_yes "Is all of this true? Move the $arm arm?"
+    left_out_ask "$pre"
     n=nerogo_$(date +%Y%m%d-%H%M%S)
     ssh "${SSHO[@]}" "$LAB_HOST" "mkdir -p ~/$LAB_DIR/logs && cat > ~/$LAB_DIR/logs/confirm_$n.txt" <<< "$CONFIRM_TEXT" || die "could not save the confirmation on the lab PC"
     [ -n "${TELEOP_DRY_RUN:-}" ] && { echo "DRY RUN, nothing started: arms that are off brought up, then yam_live.py --go $arm:$to"; exit 0; }
     # THE ARMS MOVE: an arm that is off is switched on and brought to ready (nero_real.bring_up); arms that are on stay where they are
-    up=$(ssh "${SSHO[@]}" "$LAB_HOST" "cd ~/$LAB_DIR && $YAM_PYTHON -u - ${NERO_HELPER_SOCK:-~/shamir-teleop/run/piper.sock}" <<'PY' | tee /dev/stderr | tail -n 1
+    up=$(ssh "${SSHO[@]}" "$LAB_HOST" "cd ~/$LAB_DIR && $YAM_PYTHON -u - ${NERO_HELPER_SOCK:-~/shamir-teleop/run/piper.sock} $NERO_USED" <<'PY' | tee /dev/stderr | tail -n 1
 import sys
 sys.path.insert(0, "scripts")
 from nero_real import HelperLink, bring_up
@@ -1068,7 +1122,7 @@ from nero_setup import READY
 link = HelperLink(sys.argv[1])
 arms = link.ask({"op": "state"}).get("arms") or {}
 link.close()
-off = tuple(n for n in ("left", "right") if (arms.get(n) or {}).get("phase") != "running")
+off = tuple(n for n in sys.argv[2].split(",") if (arms.get(n) or {}).get("phase") != "running")  # an arm left out: never
 why = bring_up(sys.argv[1], READY, names=off, log=lambda m: print("  " + m, flush=True)) if off else ""
 print("READY" if not why else "NOT READY: " + why, flush=True)
 PY
@@ -1076,8 +1130,9 @@ PY
     [ "$up" = READY ] || die "the arms were not brought up: ${up#NOT READY: }
 Look at the arms. Nothing else was started; an arm that moved holds where it is (the helper keeps it on)."
     echo "Moving the $arm arm ($([ "$to" = home ] && echo home || echo "to $to")) ..."
-    ssh "${SSHO[@]}" $([ -t 0 ] && [ "$LOCAL" = 0 ] && echo -t) "$LAB_HOST" "cd ~/$LAB_DIR && $YAM_PYTHON -u scripts/yam_live.py --robot nero --cell $YAM_CELL --arms real --helper-sock ${NERO_HELPER_SOCK:-~/shamir-teleop/run/piper.sock} --moves-real-arms --human-confirmation \"\$(cat logs/confirm_$n.txt)\" --routes-dir routes/nero --route-speed ${NERO_ROUTE_SPEED:-0.35} --speed 7.5 --go $arm:$to --log logs/$n.jsonl"
-    echo "Both NERO arms are on and hold where they are (the next nero-go or session takes them from there; tele.sh park left / right parks them).";;
+    ssh "${SSHO[@]}" $([ -t 0 ] && [ "$LOCAL" = 0 ] && echo -t) "$LAB_HOST" "cd ~/$LAB_DIR && $YAM_PYTHON -u scripts/yam_live.py --robot nero --cell $YAM_CELL --arms real --helper-sock ${NERO_HELPER_SOCK:-~/shamir-teleop/run/piper.sock} --moves-real-arms --human-confirmation \"\$(cat logs/confirm_$n.txt)\" --routes-dir routes/nero --route-speed ${NERO_ROUTE_SPEED:-0.35} --speed 7.5 --go $arm:$to --log logs/$n.jsonl$([ -n "$NERO_ONLY" ] && echo " --arms-used $NERO_ONLY")$([ "${NERO_LEFT_AT_REST:-0}" = 1 ] && echo " --left-out-at-rest")"
+    if [ -n "$NERO_ONLY" ]; then echo "The right NERO arm is on and holds where it is (tele.sh park right parks it); the left arm got no command."
+    else echo "Both NERO arms are on and hold where they are (the next nero-go or session takes them from there; tele.sh park left / right parks them)."; fi;;
   nero-routes)   # the routes saved on the NERO PC -> this checkout's routes/nero (docs/nero_routes.md: commit and push them to share)
     lab "ls ~/$LAB_DIR/routes/nero/*.json > /dev/null 2>&1" || die "no routes saved on the NERO PC yet (~/$LAB_DIR/routes/nero): record one in a session (docs/nero_routes.md)"
     mkdir -p "$P/routes/nero"
