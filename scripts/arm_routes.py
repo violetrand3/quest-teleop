@@ -293,6 +293,10 @@ class RouteDesk:
         self.grip_low = {n: False for n in control.arms}  # the side grip was let go since this move started
         self.events: list[dict] = []  # for the demo recorder: what the desk did, in order
 
+    def _used(self) -> tuple:
+        """The arms this session drives: an arm left out (NERO_ARMS=right, #185) has no stick, no route and no way home."""
+        return tuple(getattr(self.c, "active", self.c.arms))
+
     # -- what there is --
     def spots(self, n: str) -> list[str]:
         return self.spots_cfg + sorted(s for s in self.routes[n] if s not in self.spots_cfg)
@@ -514,7 +518,7 @@ class RouteDesk:
 
     # -- every step --
     def tick(self, views: dict, now: int) -> None:
-        for n in self.c.arms:
+        for n in self._used():
             v = views.get(n)
             s = None if v is None else v.sample
             ok = s is not None and s.available
@@ -540,7 +544,7 @@ class RouteDesk:
                 self.hold(n, now)
 
     def after_step(self, reports: dict, now: int) -> None:
-        for n in self.c.arms:
+        for n in self._used():
             if self.rec[n] is not None:
                 if self.c.fault:
                     self.rec[n] = None
@@ -555,7 +559,7 @@ class RouteDesk:
 
     def end(self, now: int) -> None:
         """The session ends: a recording is dropped, a move stops."""
-        for n in self.c.arms:
+        for n in self._used():
             if self.rec[n] is not None:
                 self.rec[n] = None
                 self._say(n, "recording dropped: the session ended", now)
@@ -564,7 +568,7 @@ class RouteDesk:
     def return_home(self, now: int) -> list[str]:
         """At the end: an arm at a spot goes back along its route (the lowering then starts at home). -> the arms sent."""
         sent = []
-        for n in self.c.arms:
+        for n in self._used():
             at = None if self.at_home(n) else self.where(n)
             if at is not None:
                 self._go(n, [self.routes[n][at].end] + self.routes[n][at].path[::-1], f"back from {at}", now)
@@ -573,7 +577,7 @@ class RouteDesk:
 
     def status(self, now: int) -> str:
         parts = []
-        for n in self.c.arms:
+        for n in self._used():
             note, until = self.note[n]
             if self.moving[n]:
                 w = self.c.auto.get(n)

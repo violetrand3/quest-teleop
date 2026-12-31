@@ -12,6 +12,10 @@ and events (k = "transition" with "arm", "old", "new"; k = "fault" with "reason"
 A stretch where an arm moved by itself (its "arm" state "auto": a saved route, or the untwist on a thumbstick click) is
 listed in the demo's meta.json as auto_moves (issue #165): which arm, what it did, and when, so that part can be cut
 out of the demo or the demo rejected. Its steps say "auto" too.
+
+An arm left out of the session (NERO_ARMS=right, issue #185) is recorded as {"valid": false} with every field null in
+every step: no value of it is made up. meta.json's active_arms names the arms whose values are valid (both: missing
+in demos recorded before 30 Dec 2026).
 """
 
 from __future__ import annotations
@@ -42,7 +46,9 @@ ARM_FIELDS = {
 STEP_FIELDS = {"t": "host monotonic clock, ns, at the start of the control step; the same clock as the camera frame times",
                "dt_ms": "time since the previous step",
                "left": "the left arm (left controller): " + "; ".join(f"{k}: {v}" for k, v in ARM_FIELDS.items()),
-               "right": "the right arm (right controller), the same fields"}  # fmt: skip
+               "right": "the right arm (right controller), the same fields",
+               "valid": "in an arm's entry, only when it is false: the arm was left out of this session (meta.json active_arms); "
+                        "every other field of it is null"}  # fmt: skip
 
 
 class YamEpisodeRecorder(EpisodeRecorder):
@@ -51,13 +57,16 @@ class YamEpisodeRecorder(EpisodeRecorder):
     @staticmethod
     def _row(rec: dict, extra: dict | None) -> dict:
         arms = rec.get("arms") or {}
-        return {"t": rec["t"], "dt_ms": rec.get("dt_ms"), **{n: {k: a.get(k) for k in ARM_FIELDS} for n, a in arms.items()}}
+        return {"t": rec["t"], "dt_ms": rec.get("dt_ms"),
+                **{n: ({"valid": False, **{k: None for k in ARM_FIELDS}} if a.get("valid") is False else {k: a.get(k) for k in ARM_FIELDS})
+                   for n, a in arms.items()}}
 
     @staticmethod
     def _count(ep: dict, row: dict, rec: dict) -> None:
         """meta.json's statistics for two arms: following time while either arm follows, tool travel of both
         arms together (mm), the gripper range of both (percent closed, as the xArm's)."""
-        arms = {n: v for n, v in row.items() if isinstance(v, dict)}
+        arms = {n: v for n, v in row.items() if isinstance(v, dict) and v.get("valid") is not False}  # an arm left out: not counted
+        ep.setdefault("active_arms", sorted(arms))  # the arms whose values are valid (the same in every step of a session)
         if any(a.get("clutch") == "ACTIVE" for a in arms.values()):
             ep["active_ns"] += int((rec.get("dt_ms") or 0.0) * 1e6)
         last: dict[str, Any] = ep["last_p"] or {}
@@ -86,7 +95,8 @@ class YamEpisodeRecorder(EpisodeRecorder):
 
     @staticmethod
     def _extra_meta(ep: dict, t: int) -> dict:
-        """auto_moves: each stretch an arm moved by itself, with its times (ns, the steps' clock) and from the demo's start (s)."""
+        """active_arms: the arms whose values are valid; auto_moves: each stretch an arm moved by itself, with its times
+        (ns, the steps' clock) and from the demo's start (s)."""
         moves = ep.get("auto_moves", []) + list(ep.get("auto_open", {}).values())
-        return {"auto_moves": [{**m, "t1": m.get("t1", m["t0"]), "from_s": round((m["t0"] - ep["t0"]) / 1e9, 2),
+        return {"active_arms": ep.get("active_arms") or ["left", "right"], "auto_moves": [{**m, "t1": m.get("t1", m["t0"]), "from_s": round((m["t0"] - ep["t0"]) / 1e9, 2),
                                 "to_s": round((m.get("t1", m["t0"]) - ep["t0"]) / 1e9, 2)} for m in sorted(moves, key=lambda m: m["t0"])]}

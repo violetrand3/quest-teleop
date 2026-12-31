@@ -86,26 +86,69 @@ newer). macOS has no `ss`; the launcher uses `lsof`, which macOS has, to see whi
 
 ## On Windows: WSL2
 
-`scripts/teleop` is a bash program, so on Windows it runs inside WSL2 (Ubuntu). This setup has not been
-tried yet. If a step does not work as described here, please report it.
+`scripts/teleop` is a bash program, so on Windows it runs inside WSL2 (Ubuntu). As of 2026-12-28 this has not been
+tried end to end with a headset: the first Windows tester follows these steps (issue #180). If a step does not work as
+written, note what you did and what you saw, and report it.
 
-1. Install WSL2 with Ubuntu (`wsl --install` in an administrator PowerShell). In Ubuntu, run
-   `sudo apt install python3 rsync openssh-client iproute2 git`.
-2. Use the **Windows** adb for the headset, because WSL cannot see USB devices by itself. Install Android
-   platform-tools on Windows, then in Ubuntu make `adb` call it:
-   ```
-   mkdir -p ~/.local/bin
-   printf '#!/bin/sh\nexec "/mnt/c/<path to>/platform-tools/adb.exe" "$@"\n' > ~/.local/bin/adb
-   chmod +x ~/.local/bin/adb      # a new terminal has ~/.local/bin on the PATH; check with: adb devices
-   ```
-   adb.exe ends its lines with CRLF (`\r\n`). The launcher allows for that, so the wrapper does not need to
-   change them (with a launcher older than 2026-11-02 it counted 0 headsets).
-3. SSH from **inside Ubuntu**: put your key in Ubuntu's `~/.ssh` and check `ssh linux2 true`. If the name
-   does not resolve there (Tailscale names often don't inside WSL), add a `Host linux2` entry with the
-   address you use on Windows to `~/.ssh/config`.
-4. Clone the repository inside Ubuntu (for example in `~`), not on `C:`.
-5. Open the camera page in your Windows browser at the address `scripts/teleop` prints
-   (`http://127.0.0.1:18091/`). WSL2 passes such local addresses through to Windows.
+This is the setup for an operator **outside the lab**, who reaches a station through its server (`--remote`): no ssh
+to the lab is needed. (For the older xArm and YAM sessions over ssh, also do step 3 of the ssh notes at the end.)
+
+**1. WSL2 and Ubuntu.** In an administrator PowerShell: `wsl --install -d Ubuntu`, then restart. Check with
+`wsl -l -v` (VERSION 2). On Windows 11, put this in `%UserProfile%\.wslconfig`, then run `wsl --shutdown`:
+```
+[wsl2]
+networkingMode=mirrored
+```
+Mirrored networking lets WSL use Windows' network as it is, Tailscale included, and makes the local ports the headset
+needs the same in Windows and in WSL. (On Windows 10, leave it out: the default also works for the local ports, but
+use the station's Tailscale address, 100.x.y.z, not its name.)
+
+**2. The tools, in Ubuntu:**
+```
+sudo apt update && sudo apt install -y python3 git rsync openssh-client iproute2 curl
+```
+
+**3. Tailscale, on Windows.** Install Tailscale for Windows and sign in to the lab's network (ask the lab). The
+station's port 8800 must be open to you; check from Ubuntu: `curl -sI http://<station address>:8800/ | head -1`
+(any `HTTP/1.0` line is good; nothing after 10 s means it is blocked: ask the lab).
+
+**4. The headset, through Windows' adb.** WSL does not see USB devices by itself. Install Android platform-tools on
+Windows (unzip it, for example to `C:\platform-tools`), plug the Quest in, allow USB debugging in the headset, then in
+Ubuntu make `adb` call the Windows one:
+```
+mkdir -p ~/.local/bin
+printf '#!/bin/sh\nexec "/mnt/c/platform-tools/adb.exe" "$@"\n' > ~/.local/bin/adb
+chmod +x ~/.local/bin/adb
+```
+Open a new Ubuntu terminal and check: `adb devices` lists the headset as `device`. (adb.exe ends its lines with CRLF;
+`scripts/teleop` allows for that.)
+
+If that does not work, the other way is to pass the USB device itself into WSL with **usbipd-win**: install it on
+Windows (`winget install usbipd`), then in an administrator PowerShell `usbipd list`, `usbipd bind --busid <id>` and
+`usbipd attach --wsl --busid <id>` for the Quest; in Ubuntu `sudo apt install adb` and use that `adb` (remove
+`~/.local/bin/adb`). The attach has to be done again each time the headset is plugged in.
+
+**5. Nothing to install on the headset for NERO stations:** their sessions open the Quest's own browser, through the
+USB cable (`adb reverse`). The headset app above is only for the xArm and YAM sessions.
+
+**6. The checkout, inside Ubuntu** (in `~`, not on `C:`):
+```
+git clone https://github.com/violetrand3/quest-teleop.git && cd quest-teleop && git checkout nero
+echo "<station>=<the address the lab gives you>" >> config/my_stations.conf
+```
+
+**7. Your operator key.** A reviewer gives you one (`docs/teleop_usage.md`, Operator keys); save it with
+`scripts/teleop key <station>`.
+
+**8. Check, then practise:**
+```
+scripts/teleop check <station> --remote
+scripts/teleop practice <station> reach --remote
+```
+Pages that `scripts/teleop` prints (`http://127.0.0.1:...`) open in your Windows browser.
+
+**Notes for ssh sessions (xArm, YAM).** SSH from inside Ubuntu: put your key in Ubuntu's `~/.ssh` and check
+`ssh linux2 true`. If the name does not resolve there, add a `Host` entry with the address to `~/.ssh/config`.
 
 ## First time
 

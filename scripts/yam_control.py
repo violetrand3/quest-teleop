@@ -21,6 +21,10 @@ arm still moves if its own move is fine. A request missing for an engaged arm (i
 A joint measured further than track_err from its command (real arms) stops both arms where they are, latched (a joint
 whose reading jumped more than reading_jump since the last step keeps its command: a bad reading, issue #154).
 
+An arm the arm layer leaves out of the session (`pair.used`, NERO_ARMS=right: issue #185) is never commanded, engaged,
+moved by itself or lowered: every step its command is what the layer says it is (where it is measured, or its rest
+pose while it does not report), so the clearance check keeps the arms used away from it; its report is "unused".
+
 An arm can also move by itself along a joint-space path (start_auto: a saved route, arm_routes.py): its command
 steps along the path under the same rules (the clearance check with the other arm, itself and the table; never more
 than joint_lead ahead of the measured joints; the tracking check), it is not engaged meanwhile, and its gripper stays
@@ -72,6 +76,7 @@ class BimanualControl:
         self.N = int(getattr(pair, "n_arm", 6))  # arm joints per arm (6 on the YAM, 7 on the NERO); the gripper opening follows them
         self.arms = {a.name: a for a in arms}
         assert set(self.arms) == set(pair.names), "the arm layer and the setup name different arms"
+        self.active = tuple(getattr(pair, "used", pair.names))  # the arms this session drives; the others: obstacles only
         self.limiter = {n: TargetLimiter(a.box, lim) for n, a in self.arms.items()}
         self.q = {n: list(pair.joints(n)) for n in self.arms}  # last command per arm: n_arm joints + gripper
         self.engaged = {n: False for n in self.arms}
@@ -88,6 +93,8 @@ class BimanualControl:
     # --- moves by themselves (saved routes) ---------------------------------------------------------------------
     def start_auto(self, name: str, walker: Any, label: str = "", stuck_s: float = 3.0) -> None:
         """From the next step the arm's command walks `walker` (propose(q) / commit(q) / done); the arm is let go."""
+        if name not in self.active:
+            raise ValueError(f"the {name} arm is left out of this session: it does not move")
         self.engaged[name] = False
         self.auto[name], self.auto_label[name], self.auto_said[name] = walker, label, ""
         self._auto_held[name], self._auto_stuck[name] = 0, max(1, round(stuck_s / self.lim.dt))
@@ -99,6 +106,8 @@ class BimanualControl:
 
     # --- clutch ---------------------------------------------------------------------------------------------
     def engage(self, name: str) -> list[str]:
+        if name not in self.active:
+            return [f"not engaged: the {name} arm is left out of this session"]
         if self.fault:
             return [f"not engaged: {self.fault}"]
         if self.auto[name] is not None:  # the grip during a move by itself: it stops; the next press takes the arm
@@ -112,18 +121,28 @@ class BimanualControl:
         self.engaged[name] = False
 
     # --- one step -------------------------------------------------------------------------------------------
+    def _left_out(self) -> dict[str, ArmReport]:
+        """The arms left out of the session: where the arm layer says they are (never commanded)."""
+        out = {}
+        for n in self.arms:
+            if n not in self.active:
+                self.q[n] = list(self.pair.joints(n))
+                out[n] = ArmReport("unused", list(self.q[n]), notes=[f"the {n} arm is left out of this session"])
+        return out
+
     def tick(self, requests: Mapping[str, Request]) -> dict[str, ArmReport]:
+        unused = self._left_out()
         if not self.fault:
             self._check_tracking()
         if self.fault:
-            for n in self.arms:
+            for n in self.active:
                 self.stop_auto(n, "stopped: " + self.fault.split(":")[0])
                 self.pair.command(n, self.q[n])
-            return {n: ArmReport("fault", list(self.q[n]), notes=[self.fault]) for n in self.arms}
+            return {**unused, **{n: ArmReport("fault", list(self.q[n]), notes=[self.fault]) for n in self.active}}
 
-        reports: dict[str, ArmReport] = {}
+        reports: dict[str, ArmReport] = dict(unused)
         proposal = {n: list(self.q[n]) for n in self.arms}
-        for n in self.arms:
+        for n in self.active:
             if self.auto[n] is not None:  # moving by itself: the walk's next step; the gripper stays as it is
                 reports[n] = self._auto_step(n, proposal[n])
                 continue
@@ -194,15 +213,15 @@ class BimanualControl:
             reports[n] = ArmReport("following", proposal[n], ts.target, notes, e_pos)
 
         if self.lim.joint_lead > 0:  # real arms that cannot follow every command at once (the NERO): wait for them
-            for n in self.arms:
+            for n in self.active:
                 if reports[n].state == "following":
                     self._lead_limit(n, proposal[n], reports[n])
         self._keep_clear(proposal, reports)
-        for n in self.arms:  # what the rules above changed (joints waited for, a slide past the other arm) must not go out either
+        for n in self.active:  # what the rules above changed (joints waited for, a slide past the other arm) must not go out either
             if reports[n].state == "following" and self._wrist_worse(n, reports[n].q[:self.N], self.q[n][:self.N], 0.0) is not None:
                 self._hold(n, reports, "wrist at the edge of its area, bring the hand back")
         twist = getattr(self.pair, "elbow_twist", None)  # the NERO: ELBOW TWISTED (issue #164)
-        for n in self.arms:
+        for n in self.active:
             self.q[n] = list(reports[n].q)
             d = twist(n, self.q[n][:self.N]) if twist is not None else None
             if d is not None and reports[n].state != "auto":  # (moving by itself: the way back may untwist it)
@@ -308,12 +327,13 @@ class BimanualControl:
         joint_speed * dt, under the same rule as teleop: no step may bring parts closer than allowed and closer
         than they are. An arm whose step is refused waits while the other moves (usually out of its way).
         Returns (both at rest, {arm: what it did})."""
-        for n in self.arms:
+        unused = self._left_out()
+        for n in self.active:
             self.engaged[n] = False
             self.stop_auto(n, "stopped: the arms are lowered to rest")
         step = joint_speed * self.lim.dt
-        proposal, said = {}, {}
-        for n in self.arms:
+        proposal, said = {n: list(self.q[n]) for n in unused}, {}
+        for n in self.active:
             q = list(self.q[n])
             d = [r - a for a, r in zip(q[:self.N], rest[n])]
             m = max(abs(x) for x in d)
@@ -331,9 +351,9 @@ class BimanualControl:
                 q[self.N] = max(grip_max, q[self.N] - self.lim.grip_speed * self.lim.dt)
             proposal[n] = q
             said[n] = "lowering"
-        reports = {n: ArmReport("parking", list(proposal[n])) for n in self.arms}
+        reports = {**unused, **{n: ArmReport("parking", list(proposal[n])) for n in self.active}}
         self._keep_clear(proposal, reports)
-        for n in self.arms:
+        for n in self.active:
             self.q[n] = list(reports[n].q)
             self.pair.command(n, self.q[n])
             if reports[n].state == "held":
@@ -477,7 +497,7 @@ class BimanualControl:
             return ""
         was, self.fault = self.fault, ""
         self._last_meas = {}  # the arms may have been moved by hand meanwhile: no jump from before the stop
-        for n in self.arms:
+        for n in self.active:
             self.q[n][:self.N] = list(self.pair.joints(n))[:self.N]
             self._recent[n].clear()
             self._recent[n].append(list(self.q[n][:self.N]))
@@ -497,10 +517,10 @@ class BimanualControl:
             report.notes.append("waiting for joint " + ", ".join(map(str, held)) + " to catch up")
 
     def _check_tracking(self) -> None:
-        meas = {n: list(self.pair.joints(n)) for n in self.arms}
+        meas = {n: list(self.pair.joints(n)) for n in self.active}
         prev, self._last_meas = self._last_meas, meas
-        bad = {n: [i for i in range(self.N) if n in prev and abs(meas[n][i] - prev[n][i]) > self.lim.reading_jump] for n in self.arms}
-        for n in self.arms:
+        bad = {n: [i for i in range(self.N) if n in prev and abs(meas[n][i] - prev[n][i]) > self.lim.reading_jump] for n in self.active}
+        for n in self.active:
             allowed = self.allowed_tracking_error(n)
             for i in range(self.N):
                 if abs(meas[n][i] - self.q[n][i]) > allowed[i]:
@@ -511,7 +531,7 @@ class BimanualControl:
                     else:
                         self.fault = (f"{n} arm joint {i + 1} is {off:.2f} rad from its command "
                                       f"(allowed {allowed[i]:.2f} at its recent speed): both arms stopped where they are; Enter clears it")  # fmt: skip
-                    for m in self.arms:  # stop where they are; a joint whose reading jumped keeps its command (issue #154)
+                    for m in self.active:  # stop where they are; a joint whose reading jumped keeps its command (issue #154)
                         self.q[m][:self.N] = [self.q[m][k] if k in bad[m] else meas[m][k] for k in range(self.N)]
                         self.engaged[m] = False
                     return

@@ -163,6 +163,21 @@ A station is one robot setup that an operator picks by name: `config/stations/ne
 programs installed there. A station file takes its address from your own settings (`HOST=${NERO_LAB_HOST:-}`), so no
 address is committed; `scripts/teleop stations` says which setting is missing.
 
+### The test station (simulation only)
+
+`nero-test` is a NERO station on a lab PC with no robot and no cameras (issue #179). Its file says `REAL_ARMS=no`:
+`scripts/teleop try|record nero-test` and its server refuse the real arms. Everything else works as on nero-lab: the
+check, practice in the simulation (Levels 0 and 1), results, keys, bookings and the demos page. Testers and trainees use
+it to practise without waiting for nero-lab to be free:
+
+    scripts/teleop check nero-test
+    scripts/teleop practice nero-test reach --remote
+
+Its address goes in your own `config/my_stations.conf` (ask for it). A reviewer gives you an operator key for it as for
+nero-lab (`scripts/teleop operators nero-test add <name>`), and `scripts/teleop key nero-test` saves it on your PC.
+It installs the newest `nero`, not `nero-stable`: it never moves an arm.
+A tester's walk through it, step by step: `docs/tester_checklist.md`.
+
 ### Robot profiles
 
 Each kind of robot has a profile, `config/robots/<robot>.conf` (nero, yam, xarm6): its title, how its session shows
@@ -246,10 +261,10 @@ keeps each arm's tool positions over time (15 a second, with whether its side gr
 ### The strip on the PC's screen (operator at the arms)
 
 An operator standing at the arms often works with the naked eye, the headset hung around the neck. With
-`NERO_PC_STRIP=on` (in `config/my_settings.conf`), a session also shows the headset's status strip big and full screen
-on the PC's own screen: each arm's state and what to do, the demo being recorded, the headset's battery (its level next to the clock) and warnings.
+`NERO_PC_STRIP=on` (in `config/my_settings.conf`), a session also serves the headset's status strip as a big page for
+the PC's own screen (open `http://127.0.0.1:8795/` in the browser, F11 for full screen): each arm's state and what to do, the demo being recorded, the headset's battery (its level next to the clock) and warnings.
 It only reads the session's own files and shows them (`scripts/pc_strip.py`, on `http://127.0.0.1:8795/`); it commands
-nothing. The window stays open between sessions. `NERO_PC_STRIP_SIZE` sets its text size (50 to 200 %).
+nothing. No window opens by itself; `NERO_PC_STRIP_OPEN=on` opens one at each session start, and it stays open between sessions. `NERO_PC_STRIP_SIZE` sets its text size (50 to 200 %).
 
 ### Demos as a LeRobot dataset
 
