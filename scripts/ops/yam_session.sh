@@ -186,7 +186,8 @@ echo $! > "$R/yam_tunnel.pid"; for i in $(seq 1 40); do listening $LINK_PORT && 
 SRC=(--serial "$S"); STATUS="$R/yam_status_$N.txt"; echo "starting" > "$STATUS"
 # NERO_PC_STRIP=on (settings): the headset's strip, big and full screen on this PC's screen, for an operator who works
 # with the naked eye, the headset hung around the neck (scripts/pc_strip.py: it only reads this session's files and shows
-# them; it commands nothing). The window stays open between sessions and finds the next session by itself.
+# them; it commands nothing). The page is only served: whoever wants it opens it in their own browser (a bookmark).
+# NERO_PC_STRIP_OPEN=on also opens its window here; that one stays open and finds the next session by itself.
 if [ "$ROBOT" = NERO ] && [ "${NERO_PC_STRIP:-off}" = on ]; then
   STRIP_PORT=${NERO_PC_STRIP_PORT:-8795}
   STRIP_PROFILE="$R/pc_strip_browser"
@@ -196,7 +197,8 @@ if [ "$ROBOT" = NERO ] && [ "${NERO_PC_STRIP:-off}" = on ]; then
     --level "$LEVEL" --browser-profile "$STRIP_PROFILE" \
     --size "${NERO_PC_STRIP_SIZE:-100}" --parent $$ > "$D/pc_strip_$N.txt" 2>&1 < /dev/null &
   echo $! > "$R/pc_strip.pid"
-  if ! pgrep -f -- "--user-data-dir=$STRIP_PROFILE" > /dev/null && command -v brave-browser > /dev/null; then
+  if [ "${NERO_PC_STRIP_OPEN:-off}" != on ]; then :   # no window by itself (the operators asked, 2026-12-31)
+  elif ! pgrep -f -- "--user-data-dir=$STRIP_PROFILE" > /dev/null && command -v brave-browser > /dev/null; then
     ( setsid brave-browser --user-data-dir="$STRIP_PROFILE" --no-first-run --no-default-browser-check --app="http://127.0.0.1:$STRIP_PORT/" --start-maximized > /dev/null 2>&1 < /dev/null & )
   elif ! command -v brave-browser > /dev/null && command -v firefox > /dev/null; then
     # no Brave (2026-12-30: uninstalled at the NERO PC, and the strip never showed): its own Firefox window, full screen,
@@ -207,7 +209,7 @@ if [ "$ROBOT" = NERO ] && [ "${NERO_PC_STRIP:-off}" = on ]; then
   elif ! command -v brave-browser > /dev/null && command -v xdg-open > /dev/null; then  # neither: the usual browser, once
     ( setsid xdg-open "http://127.0.0.1:$STRIP_PORT/" > /dev/null 2>&1 < /dev/null & )
   fi
-  msg "The strip, full screen on this PC: http://127.0.0.1:$STRIP_PORT/  (a window like any other: minimize it, or F11 for full screen; Ctrl-C works in this terminal)"
+  msg "The strip, if you want it on this PC's screen: open http://127.0.0.1:$STRIP_PORT/ in the browser (F11 for full screen)"
 fi
 [ "$WEB" = 1 ] && SRC=(--source web --web-port "$WEB_PORT" --web-cams "http://127.0.0.1:${RELAY_LOCAL_PORT:-18091}" --web-views "${YAM_WEB_VIEWS:-}" --web-big "${YAM_WEB_BIG:-}" --web-stereo "${YAM_WEB_STEREO:-}" --web-depth "${YAM_WEB_DEPTH:-}" --web-status "$STATUS")
 ( cd "$P/scripts" && exec python3 -u quest_pose_stream_sender.py "${SRC[@]}" --port $LINK_PORT --max-rate $CMD_HZ --ack-timeout 8 --source-log "$D/yam_src_$N.jsonl" \

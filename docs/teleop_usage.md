@@ -261,10 +261,10 @@ keeps each arm's tool positions over time (15 a second, with whether its side gr
 ### The strip on the PC's screen (operator at the arms)
 
 An operator standing at the arms often works with the naked eye, the headset hung around the neck. With
-`NERO_PC_STRIP=on` (in `config/my_settings.conf`), a session also shows the headset's status strip big and full screen
-on the PC's own screen: each arm's state and what to do, the demo being recorded, the headset's battery (its level next to the clock) and warnings.
+`NERO_PC_STRIP=on` (in `config/my_settings.conf`), a session also serves the headset's status strip as a big page for
+the PC's own screen (open `http://127.0.0.1:8795/` in the browser, F11 for full screen): each arm's state and what to do, the demo being recorded, the headset's battery (its level next to the clock) and warnings.
 It only reads the session's own files and shows them (`scripts/pc_strip.py`, on `http://127.0.0.1:8795/`); it commands
-nothing. The window stays open between sessions. `NERO_PC_STRIP_SIZE` sets its text size (50 to 200 %).
+nothing. No window opens by itself; `NERO_PC_STRIP_OPEN=on` opens one at each session start, and it stays open between sessions. `NERO_PC_STRIP_SIZE` sets its text size (50 to 200 %).
 
 ### Demos as a LeRobot dataset
 
