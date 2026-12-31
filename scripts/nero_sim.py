@@ -17,6 +17,9 @@ Clearance: one MuJoCo model of the whole cell (its collision shapes, RoboCore's)
     allowed, pressing in is not; the base stands on it),
   - an arm part comes closer to the ext camera than lim.clearance,
   - two parts of the same arm overlap by more than 1 mm (the cell's own exclusions and neighbouring links aside).
+An arm can be left out of a session (`used`, NERO_ARMS=right: issue #185): it is never commanded, and it stays an
+obstacle where it is measured, or, while it does not report (set_blocked), as a box around its rest pose
+(nero_setup.REST, BLOCK_MARGIN); problems among its own parts, or with the desk, are not the session's.
 """
 
 from __future__ import annotations
@@ -32,7 +35,7 @@ import mink
 import mujoco
 import numpy as np
 
-from nero_setup import READY
+from nero_setup import BLOCK_J1_SWING, BLOCK_MARGIN, READY, REST
 from yam_setup import ArmSetup, Limits
 
 N_ARM = 7
@@ -120,11 +123,18 @@ class SimNeroPair:
     sim = True
     n_arm = N_ARM
 
-    def __init__(self, arms: Sequence[ArmSetup], lim: Limits, cell: Path, ik_iters: int = 15):  # 15: the slowest steps stay under half the 20 ms period
+    def __init__(self, arms: Sequence[ArmSetup], lim: Limits, cell: Path, ik_iters: int = 15,  # 15: the slowest steps stay under half the 20 ms period
+                 used: Sequence[str] | None = None):
         self._mj = threading.RLock()  # see _one_at_a_time
         self.lim, self.ik_iters = lim, ik_iters
         self.arms = {a.name: a for a in arms}
         self.names = tuple(self.arms)
+        # the arms this session drives (all of them, or NERO_ARMS=right: the right one); the others are left out (#185)
+        self.used = tuple(used) if used else self.names
+        if not self.used or any(n not in self.names for n in self.used):
+            raise ValueError(f"the arms used must be some of {self.names}, not {used}")
+        self.left_out = tuple(n for n in self.names if n not in self.used)
+        self.blocked = {n: False for n in self.names}  # an arm left out that does not report: its rest area instead
         self.cell = Path(cell)
         self.model = load_cell(cell)
         m = self.model
@@ -176,6 +186,8 @@ class SimNeroPair:
         return list(self.state[name])
 
     def command(self, name: str, q: Sequence[float]) -> None:
+        if name not in self.used:
+            raise RuntimeError(f"the {name} arm is left out of this session: it is never commanded")
         self.state[name] = [float(v) for v in q]
 
     def _full(self, name: str, q7: Sequence[float], grip: float = 0.0, base: np.ndarray | None = None) -> np.ndarray:
@@ -309,15 +321,71 @@ class SimNeroPair:
         return list(READY)
 
     def place(self, name: str, q: Sequence[float]) -> None:
-        """Put a simulated arm somewhere (test set-up). Not part of the arm interface."""
-        self.command(name, q)
+        """Put a simulated arm somewhere (test set-up; an arm left out too). Not part of the arm interface."""
+        self.state[name] = [float(v) for v in q]
+
+    @_one_at_a_time
+    def set_blocked(self, name: str, on: bool) -> None:
+        """An arm left out of the session that does not report where it is (on), or does again (off): the clearance
+        check then keeps the used arms out of the box around its rest pose, instead of away from its parts."""
+        if name not in self.left_out:
+            raise ValueError(f"only an arm left out of the session can be blocked, not the {name} arm")
+        if self.blocked[name] == bool(on):
+            return
+        self.blocked[name] = bool(on)
+        m = self.cm
+        for g, (ct, ca) in self._arm_geoms[name].items():
+            m.geom_contype[g], m.geom_conaffinity[g] = (0, 0) if on else (ct, ca)
+        g, (ct, ca) = self._box_geom[name]
+        m.geom_contype[g], m.geom_conaffinity[g] = (ct, ca) if on else (0, 0)
+
+    def rest_area(self, name: str) -> tuple[tuple, tuple]:
+        """((x, y, z) low corner, high corner) of the box kept free around a left-out arm's rest pose, world frame, m."""
+        return self._box_at[name]
 
     def close(self) -> None:
         pass
 
     # --- clearance model ---------------------------------------------------------------------------------------
+    def _rest_boxes(self) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+        """{arm left out: (low, high corner)}: every collision part of the arm at its rest pose (nero_setup.REST), joint 1
+        turned up to BLOCK_J1_SWING either way, by its bounding sphere; and BLOCK_MARGIN more."""
+        m = self.model
+        d = mujoco.MjData(m)
+        out = {}
+        for n in self.left_out:
+            geoms = [g for g in range(m.ngeom) if (m.geom_contype[g] or m.geom_conaffinity[g])
+                     and (mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, m.geom_bodyid[g]) or "").startswith(n + "/")]
+            lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+            for k in np.linspace(-1.0, 1.0, 9):
+                q = list(REST[n])
+                q[0] += k * BLOCK_J1_SWING
+                d.qpos[:] = self.q0
+                d.qpos[self.qadr[n]] = q
+                mujoco.mj_kinematics(m, d)
+                for g in geoms:
+                    r = float(m.geom_rbound[g])
+                    lo, hi = np.minimum(lo, d.geom_xpos[g] - r), np.maximum(hi, d.geom_xpos[g] + r)
+            out[n] = (lo - BLOCK_MARGIN, hi + BLOCK_MARGIN)
+        return out
+
     def _build_clearance_model(self) -> None:
-        self.cm = self.model
+        self._box_at: dict[str, tuple] = {}
+        if self.left_out:  # a box around each left-out arm's rest pose, switched off until that arm stops reporting
+            spec = cell_spec(self.cell)
+            m = self.model
+            arm_ct = arm_ca = 0
+            for g in range(m.ngeom):
+                b = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, m.geom_bodyid[g]) or ""
+                if b.split("/", 1)[0] in self.used:
+                    arm_ct, arm_ca = arm_ct | int(m.geom_contype[g]), arm_ca | int(m.geom_conaffinity[g])
+            for n, (lo, hi) in self._rest_boxes().items():
+                spec.worldbody.add_geom(name=f"{n}_rest_area", type=mujoco.mjtGeom.mjGEOM_BOX, size=(hi - lo) / 2, pos=(hi + lo) / 2,
+                                        contype=arm_ca, conaffinity=arm_ct, rgba=[1.0, 0.4, 0.0, 0.2])
+                self._box_at[n] = (tuple(float(v) for v in lo), tuple(float(v) for v in hi))
+            self.cm = spec.compile()
+        else:
+            self.cm = self.model
         self.cd = mujoco.MjData(self.cm)
         self.cd.qpos[:] = self.q0
         m = self.cm
@@ -330,10 +398,24 @@ class SimNeroPair:
         for g in range(m.ngeom):
             b = name(mujoco.mjtObj.mjOBJ_BODY, m.geom_bodyid[g])
             arm = b.split("/", 1)[0] if "/" in b else ""
-            self.cm_part.append((arm, b.split("/", 1)[1]) if arm in self.arms else ("", FIXED.get(b, b or "world")))
+            gn = name(mujoco.mjtObj.mjOBJ_GEOM, g)
+            if gn.endswith("_rest_area") and gn[: -len("_rest_area")] in self.left_out:
+                self.cm_part.append(("", f"{gn[: -len('_rest_area')]} arm's rest area"))
+            else:
+                self.cm_part.append((arm, b.split("/", 1)[1]) if arm in self.arms else ("", FIXED.get(b, b or "world")))
+        # what set_blocked switches: each left-out arm's own parts, and the box around its rest pose
+        self._arm_geoms = {n: {g: (int(m.geom_contype[g]), int(m.geom_conaffinity[g])) for g in range(m.ngeom)
+                               if self.cm_part[g][0] == n and (m.geom_contype[g] or m.geom_conaffinity[g])} for n in self.left_out}
+        self._box_geom = {}
+        for n in self.left_out:
+            g = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_GEOM, f"{n}_rest_area")
+            self._box_geom[n] = (g, (int(m.geom_contype[g]), int(m.geom_conaffinity[g])))
+            m.geom_contype[g] = m.geom_conaffinity[g] = 0
 
     def _judge(self, a: tuple, b: tuple, dist: float) -> str:
         (arm_a, part_a), (arm_b, part_b) = a, b
+        if arm_a not in self.used and arm_b not in self.used:  # an arm left out, with itself or the desk: not this session's
+            return ""
         lim = self.lim
         if arm_a == "":  # a fixed thing (sorted first)
             if arm_b == "":

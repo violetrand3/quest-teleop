@@ -15,6 +15,9 @@ Which demos: those a reviewer accepted on the station's page (reviews/<session>.
   observation.images.<camera>  the picture (other cameras: their picture nearest in time)
   task               the --task words
 The rate is the first camera's (15 a second for the D415 as recorded). The recordings are read, never changed.
+Demos of a session that left an arm out (NERO_ARMS=right, meta.json active_arms; issue #185) have only the arms used in
+observation.state and action (right 7 + gripper: 8 numbers, named right_...): the left arm's values were not valid and
+are not made up. Such demos and two-arm demos cannot be in one dataset: export them separately.
 """
 
 from __future__ import annotations
@@ -31,13 +34,20 @@ ARMS = ("left", "right")
 JOINTS = 7  # the NERO's; a demo's own steps say how many (joints_of: the YAM has 6)
 
 
-def names(joints: int = JOINTS) -> list[str]:
-    return [f"{a}_{n}" for a in ARMS for n in [f"joint_{i}" for i in range(1, joints + 1)] + ["gripper"]]
+def names(joints: int = JOINTS, arms: tuple = ARMS) -> list[str]:
+    return [f"{a}_{n}" for a in arms for n in [f"joint_{i}" for i in range(1, joints + 1)] + ["gripper"]]
 
 
-def joints_of(step: dict) -> int:
+def arms_of(ep: Path) -> tuple:
+    """the arms whose values a demo recorded as valid (meta.json active_arms; both before it was written)"""
+    meta = json.loads((ep / "meta.json").read_text()) if (ep / "meta.json").exists() else {}
+    used = tuple(a for a in ARMS if a in (meta.get("active_arms") or ARMS))
+    return used or ARMS
+
+
+def joints_of(step: dict, arms: tuple = ARMS) -> int:
     """the arm's joints in a recorded step: its commanded values less the gripper"""
-    return len(step[ARMS[0]]["q_cmd"]) - 1
+    return len(step[arms[0]]["q_cmd"]) - 1
 
 
 def read_steps(ep: Path) -> list[dict]:
@@ -64,10 +74,12 @@ def nearest(ts: list[int], t: int) -> int:
     return i if ts[i] - t < t - ts[i - 1] else i - 1
 
 
-def vec(step: dict, key: str, joints: int = JOINTS) -> list[float]:
+def vec(step: dict, key: str, joints: int = JOINTS, arms: tuple = ARMS) -> list[float]:
     v = []
-    for a in ARMS:
+    for a in arms:
         q = step[a][key]
+        if q is None or step[a].get("valid") is False:
+            raise ValueError(f"{key} of the {a} arm is not valid in this step (the arm was left out of its session)")
         if len(q) < joints + 1:
             raise ValueError(f"{key} of the {a} arm has {len(q)} values, not {joints + 1}")
         v += [float(x) for x in q[:joints + 1]]
@@ -154,6 +166,12 @@ def main(argv: list[str] | None = None) -> int:
     if not cams or missing:
         print(f"Cameras {cams or 'none'}: not recorded in every chosen demo ({', '.join(missing[:3])}). Choose with --cams.")
         return 1
+    used = {e: arms_of(e) for e in eps}
+    if len(set(used.values())) > 1:
+        print("These demos record different arms (" + "; ".join(f"{'+'.join(k)}: {sum(1 for v in used.values() if v == k)} demos"
+              for k in sorted(set(used.values()))) + "): export the one-arm and the two-arm demos into separate datasets.")
+        return 1
+    arms = used[eps[0]]
     fps = round(json.loads((eps[0] / "meta.json").read_text())["cameras"][cams[0]].get("fps", 15))
     if a.out.exists():
         print(f"{a.out} exists already: choose a new folder.")
@@ -162,8 +180,8 @@ def main(argv: list[str] | None = None) -> int:
     from lerobot.datasets.lerobot_dataset import LeRobotDataset  # here: the rest runs without LeRobot (its tests)
     import numpy as np
 
-    joints = joints_of(read_steps(eps[0])[0])
-    n = names(joints)
+    joints = joints_of(read_steps(eps[0])[0], arms)
+    n = names(joints, arms)
     features = {"observation.state": {"dtype": "float32", "shape": (len(n),), "names": n},
                 "action": {"dtype": "float32", "shape": (len(n),), "names": n}}
     for c in cams:
@@ -180,8 +198,8 @@ def main(argv: list[str] | None = None) -> int:
             cache: dict = {}
             for r in rows:
                 s = steps[r["step"]]
-                frame = {"observation.state": np.asarray(vec(s, "q_meas", joints), dtype=np.float32),
-                         "action": np.asarray(vec(s, "q_cmd", joints), dtype=np.float32), "task": a.task}
+                frame = {"observation.state": np.asarray(vec(s, "q_meas", joints, arms), dtype=np.float32),
+                         "action": np.asarray(vec(s, "q_cmd", joints, arms), dtype=np.float32), "task": a.task}
                 for c in cams:
                     frame[f"observation.images.{c}"] = picture(ep, c, r["frames"][c], cache)
                 ds.add_frame(frame)
@@ -197,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
             shutil.rmtree(a.out, ignore_errors=True)
             print(f"The export stopped: {a.out} removed.", file=sys.stderr)
     (a.out / "SOURCE.json").write_text(json.dumps({"from": [f"{e.parent.name}/{e.name}" for e, _ in made], "task": a.task,
-                                                   "cameras": cams, "fps": fps, "state_names": n,
+                                                   "cameras": cams, "fps": fps, "state_names": n, "arms": list(arms),
                                                    "chosen": "every saved demo" if a.all else "demos accepted on the station's page"}, indent=1))
     print(f"LeRobot dataset: {a.out} ({len(made)} episodes, {sum(k for _, k in made)} rows, {fps} a second)")
     return 0 if made else 1
