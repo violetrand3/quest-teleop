@@ -17,6 +17,7 @@ canvas{display:block;width:100%;height:56vh;background:#000}
 </div>
 <canvas id="c"></canvas>
 <script src="/records.js"></script>
+<script src="/fixed_view.js"></script>
 <script>
 "use strict";
 // The page of scripts/quest_web_source.py: camera pictures on floating panels, and one pose record per displayed
@@ -331,11 +332,13 @@ const textCanvas = document.createElement("canvas"); textCanvas.width = 1536; te
 // pushes the whole scene away from you (0 = things far from the camera sit on the panel, nearer things in front of it).
 let depth = 0.03;
 try { const d = Number(localStorage.getItem("stereo_depth")); if (isFinite(d) && d >= 0 && d <= 0.15 && localStorage.getItem("stereo_depth") !== null) depth = d; } catch (e) {}
+let useFixed = false;   // the settings' NERO_FIXED_VIEW=on: the view and the hands' directions stay fixed to the room (fixed_view.js)
 let noSticks = false;   // the settings' NERO_THUMBSTICKS=off: the thumbsticks do nothing on this page
 let viewBright = {};   // {view: lift} from the settings (YAM_VIEW_BRIGHT), e.g. {right_wrist: 1.6}
 function layout(cfg) {
   viewBright = (cfg.options || {}).bright || {};
   noSticks = (cfg.options || {}).sticks === false;
+  useFixed = (cfg.options || {}).fixed_view === true;
   if ((cfg.options || {}).memory && new URLSearchParams(location.search).get("memory") !== "0") noMemory = false;
   const scene = cfg.depth ? cfg.depth.views.filter((k) => cfg.views.includes(k)) : [];
   // The 3D scene around you; the other pictures in a row above eye height, out of its way. The same small row when
@@ -378,12 +381,13 @@ function drawStatus() {
   const g = textCanvas.getContext("2d"), stopped = /STOPPED| fault/.test(statusText), ending = /ENDS-IN-/.test(statusText);
   const twisted = (/ELBOW TWISTED ([a-z,]+) \|/.exec(statusText) || [])[1];   // an arm's elbow twisted (#164): orange
   const only = (/\b(LEFT|RIGHT) ARM ONLY \|/.exec(statusText) || [])[1];   // a session that leaves an arm out (#185)
-  g.fillStyle = !linkUp ? "#5a3a00" : stopped ? "#8a1010" : twisted ? "#a04a00" : ending ? "#7a5200" : "#10202c";   // amber: the demo closes itself within 30 s
+  const where = !useFixed || !session ? "" : fixed.hidden() ? "VIEW LOST: face the arms, hold X.   " : fixed.fixed ? (roomLock ? "VIEW FIXED.   " : "VIEW FIXED (no room lock).   ") : "VIEW NOT FIXED YET.   ";
+  g.fillStyle = !linkUp || (useFixed && session && fixed.hidden()) ? "#5a3a00" : stopped ? "#8a1010" : twisted ? "#a04a00" : ending ? "#7a5200" : "#10202c";   // amber: the demo closes itself within 30 s
   g.fillRect(0, 0, textCanvas.width, textCanvas.height);
   g.fillStyle = "#fff"; g.font = "600 34px system-ui, sans-serif"; g.textBaseline = "top";
   const now = performance.now();
   const cams = panels.map((p) => p.key + (now - p.lastMs < 1500 ? "" : " (no picture)")).join("   ");
-  g.fillText((linkUp ? "" : "NOT CONNECTED to the PC.   ") + (only ? only + " ARM ONLY.   " : "") + (stopped ? "STOPPED: when it is safe, press Enter on the PC or hold X+Y" :
+  g.fillText((linkUp ? "" : "NOT CONNECTED to the PC.   ") + where + (only ? only + " ARM ONLY.   " : "") + (stopped ? "STOPPED: when it is safe, press Enter on the PC or hold X+Y" :
     twisted ? `${twisted.toUpperCase().replace(",", " AND ")} ELBOW TWISTED: turn the gripper back, bring the arm toward ready` : cams), 20, 14);
   g.font = "26px system-ui, sans-serif"; g.fillStyle = "#cde";
   const words = statusText.split(" "); let line = "", y = 62;
@@ -599,7 +603,7 @@ const ballProg = (() => {
 })();
 const ballU = Object.fromEntries(["vp", "c", "rt", "up", "r", "col"].map((n) => [n, gl.getUniformLocation(ballProg, n)]));
 function drawBall(viewProj, viewMatrix, b) {   // viewMatrix: the eye's pose (its columns: right, up, back, place)
-  b = b || (ball && { p: ball.p, r: ball.r, col: ball.inside ? [0.25, 0.85, 0.35] : ball.arm === "left" ? [0.3, 0.6, 1.0] : [1.0, 0.6, 0.25] });
+  b = b || (ball && { p: useFixed ? fixed.fromSent(ball.p) : ball.p, r: ball.r, col: ball.inside ? [0.25, 0.85, 0.35] : ball.arm === "left" ? [0.3, 0.6, 1.0] : [1.0, 0.6, 0.25] });
   if (!b) return;
   gl.useProgram(ballProg);
   gl.bindVertexArray(quad);
@@ -726,6 +730,37 @@ function drawSim(viewProj, anchor, eyeMatrix) {
 
 // ---- the VR session ----------------------------------------------------------------------------------------------------
 let session = null, refSpace = null, anchor = null, stickWas = false;
+// The view fixed to the room (useFixed): `anchor` is then worked out anew every frame from `placed`, the pictures' place
+// in the fixed frame. roomAnchor: the headset's own anchor there (null where it gives none), roomLock: it is seen now.
+const fixed = FixedView.make();
+let wasLost = false, placed = null, roomAnchor = null, roomLock = false, anchorTry = 0;
+function makeRoomAnchor(frame) {
+  const mine = ++anchorTry, at = fixed.pose();
+  if (roomAnchor) { try { roomAnchor.delete(); } catch (e) {} }
+  roomAnchor = null; roomLock = false;
+  if (!frame.createAnchor) return;
+  const made = (a) => { if (mine === anchorTry && session) roomAnchor = a; else a.delete(); };
+  try {
+    frame.createAnchor(new XRRigidTransform({ x: at.p[0], y: at.p[1], z: at.p[2] }, { x: at.q[0], y: at.q[1], z: at.q[2], w: at.q[3] }), refSpace)
+      .then(made).catch((e) => console.warn("no anchor: " + e.message));
+  } catch (e) { console.warn("no anchor: " + e.message); }
+}
+function keepFixed(t, frame, pose, f) {   // one displayed frame: f's poses are turned into the fixed frame's
+  const pad = (h) => f[h] && f[h].gamepad.buttons, on = (b, i) => !!(b && b[i] && b[i].pressed), val = (b) => b && b[1] ? b[1].value : 0;
+  let at = null;
+  try { at = roomAnchor && poseOf(frame.getPose(roomAnchor.anchorSpace, refSpace)); } catch (e) { roomAnchor = null; }
+  roomLock = !!at && !at.emulated;
+  const did = fixed.step({ tMs: t, head: f.head, anchor: at, grips: [val(pad("left")), val(pad("right"))], x: on(pad("left"), 4), y: on(pad("left"), 5) });
+  if (did === "fixed") makeRoomAnchor(frame);
+  if (did === "here") {
+    const ok = fixed.setHere(f.head);
+    if (ok) { placed = FixedView.IDENT; makeRoomAnchor(frame); send(stream.spaceChanged(t)); }   // the directions changed: the arms wait for X+Y, as after a reset
+    if (!noBuzz) buzz.left = ok ? [0.8, 200] : [0.8, 900];   // short: set here. Long: not set (not level, or not seen)
+  }
+  if (pose && !placed) placed = fixed.view({ yaw: Math.atan2(pose.transform.matrix[8], pose.transform.matrix[10]), p: f.head.p });
+  f.head = fixed.toSent(f.head);
+  for (const h of ["left", "right"]) if (f[h]) f[h] = { pose: fixed.hidden() ? null : fixed.toSent(f[h].pose), gamepad: f[h].gamepad };
+}
 const poseOf = (x) => x ? { p: [x.transform.position.x, x.transform.position.y, x.transform.position.z],
   q: [x.transform.orientation.x, x.transform.orientation.y, x.transform.orientation.z, x.transform.orientation.w],
   emulated: !!x.emulatedPosition } : null;
@@ -760,8 +795,9 @@ function onXRFrame(t, frame) {
       try { localStorage.setItem("stereo_depth", depth.toFixed(4)); } catch (e) {}
     }
   }
+  if (useFixed) keepFixed(t, frame, pose, f);
   if (linkUp) send(stream.pose(f));
-  if (stick && !stickWas) anchor = null;   // a thumbstick pressed down: the pictures come back in front
+  if (stick && !stickWas) { anchor = null; placed = null; }   // a thumbstick pressed down: the pictures come back in front
   stickWas = stick;
 
   const layer = session.renderState.baseLayer;
@@ -769,6 +805,9 @@ function onXRFrame(t, frame) {
   gl.clearColor(0.03, 0.03, 0.04, session.environmentBlendMode === "opaque" ? 1 : 0);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   if (!pose) return;
+  if (useFixed && fixed.hidden()) { if (!wasLost) anchor = null; }   // the place is lost: in front of the head, so the strip that says so is seen
+  else if (useFixed && placed) anchor = fixed.matrixOf(placed);
+  wasLost = useFixed && fixed.hidden();
   if (!anchor) anchor = anchorAt(pose.transform);
   upload();
   for (const view of pose.views) {
@@ -786,14 +825,14 @@ async function start(mode) {
   try {
     if (replaced) connect();   // Start pressed here: this tab is the one in use now
     await gl.makeXRCompatible();
-    session = await navigator.xr.requestSession(mode, { requiredFeatures: ["local"] });
+    session = await navigator.xr.requestSession(mode, Object.assign({ requiredFeatures: ["local"] }, useFixed ? { optionalFeatures: ["anchors"] } : {}));
     session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
     refSpace = await session.requestReferenceSpace("local");
-    anchor = null;
+    anchor = placed = roomAnchor = null; roomLock = false; anchorTry++; fixed.start();
     send(stream.event("session_begin", 0));
     send(stream.event("session_state", performance.now(), session.visibilityState));
     session.addEventListener("visibilitychange", () => send(stream.event("session_state", performance.now(), session.visibilityState)));
-    refSpace.addEventListener("reset", () => { send(stream.spaceChanged(performance.now())); anchor = null; });
+    refSpace.addEventListener("reset", () => { send(stream.spaceChanged(performance.now())); if (!useFixed || fixed.reset()) anchor = placed = null; });
     session.addEventListener("end", () => { send(stream.event("session_end", performance.now())); session = null; say("Ended. Start again when ready."); preview(); });
     session.requestAnimationFrame(onXRFrame);
     say("Running.");

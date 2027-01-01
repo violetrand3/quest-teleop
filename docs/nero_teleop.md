@@ -68,6 +68,14 @@ scripts/teleop nero-record                                      # or nero-try; C
 - Instead of Enter, from the headset: hold **X and Y on the left controller together for 1.5 s** (2026-12-11). It
   does exactly what Enter does: after the view is lined up again (Meta button) and after a red strip. Look at the arms
   first. The lab helper's own stops still need `tele.sh clear` / `tele.sh on` on the PC first.
+- **The view fixed to the room** (`NERO_FIXED_VIEW=on` in config/my_settings.conf, default off; an operator who walks along the table). The pictures
+  and the hands' directions are fixed when a side grip is first pressed, as they stand then, and stay there when the
+  operator walks or the headset resets its view (`scripts/web/fixed_view.js`). After a reset the arms still wait for X+Y.
+  To set them anew: stand in the middle, the headset level and facing the arms, no side grip pressed, and hold **X alone**
+  (left controller) for 1.5 s: a short buzz = set, a long one = not set; then X+Y. The strip says VIEW FIXED, with "(no
+  room lock)" when the headset gives no anchor: resets are then still carried over, but the headset's own drift is
+  not corrected. VIEW LOST: no hand pose is sent, so no arm follows, until the headset finds the place again or X is
+  held. Pressing Start again begins with a view not fixed yet.
 - Demos and their videos stay on the lab PC: ~/nero-teleop/episodes/<session>/, and a copy in the checkout's
   data/episodes/<session>/.
 - One session at a time: a session started from a laptop and one at the lab PC refuse to run together.
