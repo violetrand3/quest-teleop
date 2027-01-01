@@ -10,7 +10,7 @@ tracking, the same link to the lab host.
 Runs on the operator's PC inside quest_pose_stream_sender.py (--source web), bound to 127.0.0.1 only. The headset
 reaches it over its USB cable (`adb reverse tcp:<port> tcp:<port>`; http://localhost is a secure origin, which WebXR
 needs). Standard library only.
-  GET /             the page (web/headset.html, with web/records.js)
+  GET /             the page (web/headset.html, with web/records.js and web/fixed_view.js)
   GET /config.json  the views to show
   GET /cam/<view>?p=<page>  that view's pictures, passed through from the camera relay's tunnel on this PC: only for
                     the page that holds the link (/ws?v=2&p=<page>), 409 for any other. A browser opens only a few
@@ -124,6 +124,8 @@ class WebAcquisition:
             self.options["bright"] = bright
         if os.environ.get("YAM_WEB_STICKS") == "off":  # NERO_THUMBSTICKS=off (settings): the page ignores the thumbsticks
             self.options["sticks"] = False
+        if os.environ.get("YAM_WEB_FIXED_VIEW") == "on":  # NERO_FIXED_VIEW=on (settings): web/fixed_view.js
+            self.options["fixed_view"] = True
         self.gen = 0
         self._lock = threading.Lock()
         self._client: Any = None  # the handler of the connected page
@@ -286,8 +288,8 @@ class WebAcquisition:
                 p = self.path.split("?")[0]
                 if p in ("/", "/index.html"):
                     self._send(200, "text/html; charset=utf-8", acq.page.read_bytes())
-                elif p == "/records.js":
-                    self._send(200, "text/javascript; charset=utf-8", (acq.page.parent / "records.js").read_bytes())
+                elif p in ("/records.js", "/fixed_view.js"):
+                    self._send(200, "text/javascript; charset=utf-8", (acq.page.parent / p[1:]).read_bytes())
                 elif p == "/config.json":
                     self._send(200, "application/json", json.dumps({"build": WEB_BUILD, "views": acq.views, "big": acq.big, "stereo": acq.stereo, "options": acq.options, "depth": acq.depth}).encode())
                 elif p == "/ws" and "websocket" in self.headers.get("Upgrade", "").lower():

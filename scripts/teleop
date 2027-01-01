@@ -223,6 +223,9 @@ export YAM_WEB_BIG=$(echo "$YAM_VIEW_ARGS" | sed -n 's/.*--big \([a-z0-9_,]*\).*
 # away from ready; docs/nero_routes.md): no saved routes by stick (yam_session.sh), and the
 # headset's page does not move its pictures by them either.
 [ "${YAM_ROBOT:-yam}" = nero ] && [ "${NERO_THUMBSTICKS:-on}" = off ] && export YAM_WEB_STICKS=off
+# NERO_FIXED_VIEW=on: the headset's pictures and the hands' directions stay fixed to the room (scripts/web/fixed_view.js)
+case "${NERO_FIXED_VIEW:-off}" in on|off) ;; *) die "NERO_FIXED_VIEW must be on or off, not '$NERO_FIXED_VIEW'";; esac
+[ "${YAM_ROBOT:-yam}" = nero ] && [ "${NERO_FIXED_VIEW:-off}" = on ] && export YAM_WEB_FIXED_VIEW=on
 lab_files() {   # the programs that run on the lab host: what this launcher starts there, and what those import or start
   # shellcheck disable=SC2086
   (cd "$P" && python3 - $LAB_STARTS <<'PY'
