@@ -44,15 +44,23 @@ set -u
 P=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)   # this checkout, wherever it is
 ARGV=("$@")   # as given: release_update runs the updated launcher again with them
 # The robot's own commands take the settings of that robot's station (scripts/ops/settings.sh, layer 2) when there is
-# exactly one station of it (config/stations/); the station front end (scripts/teleop_cli.py) sets it itself
+# exactly one station of it (config/stations/), a simulation-only one (REAL_ARMS=no, issue #179) not counted: that one
+# is reached by its name. Several left: stop, since without the station's settings the thumbsticks can start an arm and
+# the release check is skipped (so it was from 2026-12-28, when nero-test was added, to 2027-01-01). The station front
+# end (scripts/teleop_cli.py) sets it itself
 if [ -z "${TELEOP_STATION:-}" ]; then
   case "${1:-}" in nero-*) _robot=nero;; yam-*) _robot=yam;; try|record|sync) _robot=xarm6;; *) _robot=;; esac
   case "${1:-}" in stop) case "$(cat "$P/run/current_yam_session" 2>/dev/null)" in nero*) _robot=nero;; yam*) _robot=yam;; esac;; esac
   if [ -n "$_robot" ]; then
     _st=$(grep -lE "^ROBOT=\"?$_robot\"?([[:space:]]|#|\$)" "$P"/config/stations/*.conf 2>/dev/null)
-    [ "$(printf '%s\n' "$_st" | grep -c .)" = 1 ] && export TELEOP_STATION=$(basename "$_st" .conf)
+    _st=$(printf '%s\n' "$_st" | while IFS= read -r _f; do [ -n "$_f" ] && ! grep -qE '^REAL_ARMS="?no' "$_f" && echo "$_f"; done)
+    case "$(printf '%s\n' "$_st" | grep -c .):${1:-}" in
+      1:*) export TELEOP_STATION=$(basename "$_st" .conf);;
+      0:*|*:stop) ;;
+      *) echo "STOP: several $_robot stations in config/stations ($(printf '%s\n' "$_st" | sed 's|.*/||; s|\.conf$||' | paste -sd' ' -)): name one, e.g. TELEOP_STATION=$(basename "$(printf '%s\n' "$_st" | head -1)" .conf) scripts/teleop $*" >&2; exit 2;;
+    esac
   fi
-  unset _robot _st
+  unset _robot _st _f
 fi
 . "$P/scripts/ops/settings.sh" || exit 2
 # stations: every robot setup in config/stations/, and whether it is online, busy and up to date (needs no headset)
