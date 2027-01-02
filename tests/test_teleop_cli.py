@@ -351,6 +351,41 @@ class SettingsAddress(unittest.TestCase):
         self.assertEqual(self.address("other=x@y\n"), "old@shared")
 
 
+@unittest.skipIf(os.name == "nt", "bash")
+class StationOfTheRobotsOwnCommands(unittest.TestCase):
+    """nero-record and the like, without a station's name, take the settings of the robot's one station with real arms"""
+
+    def station(self, *args: str, more: dict[str, str] | None = None, **env: str) -> tuple[int, str]:
+        import shutil
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as t:
+            p = Path(t)
+            (p / "scripts" / "ops").mkdir(parents=True)
+            shutil.copy(root / "scripts" / "teleop", p / "scripts")
+            shutil.copytree(root / "config" / "stations", p / "config" / "stations")   # the real ones
+            (p / "scripts" / "ops" / "settings.sh").write_text('echo "STATION=${TELEOP_STATION:-}"; exit 0\n')
+            for name, text in (more or {}).items():
+                (p / "config" / "stations" / name).write_text(text)
+            base = {k: v for k, v in os.environ.items() if k != "TELEOP_STATION"}
+            r = subprocess.run(["bash", str(p / "scripts" / "teleop"), *args], env={**base, **env}, capture_output=True, text=True, timeout=30)
+            return r.returncode, r.stdout.strip() + r.stderr.strip()
+
+    def test_a_simulation_only_station_does_not_hide_the_lab(self):
+        for command in ("nero-record", "nero-try", "nero-go", "nero-sim", "nero-sync"):
+            with self.subTest(command):
+                self.assertEqual(self.station(command), (0, "STATION=nero-lab"))
+        self.assertEqual(self.station("yam-record"), (0, "STATION=yam-lab"))
+
+    def test_a_named_station_stays(self):
+        self.assertEqual(self.station("nero-sim", TELEOP_STATION="nero-test"), (0, "STATION=nero-test"))
+
+    def test_two_with_real_arms_stop_instead_of_running_without_settings(self):
+        code, out = self.station("nero-record", more={"nero-two.conf": "ROBOT=nero   # another lab\n"})
+        self.assertEqual(code, 2)
+        self.assertIn("nero-lab nero-two", out)
+        self.assertNotIn("STATION=\n", out)
+
+
 class SettingsWithoutBash(unittest.TestCase):
     def test_the_shell_reader_matches_bash(self):
         text = 'A=one   # a comment\nB="two words"\nC=${A:-x}-${MISSING:-def}\nD=\'$A literal\'\nexport E=$A\nF=${UNSET-}\necho hi\n'
